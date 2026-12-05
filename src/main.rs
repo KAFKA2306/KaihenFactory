@@ -20,6 +20,61 @@ fn workspace(config: &Value) -> Option<&str> {
     } else { None }
 }
 
+fn uri_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+// Read registration only. Obsidian owns its registry and the initial registration UI.
+fn obsidian_vault_id(target: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    let registry = PathBuf::from(std::env::var_os("APPDATA")?).join("obsidian").join("obsidian.json");
+    #[cfg(target_os = "macos")]
+    let registry = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/obsidian/obsidian.json");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let registry = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?
+        .join("obsidian/obsidian.json");
+    let expected = fs::canonicalize(target).ok()?;
+    let config: Value = serde_json::from_slice(&fs::read(registry).ok()?).ok()?;
+    config.get("vaults")?.as_object()?.iter().find_map(|(id, entry)| {
+        let path = Path::new(entry.get("path")?.as_str()?);
+        (fs::canonicalize(path).ok()? == expected).then(|| id.clone())
+    })
+}
+
+fn open_obsidian(target: &Path) -> Result<bool, String> {
+    if !target.join("index.md").is_file() {
+        return Err(format!("Vaultの目次がありません: {}", target.display()));
+    }
+    let id = obsidian_vault_id(target);
+    let uri = match &id {
+        Some(id) => format!("obsidian://open?vault={}&file=index.md", uri_component(id)),
+        None => "obsidian://choose-vault".to_owned(),
+    };
+    #[cfg(target_os = "windows")]
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:KAIHEN_OBSIDIAN_URI"])
+        .env("KAIHEN_OBSIDIAN_URI", &uri).status();
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(&uri).status();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let status = Command::new("xdg-open").arg(&uri).status();
+    let status = status.map_err(|e| format!("Obsidianを起動できません: {e}"))?;
+    if !status.success() {
+        return Err(format!("Obsidianの起動に失敗しました ({status})。インストール後に一度Obsidianを起動してください。"));
+    }
+    Ok(id.is_some())
+}
+
 #[derive(Clone, Deserialize)]
 struct PreviousPrefab { guid: String, source: String, sha256: String }
 
@@ -285,7 +340,11 @@ impl App {
         }
         let mut bytes = Vec::new();
         if file.take(8192).read_to_end(&mut bytes).is_err() { return String::new(); }
-        String::from_utf8_lossy(&bytes).trim().to_owned()
+        // A bounded log tail may start inside a UTF-8 code point.
+        let start = if len > 8192 {
+            bytes.iter().position(|b| b & 0b1100_0000 != 0b1000_0000).unwrap_or(bytes.len())
+        } else { 0 };
+        String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
     }
 
     fn refresh(&mut self) -> Result<(), String> {
@@ -651,19 +710,26 @@ impl eframe::App for App {
                 // Do not reconstruct a Vault path from an editable parent setting.
                 if self.ready {
                     if let (Some(db), Some(vault)) = (&self.catalog.duckdb_path, &self.catalog.vault_path) {
-                        for (label, target, output) in [
-                            ("DuckDBの保存先", db.parent().map(Path::to_path_buf), db.clone()),
-                            ("Vaultを開く", Some(vault.clone()), vault.join("index.md")),
-                        ] {
-                            let Some(target) = target else { continue; };
-                            if ui.add_enabled(output.is_file(), egui::Button::new(label))
+                        if ui.add_enabled(vault.join("index.md").is_file(), egui::Button::new("Vaultを開く"))
+                            .on_hover_text(vault.display().to_string()).clicked() {
+                            match open_obsidian(vault) {
+                                Ok(true) => { self.status = "ObsidianにVaultを開くよう要求しました。".into(); }
+                                Ok(false) => {
+                                    ctx.copy_text(vault.to_string_lossy().into_owned());
+                                    self.status = "初回登録が必要です。Obsidianの「フォルダを保管庫として開く」でコピー済みの保存先を指定してください。".into();
+                                }
+                                Err(e) => { self.status = e; }
+                            }
+                        }
+                        if let Some(target) = db.parent() {
+                            if ui.add_enabled(db.is_file(), egui::Button::new("DuckDBの保存先"))
                                 .on_hover_text(target.display().to_string()).clicked() {
                                 #[cfg(target_os = "windows")]
-                                let result = Command::new("explorer.exe").arg(&target).spawn();
+                                let result = Command::new("explorer.exe").arg(target).spawn();
                                 #[cfg(target_os = "macos")]
-                                let result = Command::new("open").arg(&target).spawn();
+                                let result = Command::new("open").arg(target).spawn();
                                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                                let result = Command::new("xdg-open").arg(&target).spawn();
+                                let result = Command::new("xdg-open").arg(target).spawn();
                                 if let Err(e) = result { self.status = format!("保存先を開けません: {e}"); }
                             }
                         }

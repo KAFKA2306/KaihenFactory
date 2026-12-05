@@ -113,7 +113,7 @@ SDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avat
 
 ## 6. 結果を確認する
 
-GUIの「改変・アップロード状況」とObsidianで結果を確認できます。「Vaultを開く」から実際の出力先を開き、そのフォルダをObsidianのVaultとして開いてください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
+GUIの「改変・アップロード状況」とObsidianで結果を確認できます。「Vaultを開く」でObsidianの目次を直接開きます。初回だけVault管理画面で「フォルダを保管庫として開く」を選び、コピー済みの保存先を指定してください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
 
 アップロード成功が記録されなければ、Content ManagerでWindows版の成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
 
