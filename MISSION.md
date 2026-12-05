@@ -1,51 +1,107 @@
 # MISSION
 
-利用者のBOOTH購入資産からVRChatアバターを継続的に制作する。所有資産から制作可能な組み合わせを選び、要望に沿った制作と、好みに合う改変案の自律発見・提案まで実現する。
+BOOTHで購入したAvatarとClothingを管理し、利用者が選択した改変用Avatar PrefabとClothingを組み合わせ、Unity BatchmodeでPrefab Variantを生成し、Continuous Avatar Uploader（CAU）からVRChatにアップロードする。要望と好みに応じた組み合わせの選定・提案も同じ経路で実行する。
 
-## 達成条件
+## 改変フロー
 
-| 到達点 | 利用者が得られる成果 |
-| --- | --- |
-| 導入 | VCCでKaihenFactoryのUnityパッケージを導入し、BOOTH・Unity・Vaultのパスを設定すると、`mise run kaihen`で自身の購入資産から制作を開始できる。 |
-| 資産取得 | `BOOTH_ROOT`の購入商品・.unitypackage、Unityの`Assets/`・.meta・Prefab・Scene、`Packages/vpm-manifest.json`、`Assets/Uploader/`のCAU設定から、商品・Character・改変用素体・衣装・ギミック・依存関係が取得できる。 |
-| 制作計画（Stage 0） | dbt + DuckDBが所有資産・互換性・既存成果を結合し、制作可能な組み合わせ、取り込み対象、適用経路、出力先、次工程を返す。Unityの起動前に認可された制作対象が決まる。 |
-| 制作（Stage 1） | Unity `-batchmode -nographics -executeMethod`で不足GUIDの依存閉包を取り込み、改変用素体からPrefab Variantを生成する。新規成果物の継承Blueprint IDを空にし、旧衣装を無効化する。同一Characterの衣装はnative Prefab、異なるCharacterの衣装は対応条件を満たすMochiFitterまたはRetargetOutfitで適用する。材質・参照・骨格・BlendShapeを修復し、Avatar Optimizer適用前に調整を確定する。表情・FX・Expression Menu・Parameters・ギミックを維持したPrefabが得られる。 |
-| 制作結果（Stage 2） | Unity Batchmodeとprefab-sentinelで欠損スクリプト・参照・材質・SubAsset・ボーン・Descriptor・UploadTargetの整合を確保する。対象GUID、実行結果、残る障害と再開条件が得られる。 |
-| 仕上げ（Stage 3） | 生成Prefabから新規インスタンスを作り、対話型Unityで正面・斜め・背面・足元、衣装の重複・貫通、骨格比、ポーズ、靴・足のBlendShapeを確認・調整できる。公式VRChat SDKのBuild & Test結果と、本人のBlueprint登録・アップロードに必要な情報が得られる。 |
-| 利用 | 本人が公式SDKから指定のBlueprint・公開範囲でアップロードし、VRChatで完成アバターを使用できる。反映結果が対象の制作案件に結び付き、dbtから完了状態を取得できる。 |
-| 要望からの自律制作 | Vaultに登録した要望・参考画像・完成イメージから、所有資産と互換性に基づくCharacter・衣装・ギミック・配色の組み合わせ、完成イメージ、制作計画が得られる。採用・修正した案が制作工程を経て完成し、選択結果がVaultに反映される。 |
-| 自律提案 | Vaultの好み・過去の採用・却下・修正、BOOTH購入資産、[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)の市場情報、Unity資産、互換性の変化から、指定した頻度・予算・探索範囲で新しい改変案が届く。使用資産・完成イメージ・追加購入品と費用・制作条件を選択でき、採用した案が完成してVRChatで使用できる。選択結果が次の提案に反映される。 |
+### 1. dbt台帳生成
 
-## 基盤と配置
+利用者はVCC（VRChat Creator Companion）でAvatarsプロジェクトにKaihenFactoryを導入し、`BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` を設定する。`mise run kaihen` から以下の資産を取得し、dbt + DuckDBで台帳を更新する。
 
-リポジトリ相対パスはKaihenFactoryルート、Unity相対パスは`UNITY_PROJECT_ROOT`を基準とする。
+- `BOOTH_ROOT/`：購入商品、商品説明、.unitypackage、pathname、GUID、依存参照。
+- `UNITY_PROJECT_ROOT/Assets/`：.meta、Prefab、Scene、Material、Texture、VRC Avatar Descriptor、Prefabの継承元とserialized reference。
+- `UNITY_PROJECT_ROOT/Packages/vpm-manifest.json`：VRChat SDKとVPMパッケージの依存関係。
+- `UNITY_PROJECT_ROOT/ProjectSettings/ProjectVersion.txt`：Unity Editorのバージョン。
+- `UNITY_PROJECT_ROOT/Assets/Uploader/`：CAUのAvatarUploadSettingとAvatar Prefabの参照。
 
-| 基盤 | 配置・入力 | 責務 |
+| dbtモデル | 1行の粒度 | 必須属性 |
 | --- | --- | --- |
-| mise / uv | `mise.toml` | ツール版、依存関係、共通タスク、実行順序。Python処理はuvで実行 |
-| Unity / C# / VPM | リポジトリの`unity/package.json`、`unity/Editor/` | AssetDatabase、PrefabUtility、serialized referenceによる取得・改変・修復とVPM配布 |
-| dbt / DuckDB | リポジトリの`dbt/dbt_project.yml`、`dbt/profiles.yml`、`dbt/models/staging/`、`dbt/models/intermediate/`、`dbt/models/marts/` | 原本の整形、関係・互換性・工程状態の導出、制作候補・次工程・障害の提示。dbt docs生成 |
-| BOOTH | `BOOTH_ROOT` | 利用者の購入資産 |
-| Unity | `UNITY_PROJECT_ROOT`、`ProjectSettings/ProjectVersion.txt`、`Packages/vpm-manifest.json`、`Assets/`、`Assets/Uploader/` | Unity資産、対応Editor版、VPM依存、CAU設定の正本。初期対応版は2022.3.22f1 |
-| 衣装移植 | `Assets/OutfitRetargetingSystem/Editor/`、`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/` | 導入済みMochiFitterの構成と対応条件 |
-| Unity成果物 | `Assets/KaihenFactory/Prefabs/`、`Assets/KaihenFactory/Materials/` | 生成Prefab・派生Material |
-| 実行用データ | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/dressup-job.json`、`Library/KaihenFactory/kaihen.duckdb` | 取得データ、Unityへの実行入力、再生成可能なDB |
-| 制作結果・復元 | `.kaihenfactory/results/<job_id>.json`、`.kaihenfactory/checkpoints/<job_id>/` | 実行元の結果、対象ID、入力更新識別子、出力GUID、失敗原因、再開条件、復元用資産。利用者のUnityプロジェクト内で保持 |
-| Obsidian Vault / OKF v0.3 | `OBSIDIAN_VAULT_PATH/KaihenFactory/index.md`、`OBSIDIAN_VAULT_PATH/KaihenFactory/log.md`、同ディレクトリのノート | 利用者の好み、参考資料、採用・却下・修正、再利用可能な知見と出典。KafstylerのKnowledge Compiler / OKFを利用 |
+| `mart_avatars` | Character | Character ID、名称、購入商品ID |
+| `mart_clothes` | Clothing商品 × 対応Character | 商品ID、Character ID、Clothing Prefab候補、対応根拠 |
+| `mart_booth_paths` | 商品 × .unitypackage | 商品ID、BOOTH_ROOT相対パス、更新識別子 |
+| `mart_paths` | Unity資産GUID | GUID、Unityプロジェクト相対パス、型、依存参照 |
+| `mart_base_models` | BaseModelのPrefab GUID | Character ID、商品ID、Prefab GUID、パス |
+| `mart_modified_bases` | ModifiedBaseAvatarのPrefab GUID | Character ID、Prefab GUID、BaseModel GUID、継承関係、パス、Look |
+| `mart_combinations` | ModifiedBaseAvatar GUID × Clothing候補ID | 対応Character、適用方法、必要資産、不足依存、適用可否 |
+| `mart_jobs` | 選択ID | ModifiedBaseAvatar GUID、Clothing候補ID、入力更新識別子、出力Prefab GUID、CAU設定、各操作結果 |
 
-生成Prefabの命名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>__On__<Look>.prefab`、`<Character>__Avatar__<Outfit>__<Look>.prefab` とする。
+Characterは商品が対応するAvatarの種類、BaseModelは購入元のPrefab、ModifiedBaseAvatarは配色・髪型などを変更した衣装適用前のPrefab Variantを表す。これらの台帳用語は[avatars2509の定義](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/BASE-MODELS.md)を継承する。分類は商品説明、Prefabの継承関係、明示的な参照を根拠とし、未確定値はNULLまたはunclassifiedとする。
 
-## 実行条件
+到達状態：購入商品からBOOTHパスとUnity資産を参照でき、ModifiedBaseAvatarとClothingの組み合わせを一覧取得できる。
 
-- BOOTH商品ID、Unity GUID・fileID・GlobalObjectId、CAU UploadTarget ID、Blueprint IDで実体を識別し、元アバター→改変用素体→衣装Prefab→衣装適用後Avatar→UploadTarget→Blueprintを実際の入力と出力に結ぶ。
-- 元資産と.metaを保持し、派生物を変更する。変更対象のPrefab・.meta・Scene・CAU設定を復元可能にする。同一Unityプロジェクトへの書き込みを直列化する。
-- 購入、Blueprint登録・更新先、公開範囲は本人の認可に従い、本人が公式SDKからアップロードする。購入資産・Blueprint ID・認証情報・個人設定は利用者環境内に保持する。
-- 実行元の結果と入力ID・更新識別子・出力GUIDから完了済み工程を復元し、残る工程だけ実行する。取得成功かつ差分なしは`noop`、権限不足は`blocked`、実行失敗は`stopped`、処理完了は`done`とする。必須入力の欠損・破損・取得失敗時は原因と再開条件を返し、依存工程を停止する。
-- 資産取得、差分判定、互換性判定、定型改変・修復、工程管理、派生資料生成をLLM呼び出し0回で実行する。AIは好みの解釈、改変案の創作、既存手順で解決できない問題を担当する。定期起動はOS・既存実行基盤に委ねる。
-- 資産の実体はBOOTHとUnity、実行事実は実行元の結果、好みと知見はVault、データ変換はdbtのSQLを正本とする。資産・進捗の表示と文書は正本から生成する。
+### 2. 組み合わせ選択（利用者）
 
-## 継承元・公式契約
+`mart_modified_bases` と `mart_combinations` を表示し、利用者がModifiedBaseAvatarとClothingの組み合わせを選択する。対象Platform、Look、新規Avatarまたは既存のBlueprint ID、Visibilityを指定する。複数の組み合わせを順次実行できる。
 
-- avatars2509：[制作工程](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[改変用素体と衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[資産・工程のデータ契約](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[アップロード](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)。
-- [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)、[canonicalize](https://github.com/KAFKA2306/kafstyler/blob/main/skills/canonicalize/SKILL.md)。
-- [dbtモデル構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)、[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)。
+到達状態：選択したModifiedBaseAvatar GUIDとClothing候補ID、指定内容が一つの選択IDに結び付く。
+
+### 3. Prefabと.unitypackageの特定
+
+dbtで選択と台帳を結合し、ModifiedBaseAvatar GUIDからPrefabのパス、Clothing候補IDから商品・.unitypackage・Prefab・対応Characterを特定する。
+
+- 同一Character向けのClothingはnative Prefabを適用する。
+- 異なるCharacter向けのClothingは、source/target双方のprofileと方向別configが揃うMochiFitter、または骨適合度70%以上のRetargetOutfitを使用する。Character固有の調整条件は商品説明と導入済みconfigから取得する。
+- .unitypackageの依存GUIDの推移閉包から必要な未導入資産を特定する。既存GUID・パスとの衝突を入力境界で解決する。
+- 入力GUID、資産パス、適用方法、取り込み対象、出力先、CAU設定先を `Library/KaihenFactory/dressup-job.json` に渡す。
+
+到達状態：Unity起動前に入力Prefab、Clothing、必要な.unitypackage、適用方法、出力先が確定する。
+
+### 4. Avatar Prefab生成（Headless Unity）
+
+`-batchmode -nographics -executeMethod` でUnityを起動し、同一Unityプロジェクトへの書き込みを直列実行する。
+
+1. 変更対象のPrefab・.meta・Scene・CAU設定をチェックポイントに保存し、必要な購入資産を選択的に取り込む。
+2. UnityのPrefabUtilityでModifiedBaseAvatarからPrefab Variantを生成する。新規AvatarのVRCPipelineManagerのBlueprint IDを空にし、既存のClothingを無効化する。
+3. 選択したClothingを適用し、Material、Texture、Skinned Mesh Renderer、mesh、rootBone、bones、serialized reference、Script、AudioClipを解決する。BlendShapesと骨格比をAvatar Optimizerによる処理前に調整する。
+4. VRC Avatar Descriptor、Playable Layers（FX等）、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持し、必要なClothing・Item Togglesを設定する。
+5. Avatar Prefabを保存し、GUIDと参照関係を返す。生成先は `Assets/KaihenFactory/Prefabs/`、派生Materialは `Assets/KaihenFactory/Materials/` とする。
+
+Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>__On__<Look>.prefab`、`<Character>__Avatar__<Outfit>__<Look>.prefab` とする。
+
+到達状態：指定したClothingを適用したVRC Avatar Descriptor付きPrefabが保存され、依存参照が解決されている。
+
+### 5. CAUアップロード
+
+- `com.anatawa12.continuous-avatar-uploader` のAvatarUploadSettingを `Assets/Uploader/` に登録・更新する。avatarName、avatarDescriptor、Platformを設定し、GlobalObjectIdとTryResolveで対象Prefabを解決する。
+- 描画が必要な工程は対話型Unity Editorで行う。Prefabから新規Instantiateし、正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを調整する。VRChat SDK Control PanelのValidations、Auto Fix、Build & Testを利用する。
+- アカウント所有者がサインイン済みのUnity EditorでCAUのUploadを実行する。CAUのBuildとUploadの結果、および対象AvatarのBlueprint IDを取得し、選択IDに結ぶ。
+- VRChat SDK Control PanelのContent Managerに対象Avatarが反映され、VRChatのAvatarsメニューから利用できる状態にする。dbt台帳に実際のUpload結果を反映する。
+
+到達状態：ModifiedBaseAvatar、Clothing、Avatar Prefab、AvatarUploadSetting、Blueprint ID、Upload成功結果が同一の選択IDに結び付く。
+
+### 6. 組み合わせの選定・提案
+
+Obsidian Vaultに登録された要望、参考画像、採用・却下・修正と、dbtの所有資産・対応Character、[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)の商品情報からModifiedBaseAvatar、Clothing、色、Togglesの組み合わせを提示する。必要な追加購入品と費用を添える。利用者の要望入力時、および指定された頻度・探索範囲・予算内で提案し、採用された組み合わせを工程2へ渡す。選択結果をVaultに保存する。
+
+到達状態：要望または自律提案から選んだAvatarがCAUのUploadを経てVRChatで利用でき、選択結果が次の提案に反映される。
+
+## 設計契約
+
+- 商品ID、Unity GUID・fileID・GlobalObjectId、CAUの設定パスとavatarName、VRChat Blueprint IDを各実体の識別に使う。パスと名称は属性として結ぶ。
+- 資産の正本はBOOTHとUnity、利用者の選択・好み・知見はVault、実行事実は実行元の結果、変換はdbt SQLとする。台帳・一覧・文書は正本から生成する。
+- 元資産、.meta、既存Blueprint IDを保持し、派生物を変更する。変更前の状態を復元可能にする。購入・新規Avatar登録・既存Avatar更新・Visibilityは本人の認可に従う。認証はVRChat SDKに委ねる。購入資産・Blueprint ID・認証情報・個人設定は利用者環境内に保持する。
+- 入力ID・更新識別子・出力GUID・実行結果から残る操作を導出する。取得成功かつ差分なしはnoop、権限不足はblocked、実行失敗はstopped、処理完了はdone。必須入力・依存・認可・操作の失敗は原因と再開条件を返し、依存する操作を停止する。
+- 資産取得、差分判定、dbt変換、対象特定、定型改変・修復、派生文書生成はLLM呼び出し0回。AIは好みの解釈、組み合わせの提案、定型処理で解決できない問題を担当する。定期実行はOS・既存実行基盤を利用する。
+
+## 配置
+
+| 基準 | パス | 内容 |
+| --- | --- | --- |
+| KaihenFactory | `mise.toml` | 共通実行入口、ツール版、依存関係。Pythonはuvで実行 |
+| KaihenFactory | `unity/package.json`、`unity/Editor/` | VPMパッケージ、Unity C#実装 |
+| KaihenFactory | `dbt/dbt_project.yml`、`dbt/profiles.yml` | dbt設定 |
+| KaihenFactory | `dbt/models/staging/`、`dbt/models/intermediate/`、`dbt/models/marts/` | stg_<出典>__<対象>、int_<対象>_<変換>、mart_<用途> |
+| Unity | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/kaihen.duckdb` | 取得結果と再生成可能なDB |
+| Unity | `Library/KaihenFactory/dressup-job.json` | Batchmode入力 |
+| Unity | `.kaihenfactory/results/<job_id>.json`、`.kaihenfactory/checkpoints/<job_id>/` | 実行結果と復元用資産 |
+| Unity | `Assets/OutfitRetargetingSystem/Editor/`、`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/` | MochiFitter config |
+| Vault | `OBSIDIAN_VAULT_PATH/KaihenFactory/index.md`、`log.md`、同ディレクトリのノート | Obsidian / OKF v0.3、要望・選択・参考資料・知見 |
+
+UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版はavatars2509の2022.3.22f1とする。VaultはKafstylerのKnowledge Compiler / OKF、dbtの変換は公式のモデル構成に従う。
+
+## 原典
+
+- VRChat：[Avatars](https://creators.vrchat.com/avatars/)、[Avatar Quality Guidelines](https://creators.vrchat.com/avatars/avatar-quality-guidelines/)、[VRC Avatar Descriptor・Build & Test・Build & Publish](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[VRCPipelineManager](https://creators.vrchat.com/sdk/vrcpipelinemanager/)、[Expressions Menu and Controls](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[Creator Guidelines](https://hello.vrchat.com/creator-guidelines)。
+- [CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。
+- avatars2509：[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[BaseModel・ModifiedBaseAvatar](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/BASE-MODELS.md)、[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[台帳](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[CAU](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)。
+- [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)、[canonicalize](https://github.com/KAFKA2306/kafstyler/blob/main/skills/canonicalize/SKILL.md)、[dbt公式モデル構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)。
