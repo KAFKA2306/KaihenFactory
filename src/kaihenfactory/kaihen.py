@@ -983,16 +983,74 @@ def vault(unity, target, documents):
     save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
+def check_setup():
+    """Read local prerequisites without starting Unity, resolving packages or writing a database."""
+    import platform
+    import shutil
+    print(f"OS: {platform.system()} {platform.release()}; Python: {platform.python_version()}")
+    print("KaihenFactory package: " + read_json(ROOT / "unity/package.json")["version"])
+    failed = False
+    for name in ("git", "mise", "uv", "cargo", "vrc-get"):
+        available = shutil.which(name) is not None
+        print(f"{name}: {'OK' if available else '未検出（PATHを確認）'}")
+        failed |= not available
+    if shutil.which("git"):
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                                  capture_output=True, text=True)
+        if revision.returncode == 0:
+            print("Git revision: " + revision.stdout.strip())
+    try:
+        booth, unity, db_dir, target = paths(create=False)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"保存先・Unityプロジェクト: {type(exc).__name__}: {exc}")
+        print("初回はアプリで保存先を指定してください。未生成なら mise run refresh-catalog")
+        return False
+    print("BOOTH保存先・Unityプロジェクト: OK")
+    try:
+        editor(unity)
+        print("Unity Editor: OK")
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"Unity Editor: {exc}")
+        failed = True
+    if (unity / "Temp/UnityLockfile").exists():
+        print("UnityLockfile: あり（Unityが開いているか確認）")
+    try:
+        expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
+        locked = read_json(safe(unity, "Packages/vpm-manifest.json")).get("locked", {})
+        for name, version in expected.items():
+            actual = locked.get(name, {}).get("version")
+            present = safe(unity, "Packages/" + name + "/package.json").is_file()
+            ok = actual == version and present
+            print(f"VPM {name}: {'OK' if ok else '要確認'} (必要 {version}, locked {actual or 'なし'}, ファイル {'あり' if present else 'なし'})")
+            failed |= not ok
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        print(f"VPM manifest: {exc}")
+        failed = True
+    for label, path in (
+        ("処理中断記録", unity / "Library/KaihenFactory/active-attempt.json"),
+        ("Unity Batchmodeログ", unity / "Library/KaihenFactory/unity.log"),
+        ("dbtログ", db_dir / "logs/dbt.log"),
+        ("DuckDB", db_dir / "kaihen.duckdb"),
+        ("Vault目次", target / "index.md"),
+        ("前回のCLI失敗ログ", ROOT / "logs/last-failed-task.log"),
+    ):
+        print(f"{label}: {'あり' if path.is_file() else 'なし'}")
+    print("要確認あり" if failed else "基本設定・依存: OK（改変やUploadの成功は未確認）")
+    return not failed
+
+
 def open_booth():
     import webbrowser
     if not webbrowser.open("https://booth.pm/library", new=2):
         raise RuntimeError("Open https://booth.pm/library in your browser")
     print("Add products with BOOTH Library Manager. Optional Auto DL: https://note.com/emq_vrc/n/ne6870e4adcb1 (Chrome)")
-    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run sync")
+    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run refresh-catalog")
 
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["check-setup"]:
+            raise SystemExit(0 if check_setup() else 1)
         if sys.argv[1:] == ["booth"]:
             open_booth()
             raise SystemExit(0)
@@ -1008,7 +1066,7 @@ if __name__ == "__main__":
         with writer_lock(safe(data, "writer.lock")):
             if args and args[0] == "import":
                 if len(args) not in (2, 3):
-                    raise ValueError("Usage: mise run import-package -- PACKAGE [PREFAB_GUID]")
+                    raise ValueError("Usage: mise run import-unitypackage -- PACKAGE [PREFAB_GUID]")
                 import_prefab(booth, unity, data, *args[1:])
                 raise SystemExit(0)
             if args == ["install"]:

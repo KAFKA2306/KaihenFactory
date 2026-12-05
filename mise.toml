@@ -12,43 +12,48 @@ dbt_dependency = '--with "dbt-duckdb>=1.9,<2"'
 cli = "python src/kaihenfactory/kaihen.py"
 
 [tasks.setup]
-description = "First-time Windows setup: install missing desktop dependencies and open KaihenFactory"
-run = "echo Run mise run open on non-Windows systems"
+description = "初回：必要なツールをインストールしてアプリを開く"
+run = "echo Run mise run open-app on non-Windows systems"
 run_windows = '''
-powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; foreach ($id in @('Unity.UnityHub', 'Obsidian.Obsidian', 'anatawa12.vrc-get')) { winget list --id $id --exact --source winget --accept-source-agreements --disable-interactivity | Out-Null; if ($LASTEXITCODE -ne 0) { winget install --id $id --exact --source winget --accept-source-agreements --accept-package-agreements --no-upgrade; if ($LASTEXITCODE -ne 0) { throw ('Install failed: ' + $id + ' (' + $LASTEXITCODE + ')') } } }; $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links')) -join ';'; & mise run open; exit $LASTEXITCODE }"
+powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; foreach ($id in @('Unity.UnityHub', 'Obsidian.Obsidian', 'anatawa12.vrc-get')) { winget list --id $id --exact --source winget --accept-source-agreements --disable-interactivity | Out-Null; if ($LASTEXITCODE -ne 0) { winget install --id $id --exact --source winget --accept-source-agreements --accept-package-agreements --no-upgrade; if ($LASTEXITCODE -ne 0) { throw ('Install failed: ' + $id + ' (' + $LASTEXITCODE + ')') } } }; $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links')) -join ';'; & mise run open-app; exit $LASTEXITCODE }"
 '''
 
-[tasks.open]
-alias = ["default", "select"]
-description = "Open KaihenFactory avatar creator"
+[tasks.open-app]
+alias = ["default", "open", "select"]
+description = "KaihenFactoryの衣装選択画面を開く"
 run = "cargo run --release"
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
-[tasks.booth]
-description = "Open BOOTH library; start downloads in the browser"
+[tasks.open-booth-library]
+alias = ["booth"]
+description = "ブラウザでBOOTHの購入済み商品一覧を開く"
 run = "{{ vars.uv_run }} {{ vars.cli }} booth"
 
-[tasks.sync]
-alias = ["dbt", "vault"]
-description = "Sync BOOTH assets, Unity Prefabs and avatar upload history"
+[tasks.refresh-catalog]
+alias = ["sync", "dbt", "vault"]
+description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
 
 [tasks.create-avatar]
 alias = ["kaihen"]
-description = "Create avatar Prefab Variants and CAU AvatarUploadSettings"
+description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }}"
 
 [tasks.cancel-avatar-request]
 alias = ["cancel"]
-description = "Cancel a pending avatar creation request; preserve history"
+description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel"
 
-[tasks.import-package]
-alias = ["import"]
-description = "List Prefabs in a Unity asset package or import a selected Prefab and dependencies"
+[tasks.import-unitypackage]
+alias = ["import-package", "import"]
+description = "unitypackageのPrefab一覧を見る。GUID指定時はそのPrefabと依存資産を取り込む"
 run = "{{ vars.uv_run }} {{ vars.cli }} import"
 
-[tasks.update-unity-package]
-alias = ["install"]
-description = "Update the embedded Unity package and VPM dependencies while Unity is closed"
+[tasks.update-kaihenfactory-package]
+alias = ["update-unity-package", "install"]
+description = "Unityを閉じた状態でKaihenFactoryのUnity拡張と必要なVPMパッケージを更新する"
 run = "{{ vars.uv_run }} {{ vars.cli }} install"
+
+[tasks.check-setup]
+description = "設定・Unity Editor・VPMパッケージの不足を調べる（変更なし）"
+run = "{{ vars.uv_run }} {{ vars.cli }} check-setup"
