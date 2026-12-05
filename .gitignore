@@ -1,6 +1,39 @@
-config.json
-.venv/
-dbt/target/
-dbt/logs/
-dbt/dbt_packages/
-dbt/.user.yml
+# Local settings and secrets
+/config.json
+/config.json.tmp
+.env
+.env.*
+!.env.example
+/.mise.local.toml
+
+# Local user data and generated databases
+/.kaihenfactory/
+/Library/
+/Assets/KaihenFactory/
+/Assets/Uploader/
+*.duckdb
+*.duckdb.wal
+
+# Python / uv
+/.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+/build/
+/dist/
+.ruff_cache/
+
+# Rust / dbt
+/target/
+/logs/
+/dbt/target/
+/dbt/logs/
+/dbt/dbt_packages/
+/dbt/.user.yml
+/.user.yml
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
