@@ -341,6 +341,35 @@ namespace KaihenFactory {
             RootDefault(root, lac);
         }
 
+        // Preserve supplied MA/VRCFury configuration. For explicitly compatible
+        // humanoid outfits with no author-supplied setup, invoke MA's official tool.
+        static void ApplyOutfit(GameObject root, GameObject outfit) {
+            var mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true);
+            var configured = outfit.GetComponentsInChildren<Component>(true).Any(c => c != null &&
+                (c.GetType().Namespace?.StartsWith("nadena.dev.modular_avatar", StringComparison.Ordinal) == true ||
+                 c.GetType().Namespace?.StartsWith("VF.", StringComparison.Ordinal) == true ||
+                 c.GetType().FullName == "VRCFury"));
+            var animator = outfit.GetComponent<Animator>();
+            var baseAnimator = root.GetComponent<Animator>();
+            if (!configured && animator != null && animator.isHuman &&
+                outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0) {
+                var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                if (hips == null || hips.parent == outfit.transform || !hips.IsChildOf(outfit.transform) ||
+                    baseAnimator == null || !baseAnimator.isHuman || baseAnimator.GetBoneTransform(HumanBodyBones.Hips) == null)
+                    throw new InvalidOperationException("Unsupported humanoid outfit hierarchy");
+                nadena.dev.modular_avatar.core.editor.SetupOutfit.SetupOutfitUI(outfit);
+                mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true);
+                if (mergers.Length == 0)
+                    throw new InvalidOperationException("Modular Avatar did not configure the outfit");
+            }
+            foreach (var merger in mergers) {
+                var target = merger.mergeTargetObject;
+                if (target == null || !target.transform.IsChildOf(root.transform) ||
+                    target.transform.IsChildOf(outfit.transform) || merger.GetBonesMapping().Count == 0)
+                    throw new InvalidOperationException("Outfit armature merge target cannot be resolved");
+            }
+        }
+
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
@@ -380,6 +409,7 @@ namespace KaihenFactory {
                     outfit.transform.localPosition = item.transform.localPosition;
                     outfit.transform.localRotation = item.transform.localRotation;
                     outfit.transform.localScale = item.transform.localScale;
+                    ApplyOutfit(instance, outfit);
                 }
                 ApplyStandardAdjustments(instance);
                 Folder("Assets/KaihenFactory/Prefabs"); Folder("Assets/Uploader/KaihenFactory");
