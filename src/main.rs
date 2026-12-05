@@ -8,6 +8,18 @@ const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROO
 #[derive(Clone, Deserialize)]
 struct PreviousPrefab { guid: String, source: String, sha256: String }
 
+struct SelectedPrefab {
+    guid: String,
+    package: Option<Value>,
+}
+
+impl From<&PreviousPrefab> for SelectedPrefab {
+    fn from(prefab: &PreviousPrefab) -> Self {
+        Self { guid: prefab.guid.clone(),
+            package: Some(json!({"source": prefab.source, "sha256": prefab.sha256})) }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct Product {
     product_key: String,
@@ -57,7 +69,7 @@ struct App {
     config_error: bool,
     paths: [String; 3],
     products: Vec<Product>,
-    selected_packages: std::collections::BTreeMap<String, Value>,
+    selections: std::collections::BTreeMap<String, SelectedPrefab>,
     uploads: Vec<Value>,
     issues: Vec<Value>,
     issue_note: String,
@@ -75,8 +87,6 @@ struct App {
     avatar: Option<String>,
     items: Vec<String>,
     name: String,
-    avatar_guid: String,
-    item_guids: std::collections::BTreeMap<String, String>,
     compatible: bool,
 }
 
@@ -96,9 +106,9 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], selected_packages: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
+        let mut app = Self { root, config, config_error, paths, products: vec![], selections: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
+            ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -115,27 +125,24 @@ impl App {
         self.uploads = c.uploads;
         self.issues = c.issues;
         if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
-            self.avatar = None; self.avatar_guid.clear(); self.compatible = false;
+            self.avatar = None; self.compatible = false;
         }
         self.items.retain(|k| self.products.iter().any(|p| &p.product_key == k));
-        self.item_guids.retain(|k, _| self.items.contains(k));
-        self.selected_packages.retain(|k, _| self.avatar.as_ref() == Some(k) || self.items.contains(k));
-        // An archive selected before refresh may have changed. Discard only that choice.
-        let stale: Vec<String> = self.selected_packages.iter().filter(|(key, value)| {
-            let guid = if self.avatar.as_ref() == Some(*key) { Some(&self.avatar_guid) } else { self.item_guids.get(*key) };
-            !self.products.iter().find(|p| p.product_key == **key)
+        let before = self.selections.len();
+        let products = &self.products;
+        let avatar = &self.avatar;
+        let items = &self.items;
+        self.selections.retain(|key, selection| {
+            if avatar.as_ref() != Some(key) && !items.contains(key) { return false; }
+            let Some(value) = &selection.package else { return true; };
+            products.iter().find(|p| &p.product_key == key)
                 .is_some_and(|product| product.packages.iter().any(|p|
                     value["source"].as_str() == Some(p.source.as_str())
                     && value["sha256"].as_str() == Some(p.sha256.as_str())
                     && p.inspection_error.is_none()
-                    && p.prefabs.iter().any(|f| Some(&f.guid) == guid)))
-        }).map(|(key, _)| key.clone()).collect();
-        for key in stale {
-            self.selected_packages.remove(&key);
-            if self.avatar.as_ref() == Some(&key) { self.avatar_guid.clear(); }
-            else { self.item_guids.remove(&key); }
-            self.compatible = false;
-        }
+                    && p.prefabs.iter().any(|f| f.guid == selection.guid)))
+        });
+        if self.selections.len() != before { self.compatible = false; }
         Ok(())
     }
 
@@ -171,8 +178,7 @@ impl App {
             }
         });
         if let Some((guid, package)) = selected {
-            self.selected_packages.insert(key.to_owned(), package);
-            if avatar { self.avatar_guid = guid; } else { self.item_guids.insert(key.to_owned(), guid); }
+            self.selections.insert(key.to_owned(), SelectedPrefab { guid, package: Some(package) });
             self.compatible = false;
         }
     }
@@ -195,16 +201,17 @@ impl App {
     fn matching_history(&self) -> bool {
         let Some(key) = &self.avatar else { return false; };
         let Some(product) = self.products.iter().find(|p| &p.product_key == key) else { return false; };
-        let Some(package) = self.selected_packages.get(key) else { return false; };
+        let Some(selection) = self.selections.get(key) else { return false; };
         product.known_combinations.as_ref().is_some_and(|rows| rows.iter().any(|row| {
-            if row["avatar_prefab_guid"].as_str() != Some(self.avatar_guid.as_str())
-                || &row["avatar_package"] != package { return false; }
+            if row["avatar_prefab_guid"].as_str() != Some(selection.guid.as_str())
+                || selection.package.as_ref() != Some(&row["avatar_package"]) { return false; }
             let Some(items) = row["items"].as_array() else { return false; };
             !items.is_empty() && items.len() == self.items.len() &&
                 items.iter().zip(&self.items).all(|(item, key)| {
                     item["product_key"].as_str() == Some(key.as_str())
-                        && item["prefab_guid"].as_str() == self.item_guids.get(key).map(String::as_str)
-                        && self.selected_packages.get(key).is_some_and(|p| p == &item["package"])
+                        && self.selections.get(key).is_some_and(|selection|
+                            item["prefab_guid"].as_str() == Some(selection.guid.as_str())
+                            && selection.package.as_ref() == Some(&item["package"]))
                 })
         }))
     }
@@ -219,13 +226,15 @@ impl App {
         let Some(row) = matches.next().cloned() else { return; };
         if matches.next().is_some() { return; }
         let Some(guid) = row["avatar_prefab_guid"].as_str() else { return; };
-        self.avatar_guid = guid.to_owned();
-        self.selected_packages.insert(key, row["avatar_package"].clone());
+        self.selections.insert(key, SelectedPrefab {
+            guid: guid.to_owned(), package: Some(row["avatar_package"].clone())
+        });
         if let Some(items) = row["items"].as_array() {
             for (item, key) in items.iter().zip(&self.items) {
                 if let Some(guid) = item["prefab_guid"].as_str() {
-                    self.item_guids.insert(key.clone(), guid.to_owned());
-                    self.selected_packages.insert(key.clone(), item["package"].clone());
+                    self.selections.insert(key.clone(), SelectedPrefab {
+                        guid: guid.to_owned(), package: Some(item["package"].clone())
+                    });
                 }
             }
         }
@@ -233,10 +242,9 @@ impl App {
     }
 
     fn preview_candidate(&self) -> bool {
-        self.avatar.as_ref().is_some_and(|key| self.selected_packages.contains_key(key))
-            && !self.avatar_guid.is_empty() && !self.items.is_empty()
-            && self.items.iter().all(|key| self.selected_packages.contains_key(key)
-                && self.item_guids.contains_key(key))
+        let packaged = |key: &String| self.selections.get(key).is_some_and(|s| s.package.is_some());
+        self.avatar.as_ref().is_some_and(packaged)
+            && !self.items.is_empty() && self.items.iter().all(packaged)
     }
 
     fn save(&self, accepted: bool) -> Result<String, String> {
@@ -252,14 +260,15 @@ impl App {
         let known = self.matching_history();
         let confirmed = self.compatible || known;
         let preview = accepted && !confirmed && self.preview_candidate();
-        if accepted && (!(confirmed || preview) || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) {
+        if accepted && (!(confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k))) {
             return Err("Choose prefabs; confirm compatibility or use package preview".into());
         }
         let items: Vec<Value> = self.items.iter().map(|key|
-            json!({"product_key": key, "prefab_guid": self.item_guids.get(key), "package": self.selected_packages.get(key), "remove_objects": []})).collect();
+            json!({"product_key": key, "prefab_guid": self.selections.get(key).map(|s| &s.guid),
+                "package": self.selections.get(key).and_then(|s| s.package.as_ref()), "remove_objects": []})).collect();
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
-            "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "avatar_package": self.selected_packages.get(avatar), "items": items, "avatar_name": name,
+            "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
             "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted && confirmed,
@@ -404,8 +413,8 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.selected_packages.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
-                                self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
+                                self.products.clear(); self.selections.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
+                                self.avatar = None; self.items.clear(); self.compatible = false;
                             }
                         }
                     });
@@ -426,18 +435,18 @@ impl eframe::App for App {
                 self.status = match self.save(false) { Ok(s) => s, Err(e) => e };
             }
             if self.ready && self.avatar.is_some() {
-                if ui.button(format!("Avatar prefab: {}", if self.avatar_guid.is_empty() { "Choose" } else { &self.avatar_guid })).clicked() {
+                if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
                     match pick_prefab(&self.paths[1]) {
-                        Ok(Some(g)) => { self.avatar_guid = g; self.compatible = false; if let Some(key) = &self.avatar { self.selected_packages.remove(key); } }
+                        Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
                         Ok(None) => {}
                         Err(e) => self.status = e,
                     }
                 }
                 if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
                 for key in self.items.clone() {
-                    if ui.button(format!("{} prefab: {key}", if self.item_guids.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
+                    if ui.button(format!("{} prefab: {key}", if self.selections.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
                         match pick_prefab(&self.paths[1]) {
-                            Ok(Some(g)) => { self.item_guids.insert(key.clone(), g); self.selected_packages.remove(&key); self.compatible = false; }
+                            Ok(Some(g)) => { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); self.compatible = false; }
                             Ok(None) => {}
                             Err(e) => self.status = e,
                         }
@@ -494,27 +503,25 @@ impl eframe::App for App {
                                 if ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "Avatar").clicked() {
                                     if self.avatar.as_ref() != Some(&p.product_key) {
                                         products_changed = true;
-                                        if let Some(old) = &self.avatar { self.selected_packages.remove(old); }
-                                        self.selected_packages.remove(&p.product_key);
-                                        self.avatar_guid.clear(); self.compatible = false;
+                                        if let Some(old) = &self.avatar { self.selections.remove(old); }
+                                        self.selections.remove(&p.product_key);
+                                        self.compatible = false;
                                         if let Some(previous) = p.previous_avatar.as_ref().or(p.single_prefab.as_ref()) {
-                                            self.avatar_guid = previous.guid.clone();
-                                            self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
+                                            self.selections.insert(p.product_key.clone(), SelectedPrefab::from(previous));
                                         }
                                     }
                                     self.avatar = Some(p.product_key.clone());
-                                    self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key);
+                                    self.items.retain(|k| k != &p.product_key);
                                 }
                                 let chosen = self.items.contains(&p.product_key);
                                 if ui.add_enabled(self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
                                     products_changed = true;
                                     self.compatible = false;
-                                    if chosen { self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key); self.selected_packages.remove(&p.product_key); }
+                                    if chosen { self.items.retain(|k| k != &p.product_key); self.selections.remove(&p.product_key); }
                                     else {
                                         self.items.push(p.product_key.clone());
                                         if let Some(previous) = p.previous_item.as_ref().or(p.single_prefab.as_ref()) {
-                                            self.item_guids.insert(p.product_key.clone(), previous.guid.clone());
-                                            self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
+                                            self.selections.insert(p.product_key.clone(), SelectedPrefab::from(previous));
                                         }
                                     }
                                 }
