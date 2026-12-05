@@ -435,7 +435,8 @@ def refresh_locked(booth, unity, data, target):
             # The retired table was a derived dbt projection of the same inputs.
             # Drop only after the replacement models have completed successfully.
             db.execute("drop table if exists main.mart_unitypackages")
-            catalog = {"schema_version": 1, "dictionary_error": dictionary_error}
+            catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
+                       "duckdb_path": str(data / "kaihen.duckdb"), "vault_path": str(target)}
             for name, sql in (
                 ("products", "select * from main.mart_products order by product_key"),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
@@ -449,7 +450,7 @@ def refresh_locked(booth, unity, data, target):
             catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode()
         # Preserve the last published GUI catalog if Vault ownership or publication fails.
-        print("KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中", flush=True)
+        print(f"KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中: {target}", flush=True)
         vault(unity, target, documents)
         print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
         write_atomic(data / "catalog.json", payload)
