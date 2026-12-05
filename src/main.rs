@@ -24,6 +24,8 @@ impl From<&PreviousPrefab> for SelectedPrefab {
 struct Product {
     product_key: String,
     name: String,
+    product_id: Option<String>,
+    product_type: Option<String>,
     image_path: Option<String>,
     package_count: u64,
     #[serde(default)] packages: Vec<PackageCandidate>,
@@ -490,10 +492,10 @@ impl eframe::App for App {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Find folder");
+                ui.label("商品検索");
                 ui.text_edit_singleline(&mut self.search);
             });
-            ui.label("Saved folders only. Product type, ownership metadata and compatibility are unconfirmed.");
+            ui.label("保存済み商品。購入状況と衣装の適合性は未確認です。");
             ui.label(format!("Avatar: {} | Items: {}", self.avatar.as_deref().unwrap_or("Not selected"), self.items.len()));
             ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
             if self.ready && self.avatar.is_some() {
@@ -539,7 +541,9 @@ impl eframe::App for App {
             ui.separator();
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.products.iter().enumerate()
-                .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term))
+                .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
+                    || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
+                    || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
                 .map(|(i, _)| i).collect();
             let booth = PathBuf::from(&self.paths[0]);
             let mut products_changed = false;
@@ -555,7 +559,8 @@ impl eframe::App for App {
                         } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
                         ui.vertical(|ui| {
                             ui.label(&p.name);
-                            ui.label(format!("{} packages", p.package_count));
+                            ui.label(format!("{} · {} · {} packages", p.product_id.as_deref().unwrap_or(&p.product_key),
+                                p.product_type.as_deref().unwrap_or("カテゴリ未確認"), p.package_count));
                             if p.previous_avatar.is_some() || p.previous_item.is_some() {
                                 ui.label("Previously uploaded prefab available");
                             } else if p.single_prefab.is_some() {
@@ -597,6 +602,33 @@ impl eframe::App for App {
     }
 }
 
+fn install_japanese_font(ctx: &egui::Context) -> bool {
+    // Use fonts installed by the OS, never copy them into the repository.
+    let candidates = std::env::var_os("WINDIR").into_iter()
+        .flat_map(|root| {
+            let fonts = PathBuf::from(root).join("Fonts");
+            ["meiryo.ttc", "YuGothR.ttc", "msgothic.ttc"].into_iter().map(move |name| fonts.join(name))
+        })
+        .chain([
+            PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+        ]);
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            let name = "local-japanese".to_owned();
+            // The system TTC's default face is used; keep the bundled Latin faces.
+            fonts.font_data.insert(name.clone(), egui::FontData::from_owned(bytes).into());
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push(name.clone());
+            }
+            ctx.set_fonts(fonts);
+            return true;
+        }
+    }
+    false
+}
+
 fn main() -> eframe::Result<()> {
     let root = std::env::current_dir().expect("Run from the source checkout with mise");
     eframe::run_native("KaihenFactory", eframe::NativeOptions::default(), Box::new(move |cc| {
@@ -606,6 +638,14 @@ fn main() -> eframe::Result<()> {
         visuals.override_text_color = Some(egui::Color32::from_rgb(37, 35, 33));
         visuals.selection.bg_fill = egui::Color32::from_rgb(231, 213, 175);
         cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(App::new(root)))
+        let japanese = install_japanese_font(&cc.egui_ctx);
+        let mut app = App::new(root);
+        if !japanese {
+            eprintln!("Japanese system font not found; install Meiryo or Noto Sans CJK.");
+            if app.status.is_empty() {
+                app.status = "Japanese system font not found. Install Meiryo or Noto Sans CJK.".into();
+            }
+        }
+        Ok(Box::new(app))
     }))
 }
