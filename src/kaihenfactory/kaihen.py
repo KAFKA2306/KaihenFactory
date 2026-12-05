@@ -397,15 +397,22 @@ def public_dictionary(data):
 
 
 def refresh_locked(booth, unity, data, target):
+        from concurrent.futures import ThreadPoolExecutor
         sources = data / "sources"
-        extract(booth, sources)
         local = unity / ".kaihenfactory"
         if not no_links(local):
             raise ValueError("Unsafe history root")
-        ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
-        ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
-        ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
-        dictionary, dictionary_error = public_dictionary(data)
+        print("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中", flush=True)
+        # Independent inputs, distinct output paths. Join before invoking dbt.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dictionary_job = pool.submit(public_dictionary, data)
+            extract(booth, sources)
+            print("KAIHEN_PROGRESS: 改変・アップロード履歴を読み込み中", flush=True)
+            ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
+            ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
+            ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
+            print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
+            dictionary, dictionary_error = dictionary_job.result()
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -415,6 +422,7 @@ def refresh_locked(booth, unity, data, target):
         os.environ["DBT_USE_COLORS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(data / "target")
         os.environ["DBT_LOG_PATH"] = str(data / "logs")
+        print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
         from dbt.cli.main import dbtRunner
         result = dbtRunner().invoke([
             "run", "--project-dir", str(ROOT / "dbt"),
@@ -442,7 +450,9 @@ def refresh_locked(booth, unity, data, target):
             catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode()
         # Preserve the last published GUI catalog if Vault ownership or publication fails.
+        print("KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中", flush=True)
         vault(unity, target, documents)
+        print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
         write_atomic(data / "catalog.json", payload)
         # Retire only the derived legacy cache, after publication succeeds.
         safe(sources, "packages.ndjson").unlink(missing_ok=True)
@@ -772,7 +782,7 @@ def vault(unity, target, documents):
     for relative in old.keys() | documents.keys():
         path = safe(target, relative)
         if path.exists() and (relative not in old or digest(path.read_bytes()) != old[relative]):
-            raise ValueError("Unowned or modified Vault file; preserve it")
+            raise ValueError(f"Unowned or modified Vault file; preserved: {relative}")
     for relative, text in documents.items():
         write_atomic(safe(target, relative), text.encode())
     for relative in old.keys() - documents.keys():
@@ -798,6 +808,8 @@ if __name__ == "__main__":
         review = args == ["--review"]
         if review:
             args = []
+        if args == ["sync"]:
+            print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
         booth, unity, target = paths(create=args == ["sync"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)

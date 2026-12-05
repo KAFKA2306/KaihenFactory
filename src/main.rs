@@ -248,7 +248,7 @@ impl App {
         Ok(())
     }
 
-    fn task_output(log: tempfile::NamedTempFile) -> String {
+    fn task_output(log: &tempfile::NamedTempFile) -> String {
         let mut file = match log.reopen() {
             Ok(file) => file,
             Err(_) => return String::new(),
@@ -542,11 +542,11 @@ fn pick_prefab(project: &str) -> Result<Option<String>, String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some((child, _, _, _)) = &mut self.child {
+        if let Some((child, log, _, _)) = &mut self.child {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     let (_, log, task, args) = self.child.take().expect("finished child");
-                    let output = Self::task_output(log);
+                    let output = Self::task_output(&log);
                     let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
                     if published && (status.success() || status.code() == Some(2)) {
                         match self.load_catalog() {
@@ -568,7 +568,13 @@ impl eframe::App for App {
                         self.retry_at = Some((Instant::now() + Duration::from_secs(2), task, args));
                     } else { self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}"); }
                 }
-                Ok(None) => ctx.request_repaint_after(Duration::from_millis(300)),
+                Ok(None) => {
+                    if let Some(progress) = Self::task_output(log).lines().rev()
+                        .find_map(|line| line.strip_prefix("KAIHEN_PROGRESS: ")) {
+                        self.status = progress.to_owned();
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                }
                 Err(e) => { self.status = e.to_string(); }
             }
         }
@@ -614,6 +620,20 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("KaihenFactory");
+                if !self.paths[2].is_empty() {
+                    let target = Path::new(&self.paths[2])
+                        .join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE));
+                    if ui.add_enabled(target.is_dir(), egui::Button::new("Vaultを開く"))
+                        .on_hover_text(target.display().to_string()).clicked() {
+                        #[cfg(target_os = "windows")]
+                        let result = Command::new("explorer.exe").arg(&target).spawn();
+                        #[cfg(target_os = "macos")]
+                        let result = Command::new("open").arg(&target).spawn();
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                        let result = Command::new("xdg-open").arg(&target).spawn();
+                        if let Err(e) = result { self.status = format!("Vaultを開けません: {e}"); }
+                    }
+                }
                 if !self.config_error && self.child.is_none() && self.retry_at.is_none()
                     && self.paths.iter().all(|p| !p.is_empty())
                     && (!self.ready || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
@@ -636,7 +656,8 @@ impl eframe::App for App {
                 ui.label(format!("Library Managerの更新を監視できません：{error}"));
             }
             egui::ScrollArea::vertical().id_salt("task-status").max_height(84.0).show(ui, |ui| {
-                if self.child.is_none() && (self.booth_db_changed_at.is_some() || booth_changed) {
+                if self.ready && self.child.is_none() && self.retry_at.is_none()
+                    && (self.booth_db_changed_at.is_some() || booth_changed) {
                     ui.label("商品情報の変更を検知しました。更新が落ち着くと自動同期します。");
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
