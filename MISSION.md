@@ -16,15 +16,15 @@ BOOTHで購入したアバター・衣装・髪型・アクセサリーから、
 
 ## 入力と正本
 
-利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。BOOTH・Unityは既存のルート名、VaultはKafstylerの既存設定名を使い、次の3つを絶対パスで指定する。`config.json` の名前付き設定は `paths`、`preferences`（利用者共通の明示的な好み・予算）、`proposal`（頻度・探索範囲・AI利用枠）、`packages`（導入許可）の4節とする。
+利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ルートの設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。`config.json` の名前付き設定は `paths`、`preferences`（利用者共通の明示的な好み・予算）、`proposal`（頻度・探索範囲・AI利用枠）、`packages`（導入許可）の4節とする。
 
 | 入力 | 正本 |
 | --- | --- |
 | `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル。例：`D:\3d\booth`（配下の `b7055658/`） |
 | `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
-| `OBSIDIAN_VAULT_PATH` | Obsidianで開くVaultのルート（生成物） |
+| `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
 
-組み合わせ、参考画像、プロジェクト固有の知見と実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持する。利用者共通の好みと予算の正本は config.json、プロジェクト固有の選択・結果の正本は各Unityプロジェクトとする。
+組み合わせ、参考画像、プロジェクト固有の知見と実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持する。利用者共通の好みと予算の正本は config.json、プロジェクト固有の選択・結果の正本は各Unityプロジェクトとする。Kafstylerの既存コマンドが必要とする `OBSIDIAN_VAULT_PATH` には実行時に `OBSIDIAN_VAULT_ROOT` を渡す。
 
 BOOTHのログイン・購入・ダウンロード・ライブラリ管理は既存ツールに委ねる。[自動DL拡張機能](https://booth.pm/ja/items/7858580)は任意。BOOTH_ROOT直下の `b<数字>/` を保存単位とし、再帰的に商品ファイル・画像（実在する拡張子）・.unitypackageを列挙する。保存フォルダ名をローカルの識別子 `booth_folder` とし、商品ページURLまたは取得元の明示的な商品IDで対応を確定する。商品名・画像・商品IDの取得元と相対パスを保持し、商品情報の未取得項目はNULL、表示名はフォルダ内のファイル名等で補う。既存の[読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照する。BOOTH Library Managerの非公開データ形式は導入環境の実物から確定する。[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)は追加購入候補や商品情報の補助資料とし、所有状況はBOOTH Library Managerから取得する。
 
@@ -149,7 +149,7 @@ Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果か�
 | Unity | `.kaihenfactory/requests/`、`.kaihenfactory/knowledge/` | 選択・参考画像・知見の原本 |
 | Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/checkpoints/<selection_id>/` | 実行結果と復元用資産 |
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
-| Vault | `OBSIDIAN_VAULT_PATH` | dbtからの出力 |
+| Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
 
 `select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。SQLで候補を絞り込み、AIはconfig.jsonのproposal節で明示した利用枠（最大呼出回数・費用、既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で既存の認可済み実行基盤を利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。
 
