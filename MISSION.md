@@ -4,8 +4,6 @@
 
 [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
 
-最も単純明快な解決を優先する。通常の操作を一つの経路に集約し、不要な分岐・互換処理・独自機能は廃止する。既存ツールで解決できる操作は委譲する。
-
 ## 完成条件
 
 利用者の操作順と起動手順は [README](README.md) を正本とする。既存プロジェクトまたは初回生成プロジェクトで、商品画像から選んだ複数のコーデをまとめて改変し、本人の確認後にCAUでアップロードできること。改変元Prefab・変更値・名称・Platform・Visibility・新規登録または更新先を指定できること。
@@ -18,7 +16,7 @@
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。入力は `paths.BOOTH_ROOT` と `paths.UNITY_PROJECT_ROOT` の絶対パス、`workspace`（初期値 `KaihenFactory/default`）、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig未作成時は `%USERPROFILE%/KaihenFactoryData` を作業データの親フォルダとする。BOOTH保存先は本人が指定する。設定が揃えば原子的に保存して同期する。導入手順は[README](README.md#1-初回導入windows-11)、導入対象・実行入口は[mise.toml](mise.toml)を正本とする。WinGetは初回導入・setupに限定し、通常起動では再検索・再導入しない。Rust・uv等の導入はmiseに委譲する。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+設定の正本はGit管理外の `config.json`、導入と操作は [README](README.md)、タスク・依存は [mise.toml](mise.toml) とする。入力は `paths.BOOTH_ROOT`・`paths.UNITY_PROJECT_ROOT` の絶対パス、2階層の `workspace`、任意の `booth_library_db`・`unity_editor`。既定値・保存処理は [GUI](src/main.rs)・[CLI](src/kaihenfactory/kaihen.py) を正本とする。初回導入以外は再インストールしない。不足時は公式導入先と再開方法を示す。ログイン・ライセンス・UACは本人が操作する。現行はWindows・private・予算0・AI呼出0回。AIはループバックのOpenAI互換APIのみ、外部リダイレクト不可。未実装の設定は実装時に定義する。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -28,7 +26,11 @@ Git管理外の `config.json` を設定の正本とする。入力は `paths.BOO
 workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存は登録済みVPMリポジトリからvrc-getで復元する。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
 
 
-BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。無料・有料を問わず公式Managerが保存・登録した資産を同じ経路で扱う。[取得手順・任意ツール・制限](README.md#3-衣装を追加する)を参照する。Free Downloader v3.0.6の作者説明では公式Managerへ登録する。無料取得専用のDB・認証・HTTPクライアント・中間メニューは設けない。GUIの公式ライブラリ・[無料DL履歴](https://accounts.booth.pm/library/free_downloads)・任意ツールへの直接リンクは同期や設定に依存しない。導入・起動・DL開始は本人が行う。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先を監視し、登録DBとWALのサイズ・更新日時も既存の監視周期で読み取る。変更が3秒以上落ち着いてから既存syncを実行し、実行中に生じた変更も後続同期へ渡す。これはDL成功の証明ではない。初回設定・保存先変更・通常の資産更新は自動同期し、GUIの常設更新ボタンを設けない。同期失敗や監視不能時だけ理由と再同期の入口を表示する。CLIの手動同期は維持する。状態表示は画面上部に集約し、0件の集計や重複した処理説明を表示しない。拡張の配置先探索・再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
+BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。[取得手順](README.md#3-衣装を追加する)は同期・設定から独立させ、無料・有料とも公式Managerへ登録した資産を同じ経路で扱う。本人が取得を開始し、専用DB・認証・HTTPクライアント・拡張探索・再配布・popup.html単独実行を設けない。[notify](https://docs.rs/notify/8.2.0/notify/)で保存先と登録DB/WALを監視し、変更が落ち着けば自動同期する。実行中の変更は次回へ渡す。失敗・監視不能時のみ再同期を案内する。
+
+資産識別は [CLI](src/kaihenfactory/kaihen.py) と [既存読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py) に従う。保存フォルダ単位の `local:<booth_folder>` と公開候補 `booth:<product_id>` を確認済み商品IDで結合する。購入と保存を区別し、商品内相対パスと名称・画像・IDの出典を保持する。欠損はNULL、複数商品同居は停止。登録DBは読み取り専用で参照し、[登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)に従う。DBなしではフォルダ名を表示し、取得失敗・形式変更は明示する。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を正本とする。
+
+参照：[無料DL履歴](https://accounts.booth.pm/library/free_downloads)。
 
 ## dbt / DuckDB
 
@@ -54,11 +56,19 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 [もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list/blob/18a1a389398b122855059f692bd910cf55e652df/data/profiles.json)を[利用規約](https://mochifitter.eringi.me/terms.html)の個人利用の範囲で固定版・Git blob照合・ローカルキャッシュにより取得する。stg_mochifitter__profilesは無料・BOOTH商品ID確定・順逆方向明記・BOOTH配布先確定の行だけを保持し、mart_productsへ商品IDで結合する。正規表現は公開URLのID抽出にだけ使う。この一覧は配布情報であり、ボーン変換規則や実際のプロファイルではない。GUIでは選択アバターの配布先と順逆方向を表示し、取得失敗は明示する。[公式仕様](https://mochifitter-guide.mochimochiomochi310.workers.dev/)のconfig・avatar_data・posediff・deformation等の実データと衣装元の逆方向・変換先の順方向が揃うまでは変換可能と判定しない。無料取得は既存BOOTH経路、規約・認証・導入は本人の操作に従う。変換の自動実行は未実装。
 
-Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。操作順は[README](README.md)に従う。未選択Prefabの件数を表示し、検索解除と空になった分類からの復帰を用意する。表示名は日本語、データ契約の識別子は維持する。実在の商品画像はBOOTH Library Managerのbooth_items.thumbnail_urlを正本とし、[BOOTH Item Managerのthumbnail](https://github.com/KAFKA2306/boothitemmanager/blob/main/src/boothitemmanager2/api_generator.py)と同じ公開商品画像を使う。商品IDが一致するhttps://booth.pximg.netの画像URLのみを採用し、元の形式を保持する。[egui_extrasのHTTPローダー](https://docs.rs/crate/egui_extras/0.31.1/source/Cargo.toml)で画面内のみ遅延読込・メモリ内再利用する。欠損は名称で表示し、解凍済み画像を商品画像として使わない。商品選択の区分はmart_productsのselection_roleを正本とする。商品IDで[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）のアバター・衣装・髪型情報をローカル照合し、BOOTHカテゴリと現行の成功履歴を併用してdbtで分類する。公開辞書のstagingは商品ID×分類候補を保持し、商品単位の分類はmart_productsで決定する。候補が複数なら辞書だけでは分類を確定しない。公開Parquet4ファイルだけを固定URLから取得し、SHA-256を照合してLibraryの再生成可能なキャッシュに保持する。item_avatar_compatibilityのverified=trueをavatarsのBOOTH商品IDに結び、mart_productsのlisted_avatar_product_idsを公開対応表での商品ページ確認済みの関係として保持する。GUIの「対応衣装のみ」は選択中のアバターの商品IDで絞り込む。実際の適合・適用可否・購入済み・Upload成功の証明には使わない。利用者の商品ID・画像・履歴は送信しない。分類辞書と対応表は依存するファイルごとに取得成否を判定する。分類辞書の取得失敗時はBOOTHカテゴリで分類し、対応表の取得失敗時は対応絞り込みだけを無効にする。それぞれ理由を表示する。辞書は約1.66 MB。分類はavatar/clothing/hair/accessory/item/tool/excluded/unknownとし、補助ツールと対象外を通常の改変候補から外し、要確認を含め商品台帳と別タブに保持する。分類だけで実際の対応や適用可否を確定しない。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
+[egui / eframe](https://github.com/emilk/egui)のローカルGUIはUnity・Webサーバーを起動せず、[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)に従う。日本語・キーボード操作、読込中/空/失敗/未確認の表示、検索解除と分類復帰を備える。画面操作はREADMEと[src/main.rs](src/main.rs)を正本とする。
+
+商品画像はBOOTH Library Managerのbooth_items.thumbnail_urlと[BOOTH Item Manager](https://github.com/KAFKA2306/boothitemmanager/blob/main/src/boothitemmanager2/api_generator.py)に従い、商品IDが一致するBOOTH公式CDNの元画像のみ使う。[egui_extras](https://docs.rs/crate/egui_extras/0.31.1/source/Cargo.toml)で画面内を遅延読込・メモリ再利用し、欠損時は名称を表示する。
+
+分類・公開対応表は [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）の固定Parquetをハッシュ照合してローカル取得し、BOOTHカテゴリ・成功履歴とSQLで結合する。分類はmart_products.selection_role、公開対応はlisted_avatar_product_idsを正本とする。曖昧な分類は要確認、補助ツール・対象外は通常候補から除外する。verified=trueの公開対応は商品ページ上の関係であり、適合・適用可否・購入・成功とは区別する。分類辞書の失敗時はBOOTHカテゴリ、対応表の失敗時は絞り込み無効とし、理由を表示する。利用者データは送信しない。所有・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。選択保存は共通処理とし、「改変予約を追加する」はUnityを起動しない。未生成予約が残る場合は即時改変を無効にし、取消または明示的な一括改変を選ぶ。改変・再開は `mise run create-avatar -- --review` で改変と同期の成功後に未Upload分の対話型Editorを開く。起動不能・起動中は手動入口を案内する。保存後はアバターを保持し、衣装と名称をクリアする。Prefab未指定時は候補一覧を開く。衣装0件でも改変元Prefabの標準調整・CAU登録を行い、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。衣装未選択時はdbtで現行パッケージとの一致を確認したアップロード済みコーデも復元できる。復元は未保存の画面選択に限り、保存・改変・Uploadを開始しない。選択欄から衣装を直接外せる。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。requests/results/events・生成Prefab・CAU設定の変更でsyncを起動する。タスク開始時点の更新識別子を保持し、実行中の変更を次の同期に渡す。Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。辞書取得（未取得Parquetも並列）・商品抽出・履歴抽出は独立実行し、dbt前に合流する。固定版辞書はハッシュ一致で通信せず、旧保存先の同一内容も再利用する。解析台帳は更新識別子一致時に再利用し、同一SHA-256のPrefab一覧は実パスと履歴を保持して共有する。解凍は一度に1パッケージ、pathname/metaは順次読込とし、新規・変更時はファイル名を表示する。保存有無の確定後はunitypackage以外の属性を調べない。商品単位のNDJSONと必要な識別子・Prefab一覧だけを保持する。原子的な逐次書込・同一内容の置換省略は共通処理に委譲する。生成済みcatalog.jsonに入力NDJSON・実装・SQL・依存版・辞書取得状態の指紋とDB更新識別子を保持し、現行入力と公開済みDB・Vaultの所有情報および内容が一致する場合はdbt起動・文書生成を省略する。未取得や変更を成功・差分なしに置き換えない。別キャッシュ台帳は作らない。GUI上部に同期段階・商品件数・Vaultファイル数を表示する。出力先の開く・コピー操作は同期成功時のcatalog.jsonを参照し、CLIも実パスを表示する。設定値から再計算しない。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)を使う。ローカルのObsidian登録情報は読み取り専用で参照し、実パスが一致するVault IDでindex.mdを開く。未登録または登録情報を読めない場合はchoose-vaultを起動してパスをコピーし、初回登録を案内する。Obsidian設定の直接書換え・Explorerへの代替は行わない。書き込み・所有権保護は[実行契約](#実行契約)と[Vault](#vault)に従う。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後の成功カタログと予約・中断情報を読み、未取得でも起動する。保存・取消・実行は共通経路を使う。未生成予約が残れば即時改変を無効にし、取消または明示的な一括改変を選ぶ。衣装なしでも標準調整・CAU登録を行う。選択の自動復元は現行パッケージ・Prefab GUID・SHA-256と一致する一意の履歴だけを未保存の画面選択に反映し、実行しない。操作・保存形式は [GUI](src/main.rs) と [README](README.md) を正本とする。
+
+同期は抽出・dbt・カタログ・Vault生成だけを行い、改変・Uploadを開始しない。予約・結果・events・生成Prefab・CAU設定の更新を監視し、実行中の更新も次回へ渡す。辞書取得・商品抽出・履歴抽出を並行し、固定辞書と解析済みパッケージを再利用する。解凍は一度に1パッケージ、pathname/metaは順次読込、保存確認後はunitypackage以外の属性を調べない。NDJSONを商品単位で逐次出力し、同一内容の置換を省略する。入力・実装・SQL・依存・取得状態とDB/Vaultの所有・内容が一致すればdbtと文書生成を省略する。未取得は差分なしにせず、別キャッシュ台帳は作らない。実装は [CLI](src/kaihenfactory/kaihen.py) を正本とする。
+
+出力先は成功カタログの実パスを使用する。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)と読み取り専用の登録情報からVault IDを解決し、未登録時は初回登録を案内する。設定の直接書換え・Explorerへの代替は行わない。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、競合時は前回成功データを保持して同じ操作を再試行する。SQLの状態判定をRustで再実装しない。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
@@ -70,7 +80,7 @@ GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読�
 
 ## Unityでの改変
 
-[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとし、[公式契約](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。Unity版はProjectVersion.txtとSDK対応版から決める（既存対応版2022.3.22f1）。必要な依存は公式VPM repositoryからUnity起動前に導入する。`unity/` を唯一の実装正本とし、[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)として `Packages/com.kaihenfactory.avatar/` に変更分を一方向反映する。Embedded版・VPM配布版のmetaは公開ソースから、パッケージID・正規化相対パス・固定UUID v5名前空間で生成する。Importerは対象Unity版に合わせ、既存meta・参照・利用者の変更を保全する。GUID不一致や配置先の変更があれば停止する。公開実装の参照は型名・アセンブリ名・Unity APIを使用する。依存解決をEmbedded package任せにせず、manifestのlocked版と直接依存を照合して許可済み不足分だけvrc-getで解決する。配布版への切替も同じ保全条件に従う。
+[vrc-get](https://github.com/vrc-get/vrc-get)の[公式契約](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従い、Unity起動前に許可済みVPM依存を復元する。Unity版はProjectVersion.txtとSDK対応版から決める。`unity/` を唯一の実装正本とし、[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)へ変更分を一方向反映する。metaは公開ソース・パッケージID・正規化相対パス・固定UUID v5名前空間から生成し、既存参照・利用者変更を保全する。GUID・配置の衝突時は停止する。依存版と実ファイルの判定・復元は [CLI](src/kaihenfactory/kaihen.py) の共通処理に従う。配布版への移行も同じ保全条件を守る。
 
 ### 既存機能の利用
 
@@ -87,7 +97,9 @@ GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読�
 | Preview・Editor支援 | [Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[gists pack](https://vpm.anatawa12.com/gists/ja/)、[UnityAgent](https://github.com/lighfu/Unity-Agent)・[UnityAgent SDK / MD3 SDK](https://lighfu.github.io/vpm/)。使用する機能・拡張に必要な場合のみ。 |
 | Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。本人が開始した連続Build・Uploadを委譲する。 |
 
-標準4ツール（LLC・Floor Adjuster・AAO・LAC）は省略せず、継承・入れ子を含む既存設定を優先し、不足時は導入版の公式Prefab・コンポーネント・既定値を使う。足元の自動計算は上流機能で決定できる場合に限る。現行の不足時の追加はLLC Prefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネント。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。AssetDatabaseと型情報で直接・継承・入れ子参照のMonoScript GUIDをパッケージID・型に結び、条件付き依存をdbtで導出する。VPM resolver・Editorローカライズ等の推移依存はVPMに任せ、生成Avatarの直接依存にしない。
+標準4ツール（LLC・Floor Adjuster・AAO・LAC）は省略せず、継承・入れ子を含む既存設定を優先し、不足時は導入版の公式Prefab・コンポーネント・既定値を使う。足元の自動計算は上流機能で決定できる場合に限る。具体的な追加方法は [Batch.cs](unity/Editor/Batch.cs) と各上流実装を正本とする。AssetDatabase・型情報から条件付き直接依存をdbtで導出し、推移依存はVPMに委譲する。
+
+参照：[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)・[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)・[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)。
 
 ### 資産特定と衣装適用
 
@@ -143,43 +155,23 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 ### 保守操作
 
-通常の操作はREADMEとGUIを入口とし、保守用コマンドと引数の正本は [mise.toml](mise.toml) と実装とする。下記はGUIで解決できない場合に使用する。UnityやKaihenFactoryの書き込みが競合しない状態で実行する。
+通常はREADME・GUIを使い、保守コマンドの正本は [mise.toml](mise.toml) と実装とする。書き込みが競合しない状態で実行する。
 
-保存済みの改変を実行して確認用Unityを開く（Unityを閉じて実行）：
+| 用途 | コマンド |
+| --- | --- |
+| 改変と確認用Unity起動 | `mise run create-avatar -- --review` |
+| Unity拡張更新 | `mise run update-kaihenfactory-package` |
+| 未生成の予約取消 | `mise run cancel-avatar-request -- SELECTION_ID` |
+| Prefab候補一覧 | `mise run import-unitypackage -- "b123/example.unitypackage"` |
+| 指定Prefabと依存の取り込み | `mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID` |
 
-```powershell
-mise run create-avatar -- --review
-```
-
-導入済みのUnity拡張を更新する（Unityを閉じて実行）：
-
-```powershell
-mise run update-kaihenfactory-package
-```
-
-未生成の選択を取り消す（SELECTION_IDは実際の選択ID）：
-
-```powershell
-mise run cancel-avatar-request -- SELECTION_ID
-```
-
-パッケージ内のPrefab候補を一覧表示する（実際のBOOTH保存先からの相対パスを指定）：
-
-```powershell
-mise run import-unitypackage -- "b123/example.unitypackage"
-```
-
-指定Prefabと依存だけを取り込む（PREFAB_GUIDは実際のGUID、Unityを閉じて実行）：
-
-```powershell
-mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID
-```
+改変・拡張更新・取り込みの前にUnityを閉じる。IDとパスは実際の対象を指定する。
 
 通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。タスク名とPythonの操作名を統一する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 
 ### 現行実装の境界
 
-対応衣装を使うWindows向け新規非公開アバターについて、Prefab Variant、CAU設定と未完了分の一括選択、アップロード結果の記録を実装している。自動記録はCAU 0.3.12のみ。選択外パッケージの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバター更新、他Platform、他CAU版での自動記録、コーデ提案、VPM配布は未実装。日本語フォントは端末のメイリオ・游ゴシック等を使用し、同梱しない。Unityでの一連の実動作とWindowsのクリーンインストールは未確認。
+現行の対応範囲は [README](README.md#現在の対応範囲) を正本とする。自動Upload記録はCAU 0.3.12のみ。選択外の依存自動探索、足元高さの自動決定、コーデ提案、VPM配布、他CAU版での自動記録は未実装。日本語フォントは端末のものを利用し、同梱しない。
 
 現行の状態定義は [mart_uploads.sql](dbt/models/marts/mart_uploads.sql) を参照する。
 
