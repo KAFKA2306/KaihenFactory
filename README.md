@@ -14,7 +14,9 @@ cd KaihenFactory
 mise run select
 ```
 
-事前に[mise](https://mise.jdx.dev/installing-mise.html)と[対応するVPMパッケージ](unity/package.json)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。「Refresh catalog」で同期し、失敗した場合は画面上部に表示される実行結果から原因を確認してください。
+事前に[mise](https://mise.jdx.dev/installing-mise.html)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、Unityプロジェクト群の親フォルダ、Obsidian Vault群の親フォルダを指定します。UnityとVaultは空の親フォルダで構いません。「Refresh catalog」で公式Avatarテンプレートから `KaihenFactory/default` を作成し、同じ相対パスのVaultに同期します。別案件は終了後にローカル `config.json` の `workspace` を `group/project` 形式で変更できます。既存の作業先や購入資産は移動しません。
+
+改変時はUnity 2022.3.22f1と[対応するVPMパッケージ](unity/package.json)が必要です。生成したプロジェクトでは[vrc-get](https://github.com/vrc-get/vrc-get)（Windows: `winget install anatawa12.vrc-get`）と登録済みVPMリポジトリから固定版を復元します。依存取得に失敗したら画面の理由を確認し、必要なリポジトリをVCC/ALCOMで登録してください。
 
 1. 商品画像からコーデを選びます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。

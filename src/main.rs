@@ -4,6 +4,19 @@ use serde_json::{json, Value};
 use std::{fs, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
+const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
+
+fn workspace(config: &Value) -> Option<&str> {
+    let value = match config.get("workspace") {
+        Some(v) => v.as_str()?,
+        None => DEFAULT_WORKSPACE,
+    };
+    let mut parts = value.split('/');
+    let valid = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if parts.next().is_some_and(valid) && parts.next().is_some_and(valid) && parts.next().is_none() {
+        Some(value)
+    } else { None }
+}
 
 #[derive(Clone, Deserialize)]
 struct PreviousPrefab { guid: String, source: String, sha256: String }
@@ -105,6 +118,9 @@ impl App {
             ),
             Err(e) => (Value::Null, true, e.to_string()),
         };
+        let (config_error, status) = if !config_error && workspace(&config).is_none() {
+            (true, "Invalid workspace: use group/project in config.json".into())
+        } else { (config_error, status) };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
@@ -117,8 +133,13 @@ impl App {
         app
     }
 
+    fn project_root(&self) -> String {
+        Path::new(&self.paths[1]).join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE))
+            .to_string_lossy().into_owned()
+    }
+
     fn load_catalog(&mut self) -> Result<(), String> {
-        let p = Path::new(&self.paths[1]).join("Library/KaihenFactory/catalog.json");
+        let p = Path::new(&self.project_root()).join("Library/KaihenFactory/catalog.json");
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
@@ -183,8 +204,9 @@ impl App {
         self.config["paths"] = json!({
             "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1], "OBSIDIAN_VAULT_ROOT": self.paths[2]
         });
+        if self.config.get("workspace").is_none() { self.config["workspace"] = json!(DEFAULT_WORKSPACE); }
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
-        self.watch_state = Some(history_stamp(&self.paths[1])?);
+        self.watch_state = Some(history_stamp(&self.project_root())?);
         self.start_task("sync", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
@@ -221,7 +243,7 @@ impl App {
         event["event_id"] = json!(&id);
         event["occurred_at_epoch_ms"] = json!(millis);
         event["source"] = json!("manual");
-        let path = Path::new(&self.paths[1]).join(".kaihenfactory/events").join(format!("{id}.json"));
+        let path = Path::new(&self.project_root()).join(".kaihenfactory/events").join(format!("{id}.json"));
         atomic_json(&path, &event, false)
     }
 
@@ -307,7 +329,7 @@ impl App {
             "decision": "accepted", "supersedes_selection_id": null, "compatibility_confirmed": confirmed,
             "compatibility_source": if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
         });
-        let path = Path::new(&self.paths[1]).join(".kaihenfactory/requests").join(format!("{id}.json"));
+        let path = Path::new(&self.project_root()).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
         Ok(format!("Saved selection {id}"))
     }
@@ -360,7 +382,7 @@ impl eframe::App for App {
                                 } else {
                                     "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
                                 };
-                                self.watch_state = history_stamp(&self.paths[1]).ok();
+                                self.watch_state = history_stamp(&self.project_root()).ok();
                             }
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
                         }
@@ -381,7 +403,7 @@ impl eframe::App for App {
         if self.watch_at.elapsed() >= Duration::from_secs(2) {
             self.watch_at = Instant::now();
             if self.ready && self.retry_at.is_none() {
-                match history_stamp(&self.paths[1]) {
+                match history_stamp(&self.project_root()) {
                     Ok(stamp) if self.watch_state.as_ref() != Some(&stamp) => {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
@@ -396,7 +418,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().id_salt("task-status").max_height(160.0).show(ui, |ui| {
                 ui.label(egui::RichText::new(&self.status));
             });
-            if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
+            if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             let mut cancel_requested = None;
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
@@ -479,6 +501,7 @@ impl eframe::App for App {
                         }
                     });
                 }
+                ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
                 if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
                     if let Err(e) = self.refresh() { self.status = e; }
                 }
@@ -493,7 +516,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
             if self.ready && self.avatar.is_some() {
                 if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
-                    match pick_prefab(&self.paths[1]) {
+                    match pick_prefab(&self.project_root()) {
                         Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
                         Ok(None) => {}
                         Err(e) => self.status = e,
@@ -502,7 +525,7 @@ impl eframe::App for App {
                 if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
                 for key in self.items.clone() {
                     if ui.button(format!("{} prefab: {key}", if self.selections.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
-                        match pick_prefab(&self.paths[1]) {
+                        match pick_prefab(&self.project_root()) {
                             Ok(Some(g)) => { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); self.compatible = false; }
                             Ok(None) => {}
                             Err(e) => self.status = e,

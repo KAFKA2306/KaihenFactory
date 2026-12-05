@@ -25,10 +25,12 @@ Git管理外の `config.json` を設定の正本とする。`paths`（下記3 RO
 | 入力 | 正本 |
 | --- | --- |
 | `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル（配下の `b<数字>/`） |
-| `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
-| `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
+| `UNITY_PROJECT_ROOT` | Unityプロジェクト群の親フォルダ。実体は配下の `workspace` |
+| `OBSIDIAN_VAULT_ROOT` | Vault群の親フォルダ。実体は同じ `workspace` |
 
-共通コマンドの `OBSIDIAN_VAULT_PATH` には実行時に `OBSIDIAN_VAULT_ROOT` を渡す。プロジェクト固有のデータは実行契約の保存先に従う。
+`config.json` の `workspace` は共通の2階層相対識別子（初期値 `KaihenFactory/default`）。BOOTHは共有し、UnityとVaultはこの識別子で分離する。初回syncは空または未作成の作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成したプロジェクトは改変・install時に固定版の依存をvrc-getで復元できる。VPMリポジトリは登録済みのものを利用する。旧形式の直接指定フォルダは移動・変更しない。
+
+共通コマンドの `OBSIDIAN_VAULT_PATH` には実行時に `OBSIDIAN_VAULT_ROOT/workspace` を渡す。プロジェクト固有のデータは実行契約の保存先に従う。
 
 BOOTHのログイン・購入・DLは既存ツールに委譲する（[自動DL拡張](https://booth.pm/ja/items/7858580)は任意）。`mise run booth` はライブラリを開き、本人がChrome拡張からDLを開始し、完了後は既存syncを使う。[作者の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、拡張の再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
 

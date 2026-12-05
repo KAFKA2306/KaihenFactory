@@ -44,7 +44,47 @@ def ndjson(path, rows):
     ))
 
 
-def paths():
+TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
+TEMPLATE_REV = "c3a3010067148a2cbfe045688330e988c1f18c25"
+DEFAULT_WORKSPACE = "KaihenFactory/default"
+
+
+def initialize_unity(unity):
+    import tarfile
+    if unity.exists() and (not unity.is_dir() or any(unity.iterdir())):
+        raise ValueError("Workspace project is not empty; preserve its contents")
+    unity.parent.mkdir(parents=True, exist_ok=True)
+    print("Creating Unity project from official Avatar template...", flush=True)
+    with tempfile.TemporaryDirectory(prefix=".kaihen-init-", dir=unity.parent) as tmp:
+        work = Path(tmp)
+        repository = work / "template"
+        project = work / "project"
+        project.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
+        subprocess.run(["git", "-C", str(repository), "fetch", "--depth", "1",
+                        TEMPLATE_URL, TEMPLATE_REV], check=True)
+        archive = work / "template.tar"
+        with archive.open("wb") as stream:
+            subprocess.run(["git", "-C", str(repository), "archive", "FETCH_HEAD",
+                            "Assets", "Packages", "ProjectSettings"], stdout=stream, check=True)
+        with tarfile.open(archive) as source:
+            source.extractall(project, filter="data")
+        manifest_path = project / "Packages/vpm-manifest.json"
+        manifest = read_json(manifest_path)
+        expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
+        manifest["dependencies"] = {
+            "com.vrchat.base": {"version": expected["com.vrchat.avatars"]},
+            **{key: {"version": version} for key, version in expected.items()},
+        }
+        save(manifest_path, manifest)
+        save(project / ".kaihenfactory/project.json", {"template": TEMPLATE_REV})
+        if unity.exists():
+            unity.rmdir()  # Only an empty directory can be removed.
+        project.rename(unity)
+    print("Created Unity workspace", flush=True)
+
+
+def paths(create=False):
     config = read_json(ROOT / "config.json")
     values = []
     for key in KEYS:
@@ -59,12 +99,24 @@ def paths():
         for right in [ROOT, *values][i + 1:]:
             if left == right or left in right.parents or right in left.parents:
                 raise ValueError("Source checkout, BOOTH, Unity and Vault must be separate directories")
-    unity = values[1]
+    workspace = config.get("workspace", DEFAULT_WORKSPACE)
+    if not isinstance(workspace, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", workspace):
+        raise ValueError("workspace must be group/project (letters, numbers, _ or -)")
+    booth, unity_parent, vault_parent = values
+    if (unity_parent / "ProjectSettings/ProjectVersion.txt").is_file():
+        raise ValueError("UNITY_PROJECT_ROOT must be a parent folder, not a Unity project")
+    unity, target = safe(unity_parent, workspace), safe(vault_parent, workspace)
+    if create and (not unity.exists() or (unity.is_dir() and not any(unity.iterdir()))):
+        initialize_unity(unity)
     if not (unity / "Assets").is_dir() or not (unity / "ProjectSettings/ProjectVersion.txt").is_file():
-        raise ValueError("UNITY_PROJECT_ROOT is not an existing Unity project")
+        raise ValueError("Workspace has no Unity project; use Refresh catalog with an empty workspace")
     if not (unity / "Packages/vpm-manifest.json").is_file():
-        raise ValueError("UNITY_PROJECT_ROOT has no VRChat VPM manifest")
-    return values
+        raise ValueError("Workspace has no VRChat VPM manifest")
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+    if not target.is_dir():
+        raise ValueError("Workspace Vault is missing; use Refresh catalog")
+    return booth, unity, target
 
 
 class WriterBusy(Exception):
@@ -376,11 +428,28 @@ def meta(relative, folder=False):
 def deploy(unity, data):
     source = ROOT / "unity"
     expected = read_json(source / "package.json")["vpmDependencies"]
-    locked = read_json(safe(unity, "Packages/vpm-manifest.json")).get("locked", {})
-    missing = [f"{k} ({v})" for k, v in expected.items()
-               if locked.get(k, {}).get("version") != v or not safe(unity, "Packages/" + k + "/package.json").is_file()]
+    manifest_path = safe(unity, "Packages/vpm-manifest.json")
+    def missing_packages():
+        locked = read_json(manifest_path).get("locked", {})
+        return [f"{k} ({v})" for k, v in expected.items()
+                if locked.get(k, {}).get("version") != v or not safe(unity, "Packages/" + k + "/package.json").is_file()]
+    missing = missing_packages()
     if missing:
-        raise ValueError("Install supported VPM versions first: " + ", ".join(missing))
+        marker = safe(unity, ".kaihenfactory/project.json")
+        manifest = read_json(manifest_path)
+        managed = marker.is_file() and read_json(marker).get("template") == TEMPLATE_REV
+        pinned = all(manifest.get("dependencies", {}).get(k, {}).get("version") == v for k, v in expected.items())
+        locked = manifest.get("locked", {})
+        compatible = all(k not in locked or locked[k].get("version") == v for k, v in expected.items())
+        if managed and pinned and compatible:
+            import shutil
+            if not shutil.which("vrc-get"):
+                raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), reopen the terminal, and register the required VPM repositories in VCC/ALCOM")
+            print("Restoring pinned VPM packages...", flush=True)
+            subprocess.run(["vrc-get", "resolve"], cwd=unity, check=True)
+            missing = missing_packages()
+        if missing:
+            raise ValueError("Install supported VPM versions first: " + ", ".join(missing))
     dest = safe(unity, "Packages/" + PACKAGE)
     ledger = safe(data, "embedded-package.json")
     previous = read_json(ledger) if ledger.exists() else {}
@@ -662,11 +731,11 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["booth"]:
             open_booth()
             raise SystemExit(0)
-        booth, unity, target = paths()
+        args = sys.argv[1:]
+        booth, unity, target = paths(create=args in (["sync"], ["vault"]))
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
-            args = sys.argv[1:]
             if args and args[0] == "import":
                 if len(args) not in (2, 3):
                     raise ValueError("Usage: mise run import -- PACKAGE [PREFAB_GUID]")
