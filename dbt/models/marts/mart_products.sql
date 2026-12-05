@@ -4,14 +4,17 @@ with successful as (
     join {{ ref('mart_uploads') }} u using (selection_id)
     where r.decision = 'accepted' and u.platform = 'windows'
       and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
+), packages as (
+    select p.product_key, pkg.*
+    from {{ ref('stg_booth__products') }} p, unnest(p.packages) as t(pkg)
 ), current_prefabs as (
     select p.product_key, p.source, p.sha256, prefab.guid
-    from {{ ref('stg_booth__packages') }} p, unnest(p.prefabs) as t(prefab)
+    from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
 ), unique_prefabs as (
     select product_key, first(struct_pack(guid := guid, source := source, sha256 := sha256)) as binding
     from (select distinct * from current_prefabs)
-    where not exists (select 1 from {{ ref('stg_booth__packages') }} bad
+    where not exists (select 1 from packages bad
         where bad.product_key = current_prefabs.product_key and bad.inspection_error is not null)
     group by product_key having count(*) = 1
 ), current_combinations as (
@@ -38,25 +41,17 @@ with successful as (
 ), current_bindings as (
     select distinct b.product_key, b.role, b.guid, b.package.source as source, b.package.sha256 as sha256
     from bindings b
-    join {{ ref('stg_booth__packages') }} p
-      on p.product_key = b.product_key and p.source = b.package.source and p.sha256 = b.package.sha256
-    cross join unnest(p.prefabs) as t(prefab)
-    where p.inspection_error is null and prefab.guid = b.guid
-), package_lists as (
-    select product_key, count(*) as package_count,
-        list(struct_pack(package_path := package_path, source := source, sha256 := sha256,
-            prefabs := prefabs, inspection_error := inspection_error) order by source) as packages
-    from {{ ref('stg_booth__packages') }}
-    group by product_key
+    join current_prefabs p
+      on p.product_key = b.product_key and p.source = b.package.source
+      and p.sha256 = b.package.sha256 and p.guid = b.guid
 ), preferred as (
     select product_key, role, case when count(*) = 1 then first(struct_pack(guid := guid, source := source, sha256 := sha256)) end as binding
     from current_bindings group by product_key, role
 )
-select p.*, a.binding as previous_avatar, i.binding as previous_item,
+select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations,
-       coalesce(pl.package_count, 0) as package_count, pl.packages
+       coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
-left join package_lists pl on pl.product_key = p.product_key
 left join unique_prefabs u on u.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key
 left join preferred a on a.product_key = p.product_key and a.role = 'avatar'

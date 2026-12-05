@@ -125,13 +125,20 @@ def fail_walk(error):
 def extract(booth, sources):
     from unitypackage import list_prefabs
     import tarfile
-    products, packages = [], []
-    previous = sources / "packages.ndjson"
+    products = []
+    previous = sources / "products.ndjson"
     old = {}
+    # Reuse the former flat cache during the one-time layout migration.
+    legacy = sources / "packages.ndjson"
+    if legacy.exists():
+        for line in legacy.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            old[(row["product_key"], row["package_path"])] = row
     if previous.exists():
         for line in previous.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
-            old[(row["product_key"], row["package_path"])] = row
+            for package in row.get("packages") or []:
+                old[(row["product_key"], package["package_path"])] = package
     for folder in sorted(booth.iterdir()):
         if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
             continue
@@ -143,7 +150,9 @@ def extract(booth, sources):
         key = f"local:{folder.name}"
         images = [p for p in files if p.suffix.lower() in IMAGE_EXTS]
         archives = [p for p in files if p.suffix.lower() == ".unitypackage"]
+        packages = []
         products.append({
+            "packages": packages,
             "product_key": key, "booth_folder": folder.name,
             "product_id": None, "name": folder.name, "product_type": None,
             "purchased": None, "saved": bool(files),
@@ -174,11 +183,10 @@ def extract(booth, sources):
                 raise RuntimeError("A package changed during inspection; retry")
             packages.append({
                 "prefabs": prefabs, "inspection_error": error,
-                "product_key": key, "package_path": relative, "sha256": digest,
+                "package_path": relative, "sha256": digest,
                 "source": file.relative_to(booth).as_posix(), "identity": identity,
             })
     ndjson(sources / "products.ndjson", products)
-    ndjson(sources / "packages.ndjson", packages)
 
 
 def history_rows(directory):
@@ -243,17 +251,9 @@ def refresh_locked(booth, unity, data):
             # The retired table was a derived dbt projection of the same inputs.
             # Drop only after the replacement models have completed successfully.
             db.execute("drop table if exists main.mart_unitypackages")
-            cursor = db.execute("select * exclude (packages) from main.mart_products order by product_key")
+            cursor = db.execute("select * from main.mart_products order by product_key")
             names = [column[0] for column in cursor.description]
             products = [dict(zip(names, row)) for row in cursor.fetchall()]
-            cursor = db.execute("""
-                select p.product_key, pkg.source as source, pkg.sha256 as sha256,
-                    pkg.prefabs as prefabs, pkg.inspection_error as inspection_error
-                from main.mart_products p, unnest(p.packages) as t(pkg)
-                order by p.product_key, pkg.source
-            """)
-            names = [column[0] for column in cursor.description]
-            packages = [dict(zip(names, row)) for row in cursor.fetchall()]
             cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
             names = [column[0] for column in cursor.description]
             uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
@@ -261,8 +261,10 @@ def refresh_locked(booth, unity, data):
             names = [column[0] for column in cursor.description]
             issues = [dict(zip(names, row)) for row in cursor.fetchall()]
         write_atomic(data / "catalog.json", json.dumps(
-            {"schema_version": 1, "products": products, "packages": packages, "uploads": uploads, "issues": issues},
+            {"schema_version": 1, "products": products, "uploads": uploads, "issues": issues},
             ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode())
+        # Retire only the derived legacy cache, after publication succeeds.
+        safe(sources, "packages.ndjson").unlink(missing_ok=True)
         print(f"done: {len(products)} saved folders")
 

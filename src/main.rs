@@ -14,6 +14,7 @@ struct Product {
     name: String,
     image_path: Option<String>,
     package_count: u64,
+    #[serde(default)] packages: Vec<PackageCandidate>,
     #[serde(default)] previous_avatar: Option<PreviousPrefab>,
     #[serde(default)] previous_item: Option<PreviousPrefab>,
     #[serde(default)] single_prefab: Option<PreviousPrefab>,
@@ -25,7 +26,6 @@ struct PrefabCandidate { guid: String, path: String }
 
 #[derive(Clone, Deserialize)]
 struct PackageCandidate {
-    product_key: String,
     source: String,
     sha256: String,
     #[serde(default)] prefabs: Vec<PrefabCandidate>,
@@ -35,7 +35,6 @@ struct PackageCandidate {
 #[derive(Deserialize)]
 struct Catalog {
     products: Vec<Product>,
-    #[serde(default)] packages: Vec<PackageCandidate>,
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
 }
@@ -58,7 +57,6 @@ struct App {
     config_error: bool,
     paths: [String; 3],
     products: Vec<Product>,
-    packages: Vec<PackageCandidate>,
     selected_packages: std::collections::BTreeMap<String, Value>,
     uploads: Vec<Value>,
     issues: Vec<Value>,
@@ -98,7 +96,7 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], packages: vec![], selected_packages: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
+        let mut app = Self { root, config, config_error, paths, products: vec![], selected_packages: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
@@ -114,7 +112,6 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.products = c.products;
-        self.packages = c.packages;
         self.uploads = c.uploads;
         self.issues = c.issues;
         if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
@@ -126,11 +123,12 @@ impl App {
         // An archive selected before refresh may have changed. Discard only that choice.
         let stale: Vec<String> = self.selected_packages.iter().filter(|(key, value)| {
             let guid = if self.avatar.as_ref() == Some(*key) { Some(&self.avatar_guid) } else { self.item_guids.get(*key) };
-            !self.packages.iter().any(|p| p.product_key == **key
-                && value["source"].as_str() == Some(p.source.as_str())
-                && value["sha256"].as_str() == Some(p.sha256.as_str())
-                && p.inspection_error.is_none()
-                && p.prefabs.iter().any(|f| Some(&f.guid) == guid))
+            !self.products.iter().find(|p| p.product_key == **key)
+                .is_some_and(|product| product.packages.iter().any(|p|
+                    value["source"].as_str() == Some(p.source.as_str())
+                    && value["sha256"].as_str() == Some(p.sha256.as_str())
+                    && p.inspection_error.is_none()
+                    && p.prefabs.iter().any(|f| Some(&f.guid) == guid)))
         }).map(|(key, _)| key.clone()).collect();
         for key in stale {
             self.selected_packages.remove(&key);
@@ -159,7 +157,8 @@ impl App {
     fn choose_package_prefab(&mut self, ui: &mut egui::Ui, key: &str, avatar: bool) {
         let mut selected = None;
         egui::CollapsingHeader::new(format!("Package prefabs: {key}")).id_salt((key, avatar)).show(ui, |ui| {
-            for package in self.packages.iter().filter(|p| p.product_key == key) {
+            for package in self.products.iter().filter(|p| p.product_key == key)
+                .flat_map(|p| p.packages.iter()) {
                 ui.label(&package.source);
                 if let Some(error) = &package.inspection_error {
                     ui.label(format!("Inspection stopped: {error}"));
@@ -405,7 +404,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.packages.clear(); self.selected_packages.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
+                                self.products.clear(); self.selected_packages.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
                             }
                         }
