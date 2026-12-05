@@ -27,7 +27,9 @@ mise run select
 
 開発中です。現在は取り込み済みの対応衣装を使った、新規の非公開WindowsアバターのPrefab Variant生成、CAU設定の生成・未完了設定の一括選択、アップロード結果の自動記録（CAU 0.3.12限定）と手動確認に対応する実装があります。Unityでの実動作は未確認です。
 
-選択していないパッケージからの依存自動探索、非対応衣装の変換、標準調整、既存アバターの更新、他プラットフォーム、依存資産の変更追跡、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
+選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、依存資産の変更追跡、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
+
+標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
 ## 未導入のPrefabを取り込む
 

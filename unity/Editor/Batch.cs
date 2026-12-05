@@ -274,6 +274,73 @@ namespace KaihenFactory {
             if (manual) EditorUtility.DisplayDialog("KaihenFactory", "Local confirmation recorded.", "OK");
         }
 
+        // Version-pinned upstream defaults. Do not change inherited settings or source assets.
+        static Type ComponentType(string fullName) {
+            var types = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a => a.GetType(fullName, false)).Where(t => t != null).ToArray();
+            if (types.Length != 1 || !typeof(MonoBehaviour).IsAssignableFrom(types[0]))
+                throw new InvalidOperationException("Required component unavailable: " + fullName);
+            return types[0];
+        }
+
+        static void RootDefault(GameObject root, string fullName) {
+            var type = ComponentType(fullName);
+            var existing = root.GetComponentsInChildren(type, true);
+            if (existing.Length == 0) {
+                if (root.AddComponent(type) == null)
+                    throw new InvalidOperationException("Cannot add " + fullName);
+            } else if (existing.Length != 1 || existing[0].gameObject != root) {
+                throw new InvalidOperationException("Conflicting component placement: " + fullName);
+            }
+        }
+
+        static void ApplyStandardAdjustments(GameObject root) {
+            const string llc = "io.github.azukimochi.LightLimitChangerSettings";
+            const string floor = "Narazaka.VRChat.FloorAdjuster.FloorAdjuster";
+            const string skeleton = "Narazaka.VRChat.FloorAdjuster.SkeletalFloorAdjuster";
+            const string aao = "Anatawa12.AvatarOptimizer.TraceAndOptimize";
+            const string lac = "dev.limitex.avatar.compressor.TextureCompressor";
+
+            // LLC v1.14.4: instantiate the project's configured prefab if available;
+            // otherwise use the upstream package prefab with its menu installer.
+            var lights = Components(root, llc);
+            if (lights.Length > 1)
+                throw new InvalidOperationException("Multiple Light Limit Changer settings");
+            if (lights.Length == 0) {
+                var lightPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/LightLimitChanger/Light Limit Changer.prefab");
+                if (lightPrefab == null)
+                    lightPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Packages/io.github.azukimochi.light-limit-changer/Light Limit Changer.prefab");
+                if (lightPrefab == null || Components(lightPrefab, llc).Length != 1 ||
+                    Components(lightPrefab, "nadena.dev.modular_avatar.core.ModularAvatarMenuInstaller").Length != 1)
+                    throw new InvalidOperationException("Official Light Limit Changer prefab unavailable");
+                if (PrefabUtility.InstantiatePrefab(lightPrefab, root.transform) == null)
+                    throw new InvalidOperationException("Cannot add Light Limit Changer");
+            }
+
+            // Floor Adjuster v1.1.2: equivalent to the upstream Setup FloorAdjuster
+            // initial marker at zero height. Actual shoe height remains a preview decision.
+            var floors = Components(root, floor).Concat(Components(root, skeleton)).ToArray();
+            if (floors.Length > 1)
+                throw new InvalidOperationException("Multiple Floor Adjuster settings");
+            if (floors.Length == 0) {
+                var animator = root.GetComponent<Animator>();
+                if (animator == null || !animator.isHuman || animator.GetBoneTransform(HumanBodyBones.Hips) == null)
+                    throw new InvalidOperationException("Humanoid avatar required for default Floor Adjuster");
+                var marker = new GameObject("FloorAdjuster");
+                marker.transform.SetParent(root.transform, false);
+                marker.transform.position = root.transform.position;
+                marker.transform.rotation = Quaternion.identity;
+                marker.transform.localScale = Vector3.one;
+                if (marker.AddComponent(ComponentType(skeleton)) == null)
+                    throw new InvalidOperationException("Cannot add Floor Adjuster");
+            }
+
+            // AAO 1.9.20 supports adding TraceAndOptimize with its default configuration.
+            // LAC 0.9.0 applies its Balanced preset on Reset when first added.
+            RootDefault(root, aao);
+            RootDefault(root, lac);
+        }
+
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
@@ -314,6 +381,7 @@ namespace KaihenFactory {
                     outfit.transform.localRotation = item.transform.localRotation;
                     outfit.transform.localScale = item.transform.localScale;
                 }
+                ApplyStandardAdjustments(instance);
                 Folder("Assets/KaihenFactory/Prefabs"); Folder("Assets/Uploader/KaihenFactory");
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
