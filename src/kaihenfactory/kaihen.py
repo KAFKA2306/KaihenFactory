@@ -82,14 +82,6 @@ def initialize_unity(unity):
                             "Assets", "Packages", "ProjectSettings"], stdout=stream, check=True)
         with tarfile.open(archive) as source:
             source.extractall(project, filter="data")
-        manifest_path = project / "Packages/vpm-manifest.json"
-        manifest = read_json(manifest_path)
-        expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
-        manifest["dependencies"] = {
-            "com.vrchat.base": {"version": expected["com.vrchat.avatars"]},
-            **{key: {"version": version} for key, version in expected.items()},
-        }
-        save(manifest_path, manifest)
         save(project / ".kaihenfactory/project.json", {"template": TEMPLATE_REV})
         if unity.exists():
             unity.rmdir()  # Only an empty directory can be removed.
@@ -676,8 +668,10 @@ def vrc_get(unity, *args):
 
 def resolve_vpm(unity):
     expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
+    expected = {"com.vrchat.base": expected["com.vrchat.avatars"], **expected}
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
-    missing = vpm_missing(unity, expected, read_json(manifest_path))
+    manifest = read_json(manifest_path)
+    missing = vpm_missing(unity, expected, manifest)
     if not missing:
         return
     if (unity / "Temp/UnityLockfile").exists():
@@ -694,19 +688,25 @@ def resolve_vpm(unity):
         if f"(from {url})" not in registered:
             print(vrc_get(unity, "repo", "add", url), flush=True)
 
-    # Resolve restores locked packages; it does not downgrade them.
-    # Change direct package versions through the VPM CLI, never edit locked.
+    # A bare VPM project dependency version means >=, not exact.
+    locked = manifest.get("locked", {})
+    unlocked = {name: {"version": f"={version}"} for name, version in expected.items()
+                if name not in locked}
+    if unlocked:
+        manifest.setdefault("dependencies", {}).update(unlocked)
+        save(manifest_path, manifest)
+
+    # Existing locked versions are changed only through vrc-get.
     for name, version in reversed(list(expected.items())):
-        locked = read_json(manifest_path).get("locked", {})
-        actual = locked.get(name, {}).get("version")
+        if name not in locked:
+            continue
+        actual = read_json(manifest_path).get("locked", {}).get(name, {}).get("version")
         if actual == version:
             continue
-        command = "install"
-        if actual:
-            # Required versions are stable; prereleases sort below the same stable version.
-            core = lambda v: tuple(map(int, v.split("+", 1)[0].split("-", 1)[0].split(".")))
-            if (core(actual), "-" not in actual.split("+", 1)[0]) >= (core(version), True):
-                command = "downgrade"
+        core = lambda v: tuple(map(int, v.split("+", 1)[0].split("-", 1)[0].split(".")))
+        command = ("downgrade" if actual and
+                   (core(actual), "-" not in actual.split("+", 1)[0]) >= (core(version), True)
+                   else "install")
         print(vrc_get(unity, command, name, version, "--yes"), flush=True)
     missing = vpm_missing(unity, expected, read_json(manifest_path))
     if missing:
