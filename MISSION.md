@@ -7,8 +7,8 @@ BOOTHで購入したアバターと衣装から、画像を見て組み合わせ
 ## 利用者の操作と完成条件
 
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
-2. `mise run select` を開き、アバターと衣装の商品画像から組み合わせを選ぶ。改変元のAvatar Prefab、必要な変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。通常は自然言語もUnityの起動も不要。
-3. `mise run kaihen` で必要な資産を特定し、Unity Batchmodeで取り込み・Prefab Variant生成・衣装適用・CAU設定を行う。
+2. `mise run select` を開き、アバターと衣装の商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。何件でも追加でき、Unityは起動しない。
+3. 「未処理をすべて実行」または `mise run kaihen` で、採用済みの未処理の選択を一括処理する。必要な資産を特定し、Unity Batchmodeで取り込み・Prefab Variant生成・衣装適用・CAU設定を行う。
 4. 利用者がUnity Editorで外見と動作を確認し、サインイン済みのCAUからUploadする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
 
@@ -54,7 +54,9 @@ Rustの小規模デスクトップアプリ（[egui / eframe](https://github.com
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は既存の選択肢で表現できない場合だけ使い、AIが構造化候補へ変換する。
 
-選択は複数保存できる。手動選択・AI提案とも`.kaihenfactory/requests/<selection_id>.json` に一組み合わせを記録する。保持する情報は次の通り。
+GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみとし、Unity・dbt・LLMを起動しない。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動し、GUIは処理を待たず操作可能な状態を保つ。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。専用のジョブ台帳は作らない。
+
+手動選択・AI提案とも`.kaihenfactory/requests/<selection_id>.json` に一組み合わせを記録する。保持する情報は次の通り。
 
 - `selection_id`、`origin`（manual / request / scheduled）、`avatar_product_id`、`avatar_prefab_guid`、`clothing_product_id`、`clothing_prefab_guid`、`avatar_name`、`platforms`、`visibility`。
 - `upload_mode`（new / update）、`upload_setting_id`（CAU設定パスとavatarName）、更新時の`blueprint_id`、`overrides`（対象GUID・fileID・serialized property path・値）、`decision`（proposed / accepted / rejected）。参考画像の参照、必要時の自由記述。
@@ -116,7 +118,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
 | Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
 
-`select`はBOOTH・既存台帳から画像付き選択を可能にする。`kaihen`は変更取得→dbt→採用済み選択の処理→Unityの実行→結果取得→dbt→Vault更新を依存順に進める。Uploadは利用者の操作後に結果を取り込む。定期提案・差分保守はOS・既存実行基盤から起動する。
+`select`はBOOTH・既存台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→dbt→Vault更新を依存順に進める。実行開始時の対象を確定し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動が不要な選択は再処理しない。対象がなければUnityを起動せず終了する。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。重複起動による同時書き込みは防ぐ。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に実際の結果を取り込む。定期提案・差分保守はOS・既存実行基盤から起動する。
 
 同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定を公開しない。取得成功かつ差分なしはnoop、権限不足はblocked、失敗はstopped、処理完了はdone。入力・依存・認可・実行の失敗を空データや成功に変えず、原因と再開条件を示し、既存の選択・GUID・実行結果から再開する。独立した選択は続行できる。
 
