@@ -16,7 +16,7 @@ mise run select
 
 事前にmiseと[対応するVPMパッケージ](unity/package.json)を導入してください。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
 
-1. 商品画像からコーデを選び、取り込み済みPrefabまたは購入パッケージ内のPrefabを指定し、衣装の対応を確認・保存します。
+1. 商品画像からコーデを選びます。Upload成功履歴から一意に特定でき、購入パッケージが変わっていないPrefabは自動で再選択します。それ以外はPrefabを指定し、衣装の対応を確認・保存します。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新し、Unityの `Tools > KaihenFactory > Select pending CAU settings` で未完了の設定をまとめて選びます。CAUのInspectorで対象・公開設定・Windowsを確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押すと連続アップロードが始まります。CAUの一時アップロード対象も確認してください。中断後は、結果が不明なものをContent Managerで確認してから同じ手順で再開します。
 4. CAU 0.3.12の処理結果を自動で記録します。記録できなかった場合だけ、Content ManagerでWindows版を確認し、生成済みのCAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
