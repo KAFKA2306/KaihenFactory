@@ -3,6 +3,8 @@ version: "0.1.0"
 config-version: 2
 profile: kaihenfactory
 model-paths: ["models"]
+flags:
+  send_anonymous_usage_stats: false
 models:
   kaihenfactory:
     staging:

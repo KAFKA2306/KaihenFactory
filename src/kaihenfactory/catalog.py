@@ -1,0 +1,183 @@
+"""Local BOOTH filesystem extraction and dbt catalog publication."""
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_atomic(path, data):
+    if path.exists() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".kaihen-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def ndjson(path, rows):
+    write_atomic(path, b"".join(
+        (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
+        for row in rows
+    ))
+
+
+def paths():
+    config = read_json(ROOT / "config.json")
+    values = []
+    for key in KEYS:
+        raw = config.get("paths", {}).get(key)
+        if not isinstance(raw, str) or not Path(raw).is_absolute():
+            raise ValueError(f"{key}: select an existing absolute directory")
+        path = Path(raw).resolve(strict=True)
+        if not path.is_dir():
+            raise ValueError(f"{key}: not a directory")
+        values.append(path)
+    for i, left in enumerate([ROOT, *values]):
+        for right in [ROOT, *values][i + 1:]:
+            if left == right or left in right.parents or right in left.parents:
+                raise ValueError("Source checkout, BOOTH, Unity and Vault must be separate directories")
+    unity = values[1]
+    if not (unity / "Assets").is_dir() or not (unity / "ProjectSettings/ProjectVersion.txt").is_file():
+        raise ValueError("UNITY_PROJECT_ROOT is not an existing Unity project")
+    if not (unity / "Packages/vpm-manifest.json").is_file():
+        raise ValueError("UNITY_PROJECT_ROOT has no VRChat VPM manifest")
+    return values
+
+
+@contextmanager
+def writer_lock(path):
+    with path.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            if path.stat().st_size == 0:
+                stream.write(b"\0")
+                stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def no_links(path):
+    return not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
+
+
+def fail_walk(error):
+    raise error
+
+
+def extract(booth, sources):
+    products, packages = [], []
+    previous = sources / "packages.ndjson"
+    old = {}
+    if previous.exists():
+        for line in previous.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            old[(row["product_key"], row["package_path"])] = row
+    for folder in sorted(booth.iterdir()):
+        if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
+            continue
+        files = []
+        for directory, dirs, names in os.walk(folder, onerror=fail_walk):
+            root = Path(directory)
+            dirs[:] = sorted(d for d in dirs if no_links(root / d))
+            files.extend(root / n for n in sorted(names) if no_links(root / n) and (root / n).is_file())
+        key = f"local:{folder.name}"
+        images = [p for p in files if p.suffix.lower() in IMAGE_EXTS]
+        archives = [p for p in files if p.suffix.lower() == ".unitypackage"]
+        products.append({
+            "product_key": key, "booth_folder": folder.name,
+            "product_id": None, "name": folder.name, "product_type": None,
+            "purchased": None, "saved": bool(files),
+            "image_path": images[0].relative_to(booth).as_posix() if images else None,
+            "source": folder.name, "sha256": None,
+        })
+        for file in archives:
+            relative = file.relative_to(folder).as_posix()
+            stat = file.stat()
+            old_row = old.get((key, relative), {})
+            identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
+            digest = old_row.get("sha256") if old_row.get("identity") == identity else None
+            if not digest:
+                with file.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                after = file.stat()
+                if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
+                    raise RuntimeError("A package changed during extraction; retry")
+            packages.append({
+                "product_key": key, "package_path": relative, "sha256": digest,
+                "source": file.relative_to(booth).as_posix(), "identity": identity,
+            })
+    ndjson(sources / "products.ndjson", products)
+    ndjson(sources / "packages.ndjson", packages)
+
+
+def refresh():
+    booth, unity, _vault = paths()
+    data = unity / "Library/KaihenFactory"
+    data.mkdir(parents=True, exist_ok=True)
+    with writer_lock(data / "writer.lock"):
+        extract(booth, data / "sources")
+        os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
+        os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
+        os.environ["DBT_TARGET_PATH"] = str(data / "target")
+        os.environ["DBT_LOG_PATH"] = str(data / "logs")
+        from dbt.cli.main import dbtRunner
+        result = dbtRunner().invoke([
+            "run", "--project-dir", str(ROOT / "dbt"),
+            "--profiles-dir", str(ROOT / "dbt"),
+            "--no-send-anonymous-usage-stats",
+        ])
+        if not result.success:
+            raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
+        import duckdb
+        with duckdb.connect(str(data / "kaihen.duckdb"), read_only=True) as db:
+            cursor = db.execute("""
+                select p.*, coalesce(n.package_count, 0) as package_count
+                from main.mart_products p
+                left join (select product_key, count(*) as package_count
+                           from main.mart_unitypackages group by product_key) n using (product_key)
+                order by p.product_key
+            """)
+            names = [column[0] for column in cursor.description]
+            products = [dict(zip(names, row)) for row in cursor.fetchall()]
+        write_atomic(data / "catalog.json", json.dumps(
+            {"schema_version": 1, "products": products},
+            ensure_ascii=False, sort_keys=True, indent=2,
+        ).encode())
+        print(f"done: {len(products)} saved folders")
+
+
+if __name__ == "__main__":
+    try:
+        refresh()
+    except Exception as exc:
+        print(f"stopped: {exc}", file=sys.stderr)
+        raise SystemExit(1)

@@ -1,6 +1,11 @@
 [tools]
 uv = "latest"
+rust = "stable"
 
 [tasks.dbt]
-description = "Build DuckDB marts from extracted NDJSON"
-run = "uv run --no-project --with dbt-duckdb dbt run --project-dir dbt --profiles-dir dbt"
+description = "Refresh local BOOTH catalog through dbt"
+run = "uv run --no-project --with 'dbt-duckdb>=1.9,<2' python src/kaihenfactory/catalog.py"
+
+[tasks.select]
+description = "Open the local avatar combination selector"
+run = "cargo run --release"
