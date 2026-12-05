@@ -368,7 +368,7 @@ impl App {
         } else { None }
     }
 
-    fn save_selection(&self) -> Result<String, String> {
+    fn save_selection(&mut self) -> Result<String, String> {
         if !self.ready { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
         let name = if self.name.trim().is_empty() {
@@ -392,6 +392,11 @@ impl App {
         });
         let path = Path::new(&self.project_root()).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
+        // Keep the avatar for the next outfit; clear only the successfully queued draft.
+        self.name.clear();
+        self.items.clear();
+        self.selections.retain(|key, _| key == avatar);
+        self.compatible = false;
         Ok(format!("Saved selection {id}"))
     }
 }
@@ -554,12 +559,16 @@ impl eframe::App for App {
                         ui.label(KEYS[i]);
                         if ui.button("Choose").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                let completing_setup = self.paths.iter().any(|p| p.is_empty());
                                 self.retry_at = None; self.watch_state = None;
                                 self.booth_watch = None; self.booth_watch_error = None;
                                 self.booth_db_state = None; self.booth_db_changed_at = None; self.booth_db_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.compatible = false;
+                                if completing_setup && self.paths.iter().all(|p| !p.is_empty()) {
+                                    if let Err(e) = self.refresh() { self.status = e; }
+                                }
                             }
                         }
                     });
@@ -570,7 +579,7 @@ impl eframe::App for App {
 
                     });
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
+                    if ui.add_enabled(self.child.is_none() && self.retry_at.is_none() && self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
                 });
@@ -621,10 +630,26 @@ impl eframe::App for App {
                 if preview {
                     ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
                 }
-                if ui.add_enabled(source.is_some(),
-                    egui::Button::new(if avatar_only { "Prepare avatar only" } else if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
-                    self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
-                }
+                ui.horizontal_wrapped(|ui| {
+                    let label = if avatar_only { "アバターを改変する" }
+                        else if preview { "試着を作成する" } else { "コーデを改変する" };
+                    if ui.add_enabled(source.is_some(), egui::Button::new(label))
+                        .on_hover_text("このコーデを保存し、未処理のコーデをまとめて改変します。アップロードはUnityで本人が開始します。").clicked() {
+                        match self.save_selection() {
+                            Ok(saved) => {
+                                self.status = match self.start_task("kaihen", &[]) {
+                                    Ok(()) => format!("{saved}; Running Unity..."),
+                                    Err(e) => format!("{saved}; 改変を開始できませんでした。Run pending selectionsで再開してください。{e}"),
+                                };
+                            }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if ui.add_enabled(self.selection_source().is_some(), egui::Button::new("追加のみ"))
+                        .on_hover_text("続けて別のコーデを選ぶ場合に使います。").clicked() {
+                        self.status = match self.save_selection() { Ok(saved) => saved, Err(e) => e };
+                    }
+                });
             }
             if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
                 match self.start_task("kaihen", &[]) {
@@ -729,7 +754,7 @@ impl eframe::App for App {
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
                 .map(|(i, _)| i).collect();
             if rows.is_empty() {
-                ui.label("表示できる商品がありません。BOOTHで資産を追加してからRefresh catalogを実行してください。");
+                ui.label("表示できる商品がありません。BOOTHで資産を追加してください。自動更新できない場合はRefresh catalogを使ってください。");
             }
             let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {

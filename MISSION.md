@@ -7,8 +7,8 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 ## 利用者の操作と完成条件
 
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
-2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。衣装等が0件の場合も、改変元Prefabだけを選んで標準調整・CAU登録を実行できる。互換性確認は不要とし、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。
-3. 「未処理をすべて実行」または `mise run kaihen` で改変をまとめて実行する。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
+2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加のみ」で保存するか、改変ボタンで保存と実行を一度に開始する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。衣装等が0件の場合も、改変元Prefabだけを選んで標準調整・CAU登録を実行できる。互換性確認は不要とし、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。
+3. 改変ボタンで現在の選択を保存し未処理分をまとめて実行する。保存済み分だけの再開には「Run pending selections」または `mise run kaihen` を使う。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
 4. 利用者はUnity Editorで見た目、動作、公開設定を確認し、アップロードが済んでいないCAU設定をまとめて選ぶ。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
 
@@ -20,7 +20,7 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。初回GUIで不足ROOTを選び、既存の他の設定を保持して原子的に保存する。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -60,7 +60,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加」は選択保存のみでUnityを起動せず、実行はkaihenに委譲する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 

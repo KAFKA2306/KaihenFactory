@@ -14,12 +14,12 @@ cd KaihenFactory
 mise run select
 ```
 
-事前に[mise](https://mise.jdx.dev/installing-mise.html)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、Unityプロジェクト群の親フォルダ、Obsidian Vault群の親フォルダを指定します。UnityとVaultは空の親フォルダで構いません。「Refresh catalog」で公式Avatarテンプレートから `KaihenFactory/default` を作成し、同じ相対パスのVaultに同期します。別案件は終了後にローカル `config.json` の `workspace` を `group/project` 形式で変更できます。既存の作業先や購入資産は移動しません。左側に選択・設定・履歴、右側に検索と商品一覧を表示します。左側の幅はドラッグで調整できます。画面上部の「Copy status」で表示中の実行結果・エラーをまとめてコピーできます。共有前に内容を確認してください。
+事前に[mise](https://mise.jdx.dev/installing-mise.html)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、Unityプロジェクト群の親フォルダ、Obsidian Vault群の親フォルダを指定します。UnityとVaultは空の親フォルダで構いません。3つ目のフォルダを選ぶと自動で同期し、公式Avatarテンプレートから `KaihenFactory/default` を作成し、同じ相対パスのVaultに同期します。別案件は終了後にローカル `config.json` の `workspace` を `group/project` 形式で変更できます。既存の作業先や購入資産は移動しません。左側に選択・設定・履歴、右側に検索と商品一覧を表示します。左側の幅はドラッグで調整できます。画面上部の「Copy status」で表示中の実行結果・エラーをまとめてコピーできます。共有前に内容を確認してください。
 
 改変時はUnity 2022.3.22f1と[対応するVPMパッケージ](unity/package.json)が必要です。生成したプロジェクトでは[vrc-get](https://github.com/vrc-get/vrc-get)（Windows: `winget install anatawa12.vrc-get`）と登録済みVPMリポジトリから固定版を復元します。依存取得に失敗したら画面の理由を確認し、必要なリポジトリをVCC/ALCOMで登録してください。
 
-1. 商品画像からコーデを選びます。3Dキャラクターは改変元候補として扱い、改変用パッケージのないソフトウェアは選択一覧に表示しません。カテゴリ未確認の商品は引き続き選択できます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。衣装がない場合も、アバターのPrefabを選んで「Prepare avatar only」を押すと、標準調整とCAU登録だけを行う選択を保存できます。
-2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
+1. 商品画像からコーデを選びます。3Dキャラクターは改変元候補として扱い、改変用パッケージのないソフトウェアは選択一覧に表示しません。カテゴリ未確認の商品は引き続き選択できます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「試着を作成する」も使えます。Avatar Nameは省略できます。衣装がない場合は「アバターを改変する」で標準調整とCAU登録だけを行います。
+2. Unityを閉じ、「コーデを改変する」（未確認の対応衣装は「試着を作成する」）を押します。選択の保存と未処理の改変を1回で開始します。複数コーデを先に貯めるなら「追加のみ」を使い、最後のコーデで改変を開始します。保存したアバターは次の選択にも残ります。既存の未処理分だけを再開する場合は「Run pending selections」または `mise run kaihen` を使います。
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
@@ -33,7 +33,7 @@ mise run select
 
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
-対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。「Prepare preview」は配布元の設定を変更しません。衣装の全ボーンが選んだアバターの骨格に対応している場合だけ生成します。見た目が合っているかはUnityで確認してください。
+対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。「試着を作成する」は配布元の設定を変更しません。衣装の全ボーンが選んだアバターの骨格に対応している場合だけ生成します。見た目が合っているかはUnityで確認してください。
 
 ## BOOTHの購入資産を追加する
 
