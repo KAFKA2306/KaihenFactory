@@ -234,40 +234,48 @@ def import_prefabs(booth, unity, data, selections):
 
 def import_archives(unity, data, entries, archive_paths, selected, archives):
     guids, paths = installed(unity)
-    closure, queue = set(), sorted(selected)
-    while queue:
-        guid = queue.pop()
-        if guid in closure:
-            continue
-        if guid not in entries:
-            if guid not in guids:
-                raise ValueError("Missing dependency GUID: " + guid)
-            continue
-        closure.add(guid)
-        path, meta, asset, tf = entries[guid]
-        # Reuse installed packages rather than copying their code into Assets.
-        if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
-            if guid in selected:
-                raise ValueError("Selected prefab is not an Assets prefab")
-            continue
-        queue.extend(references(meta) - {guid})
-        if asset:
-            suffix = Path(path).suffix.lower()
-            if suffix in YAML:
-                payload = read_member(tf, asset, 128 * 1024 * 1024)
-                if not payload.startswith(b"%YAML"):
-                    raise ValueError("Unsupported non-text Unity asset: " + path)
-                queue.extend(references(payload) - {guid})
-            elif suffix not in MEDIA:
-                raise ValueError("Manual import required for asset type: " + path)
-        for parent in Path(path).parents:
-            key = parent.as_posix().casefold()
-            if key in archive_paths:
-                queue.append(archive_paths[key])
-            elif parent.as_posix() not in {"Assets", "."} and key not in paths:
-                raise ValueError("Missing ancestor folder metadata: " + parent.as_posix())
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
+        yaml_hashes = {}
+        closure, queue = set(), sorted(selected)
+        while queue:
+            guid = queue.pop()
+            if guid in closure:
+                continue
+            if guid not in entries:
+                if guid not in guids:
+                    raise ValueError("Missing dependency GUID: " + guid)
+                continue
+            closure.add(guid)
+            path, meta, asset, tf = entries[guid]
+            # Reuse installed packages rather than copying their code into Assets.
+            if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
+                if guid in selected:
+                    raise ValueError("Selected prefab is not an Assets prefab")
+                continue
+            queue.extend(references(meta) - {guid})
+            if asset:
+                suffix = Path(path).suffix.lower()
+                if suffix in YAML:
+                    payload = read_member(tf, asset, 128 * 1024 * 1024)
+                    if not payload.startswith(b"%YAML"):
+                        raise ValueError("Unsupported non-text Unity asset: " + path)
+                    queue.extend(references(payload) - {guid})
+                    # Reuse this payload instead of decompressing the same YAML again.
+                    if guid in guids:
+                        yaml_hashes[guid] = hashlib.sha256(payload).digest()
+                    else:
+                        with (staged / guid).open("xb") as out:
+                            out.write(payload)
+                    del payload
+                elif suffix not in MEDIA:
+                    raise ValueError("Manual import required for asset type: " + path)
+            for parent in Path(path).parents:
+                key = parent.as_posix().casefold()
+                if key in archive_paths:
+                    queue.append(archive_paths[key])
+                elif parent.as_posix() not in {"Assets", "."} and key not in paths:
+                    raise ValueError("Missing ancestor folder metadata: " + parent.as_posix())
         plan = []
         # Read asset payloads in archive order; commit directories before children.
         # Sorting by destination during extraction forces gzip to seek backwards.
@@ -290,8 +298,12 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
             if existing is not None:
                 if not dest_meta.is_file() or importer(dest_meta.read_bytes()) != importer(meta):
                     raise ValueError("Existing importer mismatch: " + path)
-                if (asset is None and not dest.is_dir()) or (asset is not None and
-                        (not dest.is_file() or hash_file(dest) != member_hash(tf, asset))):
+                if asset is None:
+                    matches = dest.is_dir()
+                else:
+                    matches = dest.is_file() and hash_file(dest) == (
+                        yaml_hashes[guid] if guid in yaml_hashes else member_hash(tf, asset))
+                if not matches:
                     raise ValueError("Existing asset content conflict: " + path)
                 continue
             if dest.exists() or dest_meta.exists():
@@ -299,8 +311,9 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
             source = None
             if asset is not None:
                 source = staged / guid
-                with tf.extractfile(asset) as src, source.open("xb") as out:
-                    shutil.copyfileobj(src, out)
+                if Path(path).suffix.lower() not in YAML:
+                    with tf.extractfile(asset) as src, source.open("xb") as out:
+                        shutil.copyfileobj(src, out)
             plan.append((dest, dest_meta, source, meta))
         if (unity / "Temp/UnityLockfile").exists():
             raise ValueError("Close Unity Editor first")
