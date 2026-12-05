@@ -84,7 +84,9 @@ VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unity
 | 衣装変換 | MochiFitter / SuperMochiFitter / RetargetOutfit | 非対応衣装の変換に採用した経路のみ |
 | Platform変換 | VRCQuestTools等 | 対象Platformへの変換が必要な場合 |
 | 追加最適化 | RuruneOptimizer、Meshia、lilNDMFMeshSimplifier、d4rkAvatarOptimizer | 標準最適化で不足し、適用条件が一致する場合 |
-| Editor・導入支援 | Gesture Manager、lilAvatarUtils、UnityAgent、VPM resolver等 | 対話操作・導入時に必要なもの。生成Avatarの常時依存にしない |
+| Preview・Editor作業 | Gesture Manager、lilAvatarUtils、[anatawa12's gists pack](https://vpm.anatawa12.com/gists/ja/)（`com.anatawa12.gists`） | 対話操作・必要なEditor機能を利用する場合 |
+| Editor拡張開発 | [UnityAgent SDK・MD3 SDK](https://lighfu.github.io/vpm/)（`com.ajisaiflow.unityagent.sdk`、`net.ajisaiflow.md3sdk`） | SDKを使う拡張実装がある場合のみ |
+| 導入・推移依存 | VPM resolver（`com.vrchat.core.vpm-resolver`）、Editorローカライズ（`com.anatawa12.custom-localization-for-editor-extension`） | VPMまたは採用パッケージの依存解決に従う。生成Avatarの直接依存にしない |
 
 条件付き必須は実際の参照と処理経路からdbtで導出し、VPMの推移依存を別途固定しない。導入済みという事実だけで必須にしない。
 
