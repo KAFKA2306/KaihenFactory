@@ -304,7 +304,7 @@ def current_events(unity, directory):
         yield {**row, "dependency_state": state}
 
 
-def refresh_locked(booth, unity, data):
+def refresh_locked(booth, unity, data, target):
         sources = data / "sources"
         extract(booth, sources)
         local = unity / ".kaihenfactory"
@@ -333,22 +333,23 @@ def refresh_locked(booth, unity, data):
             # The retired table was a derived dbt projection of the same inputs.
             # Drop only after the replacement models have completed successfully.
             db.execute("drop table if exists main.mart_unitypackages")
-            cursor = db.execute("select * from main.mart_products order by product_key")
-            names = [column[0] for column in cursor.description]
-            products = [dict(zip(names, row)) for row in cursor.fetchall()]
-            cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
-            names = [column[0] for column in cursor.description]
-            uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
-            cursor = db.execute("select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id")
-            names = [column[0] for column in cursor.description]
-            issues = [dict(zip(names, row)) for row in cursor.fetchall()]
+            catalog = {"schema_version": 1}
+            for name, sql in (
+                ("products", "select * from main.mart_products order by product_key"),
+                ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
+                ("issues", "select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
+            ):
+                cursor = db.execute(sql)
+                columns = [column[0] for column in cursor.description]
+                catalog[name] = [dict(zip(columns, row)) for row in cursor.fetchall()]
+            documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
         write_atomic(data / "catalog.json", json.dumps(
-            {"schema_version": 1, "products": products, "uploads": uploads, "issues": issues},
-            ensure_ascii=False, sort_keys=True, indent=2, default=str,
+            catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode())
         # Retire only the derived legacy cache, after publication succeeds.
         safe(sources, "packages.ndjson").unlink(missing_ok=True)
-        print(f"done: {len(products)} saved folders")
+        print(f"done: {len(catalog['products'])} saved folders")
+        vault(unity, target, documents)
 
 
 PACKAGE = "com.kaihenfactory.avatar"
@@ -623,8 +624,7 @@ def run(booth, unity, data):
     return not failed
 
 
-def vault(unity, target, data):
-    import duckdb
+def vault(unity, target, documents):
     owner = safe(target, ".kaihenfactory-vault.json")
     previous = read_json(owner) if owner.exists() else None
     if previous is None and ((target / "index.md").exists() or (target / "wiki").exists()):
@@ -632,8 +632,6 @@ def vault(unity, target, data):
     if previous is not None and previous.get("unity_project_root") != str(unity):
         raise ValueError("Vault belongs to a different Unity project")
     old = previous.get("files", {}) if previous else {}
-    with duckdb.connect(str(data / "kaihen.duckdb"), read_only=True) as db:
-        documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
     for relative in old.keys() | documents.keys():
         path = safe(target, relative)
         if path.exists() and (relative not in old or digest(path.read_bytes()) != old[relative]):
@@ -690,8 +688,7 @@ if __name__ == "__main__":
             elif args not in ([], ["sync"], ["vault"]):
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
-            refresh_locked(booth, unity, data)
-            vault(unity, target, data)
+            refresh_locked(booth, unity, data, target)
         # Exit 2 means work failed but catalog and Vault were refreshed.
         raise SystemExit(0 if ok else 2)
     except WriterBusy:
