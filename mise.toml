@@ -19,38 +19,32 @@ powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; foreach
 '''
 
 [tasks.open-app]
-alias = ["default", "open", "select"]
+alias = ["default"]
 description = "KaihenFactoryの衣装選択画面を開く"
 run = "cargo run --release"
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.open-booth-library]
-alias = ["booth"]
 description = "ブラウザでBOOTHの購入済み商品一覧を開く"
 run = "{{ vars.uv_run }} {{ vars.cli }} booth"
 
 [tasks.refresh-catalog]
-alias = ["sync", "dbt", "vault"]
 description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
 
 [tasks.create-avatar]
-alias = ["kaihen"]
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }}"
 
 [tasks.cancel-avatar-request]
-alias = ["cancel"]
 description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel"
 
 [tasks.import-unitypackage]
-alias = ["import-package", "import"]
 description = "unitypackageのPrefab一覧を見る。GUID指定時はそのPrefabと依存資産を取り込む"
 run = "{{ vars.uv_run }} {{ vars.cli }} import"
 
 [tasks.update-kaihenfactory-package]
-alias = ["update-unity-package", "install"]
 description = "Unityを閉じた状態でKaihenFactoryのUnity拡張と必要なVPMパッケージを更新する"
 run = "{{ vars.uv_run }} {{ vars.cli }} install"
 
