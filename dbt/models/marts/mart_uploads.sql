@@ -17,7 +17,7 @@ select r.selection_id, r.platform, r.avatar_name,
             when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
             when r.decision = 'accepted' then 'pending'
             else r.decision end as state,
-       result.output_prefab_guid, result.upload_setting_id,
+       result.output_prefab_guid, result.upload_setting_id, result.upload_group_path,
        case when r.decision = 'accepted' and result.state = 'cau_registered' then c.blueprint_id end as blueprint_id
 from requests r
 left join {{ ref('stg_local__results') }} result

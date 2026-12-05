@@ -18,7 +18,7 @@ mise run select
 
 1. 商品画像からコーデを選び、取り込み済みPrefabまたは購入パッケージ内のPrefabを指定し、衣装の対応を確認・保存します。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
-3. Unityで見た目と設定を確認し、SDKにログインします。`Window > Continuous Avatar Uploader` で `Assets/Uploader/KaihenFactory/Batches/` に生成された今回のグループを `Settings or Groups` に指定し、`Start Upload` を一度押します。CAUが各アバターを順番に自動アップロードします。以前に準備した設定は必要なものだけ追加してください。
+3. Unityで見た目と設定を確認し、SDKにログインします。KaihenFactoryの「Avatar status」から今回のCAUグループのパスをコピーし、Unityで対象を選びます。`Window > Continuous Avatar Uploader` の `Settings or Groups` に必要な設定だけを指定し、既存の一時アップロード対象も確認してから `Start Upload` を一度押します。CAUが順番に自動アップロードします。途中までアップロード済みのグループは、未完了の個別設定だけを選んで再開してください。
 4. CAU 0.3.12の処理結果を自動で記録します。記録できなかった場合だけ、Content ManagerでWindows版を確認し、生成済みのCAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
 
 改変履歴とアップロードの確認結果はObsidianで閲覧できます。GUIのIssues and resolutionsから問題・実際に確認した解決方法を記録でき、dbtが `wiki/issues.md` に発生件数・状態・対処を反映します。
