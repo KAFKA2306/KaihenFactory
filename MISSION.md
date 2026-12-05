@@ -6,7 +6,7 @@ BOOTHで購入したAvatarとClothingを管理し、利用者が選択した改�
 
 ### 1. dbt台帳生成
 
-利用者はVCC（VRChat Creator Companion）でAvatarsプロジェクトにKaihenFactoryを導入し、`BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` を設定する。`mise run kaihen` から以下の資産を取得し、dbt + DuckDBで台帳を更新する。
+利用者は `BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` を設定する。VPMの標準CLIは `vrc-get` とし、Avatarsプロジェクトの `Packages/vpm-manifest.json` を依存関係の正本とする。`UNITY_PROJECT_ROOT` で `vrc-get install com.kaihenfactory.avatar` によりKaihenFactoryを導入する（配布時にVPM repositoryを登録）。`vrc-get resolve` で依存関係を解決し、`mise run kaihen` から以下の資産を取得してdbt + DuckDBで台帳を更新する。
 
 - `BOOTH_ROOT/`：購入商品、商品説明、.unitypackage、pathname、GUID、依存参照。
 - `UNITY_PROJECT_ROOT/Assets/`：.meta、Prefab、Scene、Material、Texture、VRC Avatar Descriptor、Prefabの継承元とserialized reference。
@@ -103,7 +103,8 @@ Vaultの要望、採用・却下・修正と、dbtの所有資産・互換性、
 | 基準 | パス | 内容 |
 | --- | --- | --- |
 | KaihenFactory | `mise.toml` | 共通実行入口、ツール版、依存関係。Pythonはuvで実行 |
-| KaihenFactory | `unity/package.json`、`unity/Editor/` | VPMパッケージ、Unity C#実装 |
+| KaihenFactory | `unity/package.json`、`unity/Editor/` | VPMパッケージ `com.kaihenfactory.avatar`、Unity C#実装 |
+| Unity | `Packages/vpm-manifest.json` | vrc-getによるVPM依存管理。導入は `vrc-get install`、依存解決は `vrc-get resolve`、更新候補の取得は `vrc-get outdated` |
 | KaihenFactory | `dbt/dbt_project.yml`、`dbt/profiles.yml` | dbt設定 |
 | KaihenFactory | `dbt/models/staging/`、`dbt/models/intermediate/`、`dbt/models/marts/` | stg_<出典>__<対象>、int_<対象>_<変換>、mart_<用途> |
 | Unity | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/kaihen.duckdb` | 取得結果と再生成可能なDB |
@@ -112,7 +113,7 @@ Vaultの要望、採用・却下・修正と、dbtの所有資産・互換性、
 | Unity | `Assets/OutfitRetargetingSystem/Editor/`、`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/` | MochiFitter config |
 | Vault | `OBSIDIAN_VAULT_PATH/KaihenFactory/` | Obsidian / OKF v0.3のKnowledge Bundle |
 
-UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版はavatars2509の2022.3.22f1とする。VaultはKafstylerのKnowledge Compiler / OKF、dbtの変換は公式のモデル構成に従う。
+VPMパッケージの導入・更新とUnityの書き込みを直列化し、認可済みの版をvrc-getで導入する。UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版はavatars2509の2022.3.22f1とする。VaultはKafstylerのKnowledge Compiler / OKF、dbtの変換は公式のモデル構成に従う。
 
 ## Vault
 
@@ -122,12 +123,17 @@ UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版�
 KaihenFactory/
 ├── index.md
 ├── log.md
+├── media/
+│   └── <content_hash>.webp
 ├── raw/
 │   └── requests/
 │       └── <request_id>/
 │           └── <reference_image>
 └── wiki/
     ├── index.md
+    ├── wardrobe.md
+    ├── looks.md
+    ├── avatars.md
     ├── preferences.md
     ├── requests/
     │   ├── index.md
@@ -141,6 +147,10 @@ KaihenFactory/
 | --- | --- |
 | `index.md` | `okf_version: "0.3"`、title、description、wikiへの相対リンク |
 | `log.md` | 知識の追加・訂正履歴 |
+| `media/<content_hash>.webp` | 商品画像・実際のUnity Previewから生成した共用サムネイル |
+| `wiki/wardrobe.md` | 所有するModifiedBaseAvatarとClothingの画像一覧 |
+| `wiki/looks.md` | 選択中のModifiedBaseAvatarに対応するClothingと未決定の提案 |
+| `wiki/avatars.md` | 生成済みAvatar PrefabとCAU Upload結果 |
 | `raw/requests/<request_id>/` | 利用者が登録した参考画像の原本。登録画像がある場合に作成 |
 | `wiki/preferences.md` | 利用者が指定・承認したCharacter、Clothing、配色、用途、購入予算、提案頻度・探索範囲 |
 | `wiki/requests/<request_id>.md` | 1件の要望・手動選択・定期提案、参考画像への相対リンク、候補、採用・却下・修正、選択ID |
@@ -153,9 +163,23 @@ dbtは採用済み選択を入力として `mart_jobs` を生成する。Prefab�
 
 Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_PATH/KaihenFactory"`、検索は `mise run vault-query QUERY --vault "$OBSIDIAN_VAULT_PATH/KaihenFactory" --json` を用いる。構造は[Knowledge Compiler採用版](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)と[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)に従う。
 
+### 人間向けView
+
+`index.md` から「組み合わせ」「衣装棚」「アバター」の3画面へ直接移動する。画像・表示名を先に配置する。
+
+| View | 表示 | 操作 |
+| --- | --- | --- |
+| 衣装棚 `wiki/wardrobe.md` | ModifiedBaseAvatarの全身Preview、Clothingの商品画像、名称、対応Character | 使用するModifiedBaseAvatarとClothingを探す |
+| 組み合わせ `wiki/looks.md` | ModifiedBaseAvatarとClothingの画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | Character・ModifiedBaseAvatarで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
+| アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、Clothing、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
+
+dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations`、`mart_jobs` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中のModifiedBaseAvatarと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
+
+到達状態：利用者が3画面から所有資産を見て組み合わせを選び、完成AvatarとCAU Uploadの状態を把握できる。
+
 ## 原典
 
 - VRChat：[Avatars](https://creators.vrchat.com/avatars/)、[Avatar Quality Guidelines](https://creators.vrchat.com/avatars/avatar-quality-guidelines/)、[VRC Avatar Descriptor・Build & Test・Build & Publish](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[VRCPipelineManager](https://creators.vrchat.com/sdk/vrcpipelinemanager/)、[Expressions Menu and Controls](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[Creator Guidelines](https://hello.vrchat.com/creator-guidelines)。
-- [CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。
+- [vrc-get](https://github.com/vrc-get/vrc-get)、[CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。
 - avatars2509：[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[BaseModel・ModifiedBaseAvatar](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/BASE-MODELS.md)、[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[台帳](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[CAU](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)。
 - [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)、[canonicalize](https://github.com/KAFKA2306/kafstyler/blob/main/skills/canonicalize/SKILL.md)、[dbt公式モデル構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)。
