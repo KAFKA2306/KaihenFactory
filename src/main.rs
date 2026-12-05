@@ -215,6 +215,22 @@ struct App {
     compatible: bool,
 }
 
+fn upload_state_label(state: Option<&str>) -> &str {
+    match state.unwrap_or_default() {
+        "pending" => "改変待ち",
+        "stopped" => "改変停止",
+        "output_missing" => "出力を要確認",
+        "cau_registered" => "アップロード待ち",
+        "upload_review_required" => "Unityで確認",
+        "upload_confirmed_cau" | "upload_confirmed_manual" => "アップロード済み",
+        "proposed" => "提案",
+        "rejected" => "却下済み",
+        "cancelled" => "取消済み",
+        "" => "状態不明",
+        other => other,
+    }
+}
+
 impl App {
     fn new(root: PathBuf) -> Self {
         let config_path = root.join("config.json");
@@ -772,15 +788,15 @@ impl eframe::App for App {
                     ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
                 }
             });
-            if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
+            if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unityの処理中、または中断状態です。状況を確認してください。"); }
             let counts = [
                 ("改変待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count()),
-                ("停止", self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count()),
+                ("要確認", self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count()),
                 ("アップロード待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count()),
                 ("アップロード済み", self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau" || r["state"] == "upload_confirmed_manual").count()),
             ];
             let summary = counts.into_iter().filter(|(_, n)| *n > 0)
-                .map(|(label, n)| format!("{label} {n}")).collect::<Vec<_>>().join(" ｜ ");
+                .map(|(label, n)| format!("{label} {n}件")).collect::<Vec<_>>().join(" ｜ ");
             if !summary.is_empty() { ui.label(summary); }
         });
         egui::SidePanel::left("selection-tools")
@@ -947,13 +963,15 @@ impl eframe::App for App {
 
             ui.separator();
             let mut cancel_requested = None;
-            egui::CollapsingHeader::new("改変・アップロード状況").id_salt("Avatar status").default_open(false).show(ui, |ui| {
+            let needs_attention = self.catalog.uploads.iter()
+                .any(|r| r["state"] == "stopped" || r["state"] == "output_missing");
+            egui::CollapsingHeader::new("改変・アップロード状況").id_salt("Avatar status").default_open(needs_attention).show(ui, |ui| {
                 if self.catalog.uploads.is_empty() {
                     ui.label("まだ改変履歴がありません。");
                 }
                 for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
-                        ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
+                        ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), upload_state_label(row["state"].as_str())));
                         if self.ready && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
                             if let Some(id) = row["selection_id"].as_str() {
                                 if ui.button("未生成の選択を取り消す").clicked() {
@@ -982,7 +1000,7 @@ impl eframe::App for App {
                             row["stage"].as_str().unwrap_or("unknown"),
                             row["symptom"].as_str().unwrap_or(""),
                             row["occurrences"].as_u64().unwrap_or(0)));
-                        if let Some(fix) = row["resolution"].as_str() { ui.label(format!("Resolution: {fix}")); }
+                        if let Some(fix) = row["resolution"].as_str() { ui.label(format!("対処済み: {fix}")); }
                         if row["state"] == "open" && ui.button("この問題の解決を記録").clicked() {
                             if let (Some(id), Some(occurrence)) = (row["issue_id"].as_str(), row["last_event_id"].as_str()) {
                                 self.issue_target = Some((id.to_owned(), occurrence.to_owned()));
@@ -999,7 +1017,7 @@ impl eframe::App for App {
                     }
                 }
                 if let Some((id, occurrence)) = self.issue_target.clone() {
-                    ui.label(format!("Issue: {id}"));
+                    ui.label(format!("課題ID: {id}"));
                     ui.horizontal(|ui| { ui.label("原因（省略可）"); ui.text_edit_singleline(&mut self.issue_cause); });
                     ui.horizontal(|ui| { ui.label("対処"); ui.text_edit_singleline(&mut self.issue_fix); });
                     ui.horizontal(|ui| { ui.label("確認できた結果"); ui.text_edit_singleline(&mut self.issue_evidence); });
