@@ -957,6 +957,9 @@ def run(booth, unity, data):
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # The failure event above remains; preserve all output files.
             active.unlink(missing_ok=True)
+            if stage == "VPM依存・Unity拡張の準備":
+                print("共通のVPM依存を復元できないため、残りの予約は未処理のまま保持します。", flush=True)
+                break
     if changed:
         print("Unity: Tools > KaihenFactory > Select pending CAU settings")
     if not changed and not failed:
