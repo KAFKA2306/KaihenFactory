@@ -16,6 +16,8 @@ struct Product {
     package_count: u64,
     #[serde(default)] previous_avatar: Option<PreviousPrefab>,
     #[serde(default)] previous_item: Option<PreviousPrefab>,
+    #[serde(default)] single_prefab: Option<PreviousPrefab>,
+    #[serde(default)] known_combinations: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -189,21 +191,68 @@ impl App {
         atomic_json(&path, &event, false)
     }
 
+    // A previously uploaded combination is evidence for exactly these ordered
+    // product/Prefab/package identities, not for a new combination of familiar items.
+    fn matching_history(&self) -> bool {
+        let Some(key) = &self.avatar else { return false; };
+        let Some(product) = self.products.iter().find(|p| &p.product_key == key) else { return false; };
+        let Some(package) = self.selected_packages.get(key) else { return false; };
+        product.known_combinations.as_ref().is_some_and(|rows| rows.iter().any(|row| {
+            if row["avatar_prefab_guid"].as_str() != Some(self.avatar_guid.as_str())
+                || &row["avatar_package"] != package { return false; }
+            let Some(items) = row["items"].as_array() else { return false; };
+            !items.is_empty() && items.len() == self.items.len() &&
+                items.iter().zip(&self.items).all(|(item, key)| {
+                    item["product_key"].as_str() == Some(key.as_str())
+                        && item["prefab_guid"].as_str() == self.item_guids.get(key).map(String::as_str)
+                        && self.selected_packages.get(key).is_some_and(|p| p == &item["package"])
+                })
+        }))
+    }
+
+    fn reuse_known_combination(&mut self) {
+        let Some(key) = self.avatar.clone() else { return; };
+        let Some(rows) = self.products.iter().find(|p| p.product_key == key)
+            .and_then(|p| p.known_combinations.as_ref()) else { return; };
+        let mut matches = rows.iter().filter(|row| row["items"].as_array().is_some_and(|items|
+            !items.is_empty() && items.len() == self.items.len() &&
+                items.iter().zip(&self.items).all(|(item, key)| item["product_key"].as_str() == Some(key.as_str()))));
+        let Some(row) = matches.next().cloned() else { return; };
+        if matches.next().is_some() { return; }
+        let Some(guid) = row["avatar_prefab_guid"].as_str() else { return; };
+        self.avatar_guid = guid.to_owned();
+        self.selected_packages.insert(key, row["avatar_package"].clone());
+        if let Some(items) = row["items"].as_array() {
+            for (item, key) in items.iter().zip(&self.items) {
+                if let Some(guid) = item["prefab_guid"].as_str() {
+                    self.item_guids.insert(key.clone(), guid.to_owned());
+                    self.selected_packages.insert(key.clone(), item["package"].clone());
+                }
+            }
+        }
+        self.compatible = false;
+    }
+
     fn save(&self, accepted: bool) -> Result<String, String> {
         if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
-        if self.name.trim().is_empty() { return Err("Enter an avatar name".into()); }
+        let name = if self.name.trim().is_empty() {
+            std::iter::once(avatar).chain(self.items.iter()).map(|key|
+                self.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
+                .collect::<Vec<_>>().join(" + ")
+        } else { self.name.trim().to_owned() };
         if self.items.is_empty() { return Err("Choose at least one item".into()); }
         let id = uuid::Uuid::new_v4().to_string();
-        if accepted && (!self.compatible || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) { return Err("Choose imported prefabs and confirm compatibility".into()); }
+        if accepted && (!(self.compatible || self.matching_history()) || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) { return Err("Choose imported prefabs and confirm compatibility".into()); }
         let items: Vec<Value> = self.items.iter().map(|key|
             json!({"product_key": key, "prefab_guid": self.item_guids.get(key), "package": self.selected_packages.get(key), "remove_objects": []})).collect();
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
-            "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "avatar_package": self.selected_packages.get(avatar), "items": items, "avatar_name": self.name.trim(),
+            "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "avatar_package": self.selected_packages.get(avatar), "items": items, "avatar_name": name,
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
-            "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted
+            "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted,
+            "compatibility_source": if !accepted { "unconfirmed" } else if self.matching_history() { "previous_upload" } else { "manual" }
         });
         let path = Path::new(&self.paths[1]).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
@@ -361,7 +410,7 @@ impl eframe::App for App {
             });
             ui.label("Saved folders only. Product type, ownership metadata and compatibility are unconfirmed.");
             ui.label(format!("Avatar: {} | Items: {}", self.avatar.as_deref().unwrap_or("Not selected"), self.items.len()));
-            ui.horizontal(|ui| { ui.label("Avatar name"); ui.text_edit_singleline(&mut self.name); });
+            ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
             if ui.add_enabled(self.ready && self.avatar.is_some() && !self.items.is_empty(), egui::Button::new("Save draft")).clicked() {
                 self.status = match self.save(false) { Ok(s) => s, Err(e) => e };
             }
@@ -384,9 +433,12 @@ impl eframe::App for App {
                     }
                     self.choose_package_prefab(ui, &key, false);
                 }
-                ui.label("Previously uploaded prefabs are reused when the package is unchanged. Confirm every new combination.");
-                ui.checkbox(&mut self.compatible, "Selected outfits are configured for this avatar");
-                if ui.add_enabled(self.compatible && self.child.is_none(), egui::Button::new("Save accepted selection")).clicked() {
+                if self.matching_history() {
+                    ui.label("Previously uploaded exact combination; preview before uploading.");
+                } else {
+                    ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
+                }
+                if ui.add_enabled((self.compatible || self.matching_history()) && self.child.is_none(), egui::Button::new("Save accepted selection")).clicked() {
                     self.status = match self.save(true) { Ok(s) => s, Err(e) => e };
                 }
             }
@@ -402,6 +454,7 @@ impl eframe::App for App {
                 .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term))
                 .map(|(i, _)| i).collect();
             let booth = PathBuf::from(&self.paths[0]);
+            let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {
                 for index in range {
                     let p = &self.products[rows[index]];
@@ -417,14 +470,17 @@ impl eframe::App for App {
                             ui.label(format!("{} packages", p.package_count));
                             if p.previous_avatar.is_some() || p.previous_item.is_some() {
                                 ui.label("Previously uploaded prefab available");
+                            } else if p.single_prefab.is_some() {
+                                ui.label("Single prefab candidate");
                             }
                             ui.add_enabled_ui(self.ready, |ui| {
                                 if ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "Avatar").clicked() {
                                     if self.avatar.as_ref() != Some(&p.product_key) {
+                                        products_changed = true;
                                         if let Some(old) = &self.avatar { self.selected_packages.remove(old); }
                                         self.selected_packages.remove(&p.product_key);
                                         self.avatar_guid.clear(); self.compatible = false;
-                                        if let Some(previous) = &p.previous_avatar {
+                                        if let Some(previous) = p.previous_avatar.as_ref().or(p.single_prefab.as_ref()) {
                                             self.avatar_guid = previous.guid.clone();
                                             self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
                                         }
@@ -434,11 +490,12 @@ impl eframe::App for App {
                                 }
                                 let chosen = self.items.contains(&p.product_key);
                                 if ui.add_enabled(self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
+                                    products_changed = true;
                                     self.compatible = false;
                                     if chosen { self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key); self.selected_packages.remove(&p.product_key); }
                                     else {
                                         self.items.push(p.product_key.clone());
-                                        if let Some(previous) = &p.previous_item {
+                                        if let Some(previous) = p.previous_item.as_ref().or(p.single_prefab.as_ref()) {
                                             self.item_guids.insert(p.product_key.clone(), previous.guid.clone());
                                             self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
                                         }
@@ -449,6 +506,7 @@ impl eframe::App for App {
                     });
                 }
             });
+            if products_changed { self.reuse_known_combination(); }
         });
     }
 }

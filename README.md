@@ -16,7 +16,7 @@ mise run select
 
 事前にmiseと[対応するVPMパッケージ](unity/package.json)を導入してください。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
 
-1. 商品画像からコーデを選びます。Upload成功履歴から一意に特定でき、購入パッケージが変わっていないPrefabは自動で再選択します。それ以外はPrefabを指定し、衣装の対応を確認・保存します。
+1. 商品画像からコーデを選びます。Prefab候補が一つの場合は自動で指定します。過去にUpload成功した同じ順序・同じパッケージ版の組み合わせが一意なら再選択し、互換性の再入力は不要です。新しい組み合わせは対応を確認し、候補が複数ならPrefabを指定します。Avatar Nameは省略できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新し、Unityの `Tools > KaihenFactory > Select pending CAU settings` で未完了の設定をまとめて選びます。CAUのInspectorで対象・公開設定・Windowsを確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押すと連続アップロードが始まります。CAUの一時アップロード対象も確認してください。中断後は、結果が不明なものをContent Managerで確認してから同じ手順で再開します。
 4. CAU 0.3.12の処理結果を自動で記録します。記録できなかった場合だけ、Content ManagerでWindows版を確認し、生成済みのCAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
@@ -30,6 +30,8 @@ mise run select
 選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、依存資産の変更追跡、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
 
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
+
+対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。見た目の適合を自動保証するものではありません。
 
 ## 未導入のPrefabを取り込む
 
