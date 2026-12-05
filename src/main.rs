@@ -146,6 +146,13 @@ impl App {
         Ok(())
     }
 
+    fn mise(&self, task: &str) -> Command {
+        let mut command = Command::new(std::env::var_os("KAIHEN_MISE_BIN")
+            .unwrap_or_else(|| "mise".into()));
+        command.args(["run", task]).current_dir(&self.root);
+        command
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         if self.config_error || self.child.is_some() { return Err("Cannot refresh now".into()); }
         self.ready = false;
@@ -155,8 +162,8 @@ impl App {
         });
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
         self.watch_state = Some(history_stamp(&self.paths[1])?);
-        self.child = Some(Command::new("mise").args(["run", "sync"]).current_dir(&self.root)
-            .spawn().map_err(|e| format!("Cannot start mise: {e}"))?);
+        self.child = Some(self.mise("sync")
+            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?);
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -481,7 +488,7 @@ impl eframe::App for App {
                 }
             }
             if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {
-                match Command::new("mise").args(["run", "kaihen"]).current_dir(&self.root).spawn() {
+                match self.mise("kaihen").spawn() {
                     Ok(child) => { self.child = Some(child); self.ready = false; self.status = "Running Unity; see local terminal".into(); }
                     Err(e) => self.status = e.to_string(),
                 }

@@ -14,7 +14,7 @@ cd KaihenFactory
 mise run select
 ```
 
-事前にmiseと[対応するVPMパッケージ](unity/package.json)を導入してください。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
+事前に[mise](https://mise.jdx.dev/installing-mise.html)と[対応するVPMパッケージ](unity/package.json)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
 
 1. 商品画像からコーデを選びます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
@@ -32,6 +32,10 @@ mise run select
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
 対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。「Prepare preview」は配布元の設定を変更しません。衣装の全ボーンが選んだアバターの骨格に対応している場合だけ生成します。見た目が合っているかはUnityで確認してください。
+
+## BOOTHの購入資産を追加する
+
+`mise run booth` でBOOTHライブラリを開きます。[BOOTH Auto DL V1の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、Chromeで拡張機能を有効にしてください。設定済みのBOOTH_ROOTに `b7858580/BOOTH_Auto_DL_V1/BOOTH Auto DL V1` がある場合は、その場所を表示します。既定ブラウザがChromeでなければChromeでライブラリを開いてください。Library Managerへの追加は本人が拡張機能から開始し、完了後に `mise run sync` で商品一覧を更新します。拡張機能の再配布・認証情報の取得・popup.htmlの単独実行は行いません。
 
 ## 未導入のPrefabを取り込む
 
