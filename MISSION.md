@@ -143,6 +143,56 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
+### 保守操作
+
+通常の操作はREADMEとGUIを入口とし、保守用コマンドと引数の正本は [mise.toml](mise.toml) と実装とする。下記はGUIで解決できない場合に使用する。UnityやKaihenFactoryの書き込みが競合しない状態で実行する。
+
+BOOTHライブラリを開く：
+
+```powershell
+mise run booth
+```
+
+保存済みの改変を実行して確認用Unityを開く（Unityを閉じて実行）：
+
+```powershell
+mise run kaihen -- --review
+```
+
+導入済みのUnity拡張を更新する（Unityを閉じて実行）：
+
+```powershell
+mise run install
+```
+
+未生成の選択を取り消す（SELECTION_IDは実際の選択ID）：
+
+```powershell
+mise run cancel -- SELECTION_ID
+```
+
+パッケージ内のPrefab候補を一覧表示する（実際のBOOTH保存先からの相対パスを指定）：
+
+```powershell
+mise run import -- "b123/example.unitypackage"
+```
+
+指定Prefabと依存だけを取り込む（PREFAB_GUIDは実際のGUID、Unityを閉じて実行）：
+
+```powershell
+mise run import -- "b123/example.unitypackage" PREFAB_GUID
+```
+
+既存の `select` は通常起動、`sync` と `vault` は `dbt` と同じ処理。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
+
+### 現行実装の境界
+
+対応衣装を使うWindows向け新規非公開アバターについて、Prefab Variant、CAU設定と未完了分の一括選択、アップロード結果の記録を実装している。自動記録はCAU 0.3.12のみ。選択外パッケージの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバター更新、他Platform、他CAU版での自動記録、コーデ提案、VPM配布は未実装。日本語フォントは端末のメイリオ・游ゴシック等を使用し、同梱しない。Unityでの一連の実動作とWindowsのクリーンインストールは未確認。
+
+商品分類では補助ツール・対象外・要確認を別タブに残す。分類根拠がない場合は適合・購入を保証しない。GUIの前回アバター復元は現行資産との一致が条件。Vaultの商品一覧はwiki/assets.md、問題と対処はwiki/issues.md。upload_review_requiredは現行成果の再確認が必要な状態。
+
+導入と実行の根拠：[miseタスクと自動導入](https://mise.jdx.dev/tasks/running-tasks.html)、[WinGet](https://learn.microsoft.com/ja-jp/windows/package-manager/winget/install)、[mise](https://mise.jdx.dev/installing-mise.html)、[RustのWindows要件](https://rust-lang.org/install)、[vrc-get](https://github.com/vrc-get/vrc-get)。
+
 ## 原典
 
 - [Kafstyler共通規約](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)
