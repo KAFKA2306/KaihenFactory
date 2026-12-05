@@ -25,3 +25,7 @@ run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python sr
 [tasks.install]
 description = "Update local Unity extension while Unity is closed"
 run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py install"
+
+[tasks.import]
+description = "List package prefabs or import selected prefab dependencies locally"
+run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py import"

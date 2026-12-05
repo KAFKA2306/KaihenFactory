@@ -246,6 +246,12 @@ if __name__ == "__main__":
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
             args = sys.argv[1:]
+            if args and args[0] == "import":
+                if len(args) not in (2, 3):
+                    raise ValueError("Usage: mise run import -- PACKAGE [PREFAB_GUID]")
+                from unitypackage import import_prefab
+                import_prefab(booth, unity, data, *args[1:])
+                raise SystemExit(0)
             if args == ["install"]:
                 if (unity / "Temp/UnityLockfile").exists():
                     raise ValueError("Close Unity Editor first")
