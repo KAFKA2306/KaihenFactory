@@ -16,8 +16,8 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変
 
 | dbtモデル | 1行の粒度 | 必須属性 |
 | --- | --- | --- |
-| `mart_avatars` | BOOTHのアバター商品 | 商品ID、名称 |
-| `mart_clothing` | 衣装商品 × 対応アバター | 商品ID、対応アバターの商品ID、衣装Prefab候補、対応根拠 |
+| `mart_avatars` | BOOTHのアバター商品 | 商品ID、名称、商品画像の参照 |
+| `mart_clothing` | 衣装商品 × 対応アバター | 商品ID、名称、商品画像の参照、対応アバターの商品ID、衣装Prefab候補、対応根拠 |
 | `mart_unitypackages` | 商品 × .unitypackage | 商品ID、BOOTH_ROOT相対パス、更新識別子 |
 | `mart_assets` | Unity資産GUID | GUID、Unityプロジェクト相対パス、型、依存参照 |
 | `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefabのGUID | 商品ID、Prefab GUID、パス、PrefabAssetType、継承元GUID、配布元資産への参照 |
@@ -31,11 +31,16 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変
 
 ### 2. 組み合わせ選択（利用者）
 
-`mart_avatar_prefabs` から利用者が改変元として使うPrefabを指定し、GUIDを `wiki/preferences.md` の `x-kaihen-source-avatar-prefab-guids` に保存する。`mart_source_avatar_prefabs` と `mart_combinations` を表示し、利用者が改変元のAvatar Prefabと衣装の組み合わせを選択する。対象Platform、Avatar Name、新規Avatarまたは既存のBlueprint ID、Visibilityを指定する。複数の組み合わせを順次実行できる。
+`mise run select` でRustの小規模なデスクトップアプリを起動する。GUIは[egui / eframe](https://github.com/emilk/egui)、画像の読込はegui_extrasを利用する。Unity EditorとObsidianの起動を省き、BOOTHの商品画像とdbt台帳だけで次の操作を行う。
 
-選択内容は `wiki/requests/<request_id>.md` に保存し、各組み合わせに選択のIDを付与する。
+1. アバター商品の画像を選択し、同じ商品に対応する登録済みのAvatar Prefabを名称で選ぶ。
+2. 対応する衣装商品の画像を一覧から選択する。所有済み、対応アバター、適用可否で絞り込む。アバターと衣装の商品画像を左右に並べ、組み合わせを比較する。
+3. Avatar Name、Platform、Visibility、新規Uploadまたは既存Avatarの更新先を選択する。必要に応じてColor、BlendShapes、Togglesの変更値を指定する。
+4. 採用した組み合わせを `OBSIDIAN_VAULT_PATH/wiki/requests/<request_id>.md` に保存し、選択IDを付与する。複数選択を保存できる。利用者が実行を指定した時点で工程3へ渡す。
 
-到達状態：選択した改変元のAvatar Prefab GUIDと衣装の商品・Prefab識別子、指定内容が一つの選択のIDに結び付く。
+`mart_avatar_prefabs` から利用者が改変元として指定したPrefab GUIDを `wiki/preferences.md` の `x-kaihen-source-avatar-prefab-guids` に保存する。Rustは `mart_avatars`、`mart_clothing`、`mart_source_avatar_prefabs`、`mart_combinations` の既存データを読み取る。BOOTHの商品画像は登録済みの商品IDから参照し、ローカルの購入資料または利用を許された商品画像を表示する。画像未取得は商品名で表示する。Prefab GUIDが未確定の組み合わせは候補として保存し、工程3で対象を特定してからUnityに渡す。
+
+到達状態：Unity Editorを起動せず、BOOTHの商品画像からアバターと衣装を選択し、改変元のAvatar Prefab GUID、衣装の商品・Prefab識別子、指定内容を一つの選択IDに結び付けられる。画面は商品画像を使用し、実際の改変後の外見はUnityで確認する。
 
 ### 3. Prefabと.unitypackageの特定
 
@@ -73,7 +78,7 @@ dbtで選択と台帳を結合し、改変元のAvatar Prefab GUIDからPrefab�
 
 ### 6. 条件指定による組み合わせの選定
 
-利用者は `wiki/combinations.md` の画像付き候補を閲覧し、`mise run kaihen` で次の順に指定する。
+利用者は `mise run select` の画像付き候補から次の順に指定する。Obsidianの `wiki/combinations.md` からも同じ選択内容を参照できる。
 
 1. アバター、改変元のAvatar Prefab、衣装を台帳から選択する。所有済み・対応アバター・適用可否で候補を絞り込む。
 2. 色はColor、BlendShapesは数値、TogglesはON/OFF、PlatformとVisibilityは選択肢、購入予算は金額で指定する。変更可能な項目と値の範囲は対象Prefabの実データから取得する。未指定項目には現在の設定を引き継ぐ。
@@ -102,13 +107,15 @@ VRChat SDK・Unity・dbt・VPM・CAU・Obsidian・OKFの公式用語を優先す
 - 資産の正本はBOOTHとUnity、利用者の選択・好み・知見はVault、実行事実は実行元の結果、変換はdbt SQLとする。台帳・一覧・文書は正本から生成する。
 - 元資産、.meta、既存Blueprint IDを保持し、派生物を変更する。変更前の状態を復元可能にする。購入・新規Avatar登録・既存Avatar更新・Visibilityは本人の認可に従う。認証はVRChat SDKに委ねる。購入資産・Blueprint ID・認証情報・個人設定は利用者環境内に保持する。
 - 入力ID・更新識別子・出力GUID・実行結果から残る操作を導出する。取得成功かつ差分なしはnoop、権限不足はblocked、実行失敗はstopped、処理完了はdone。必須入力・依存・認可・操作の失敗は原因と再開条件を返し、依存する操作を停止する。
+- BOOTHの商品画像による閲覧・選択とdbt台帳の読取りはUnityの起動なしで実行する。Rustは画面表示と選択内容の保存を担当し、SQLによる変換はdbt、Prefab生成・改変はUnityに委ねる。DuckDBの読取り接続は取得後に閉じ、dbtの書込みと直列化する。
 - 資産取得、差分判定、dbt変換、対象特定、定型改変・修復、派生文書生成はLLM呼び出し0回。AIは参考画像・自由記述の解釈、組み合わせの自律提案、定型処理で解決できない問題を担当する。定期実行はOS・既存実行基盤を利用する。
 
 ## 配置
 
 | 基準 | パス | 内容 |
 | --- | --- | --- |
-| KaihenFactory | `mise.toml` | 共通実行入口、ツール版、依存関係。Pythonはuvで実行 |
+| KaihenFactory | `mise.toml` | 共通実行入口（`mise run select`、`mise run kaihen`）、ツール版、依存関係。Pythonはuvで実行 |
+| KaihenFactory | `Cargo.toml`、`src/main.rs` | Rust / eguiによるBOOTH商品画像の表示・組み合わせ選択 |
 | KaihenFactory | `unity/package.json`、`unity/Editor/` | VPMパッケージ `com.kaihenfactory.avatar`、Unity C#実装 |
 | Unity | `Packages/vpm-manifest.json` | vrc-getによるVPM依存管理。導入は `vrc-get install`、依存解決は `vrc-get resolve`、更新候補の取得は `vrc-get outdated` |
 | KaihenFactory | `dbt/dbt_project.yml`、`dbt/profiles.yml` | dbt設定 |
@@ -181,7 +188,7 @@ Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_
 | 組み合わせ `wiki/combinations.md` | 改変元のAvatar Prefabと衣装の画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | アバター・改変元のAvatar Prefabで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
 | アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、衣装、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
 
-dbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations`、`mart_uploads` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中の改変元のAvatar Prefabと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択と構造化された変更値は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
+dbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations`、`mart_uploads` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中の改変元のAvatar Prefabと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択と構造化された変更値は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの選択・変更は `mise run select` へ渡す。RustとObsidianは同じdbtモデル・Vaultの選択内容・画像を参照する。
 
 到達状態：利用者が3画面から所有資産を見て組み合わせを選び、完成AvatarとCAU Uploadの状態を把握できる。
 
@@ -189,6 +196,6 @@ dbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations`、`m
 
 - VRChat：[Avatars](https://creators.vrchat.com/avatars/)、[Avatar Quality Guidelines](https://creators.vrchat.com/avatars/avatar-quality-guidelines/)、[VRC Avatar Descriptor・Build & Test・Build & Publish](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[VRCPipelineManager](https://creators.vrchat.com/sdk/vrcpipelinemanager/)、[Expressions Menu and Controls](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[Creator Guidelines](https://hello.vrchat.com/creator-guidelines)。
 - Unity：[Prefab Variants](https://docs.unity3d.com/2022.3/Documentation/Manual/PrefabVariants.html)、[AssetDatabase](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.html)、[PrefabUtility](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/PrefabUtility.html)。
-- [vrc-get](https://github.com/vrc-get/vrc-get)、[CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。
+- [vrc-get](https://github.com/vrc-get/vrc-get)、[CAU](https://github.com/anatawa12/ContinuousAvatarUploader)、[egui / eframe](https://github.com/emilk/egui)、[DuckDB Rust Client](https://duckdb.org/docs/current/clients/rust)。
 - avatars2509：[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[既存Prefabの分類と継承関係](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/BASE-MODELS.md)、[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[台帳](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[CAU](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)。
 - [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)、[canonicalize](https://github.com/KAFKA2306/kafstyler/blob/main/skills/canonicalize/SKILL.md)、[dbt公式モデル構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)。
