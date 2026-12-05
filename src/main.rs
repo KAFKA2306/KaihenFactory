@@ -350,7 +350,8 @@ impl eframe::App for App {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     let output = self.child.take().map(|(_, log)| Self::task_output(log)).unwrap_or_default();
-                    if status.success() || status.code() == Some(2) {
+                    let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
+                    if published && (status.success() || status.code() == Some(2)) {
                         match self.load_catalog() {
                             Ok(()) => {
                                 self.ready = true;
@@ -366,7 +367,7 @@ impl eframe::App for App {
                     } else if status.code() == Some(75) {
                         self.status = "Another local process is writing; retrying...".into();
                         self.retry_at = Some(Instant::now() + Duration::from_secs(2));
-                    } else { self.status = format!("Task stopped ({status})\n{output}"); }
+                    } else { self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}"); }
                 }
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(300)),
                 Err(e) => { self.status = e.to_string(); }
