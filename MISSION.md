@@ -18,7 +18,7 @@ BOOTHで購入したアバター・衣装・髪型・アクセサリーから、
 
 KaihenFactoryはローカル処理専用とする。公開リポジトリは汎用的な設計・実装・依存定義のみを受け付ける。利用者の資産、購入履歴、選択、好み、設定、実行履歴、障害ログ、識別子、画像、DB、Vault、認証情報を運営側へ収集・送信しない。テレメトリ、クラッシュレポート送信、利用者環境からの自動commit・push・Issue起票を実装しない。利用者のデータは端末内に留め、外部AIにも送信しない。利用者自身が操作するBOOTH・VRChatの公式機能、公開カタログ・依存の取得はこの制限と区別する。公開取得は利用者のローカル情報を送らず、汎用の公開データを取得する。
 
-公開ソースcheckoutと利用者のUnity・BOOTH・Vaultを分離する。ルートの `.gitignore` は既定で全ファイルを除外し、公開ソースの位置と種類だけを許可する。追加の公開経路は必要なものだけ明示的に許可する。改善は利用者固有の情報を含まない汎用コード・仕様の差分として、本人が明示的に選んだcommitのみ寄稿する。許可パス内でも個人情報を記述しない。ignoreの強制解除、利用者データの追跡登録、利用者のUnity checkoutから公開リポジトリへのpushは禁止する。ignoreはGitの誤追加防止であり、送信制御そのものではないため、公開元は分離したソースcheckoutに限定する。
+公開ソースcheckoutと利用者のUnity・BOOTH・Vaultを分離する。ルートの `.gitignore` は既定で全ファイルを除外し、公開ソースの位置と種類だけを許可する。追加の公開経路は必要なものだけ明示的に許可する。改善は利用者固有の情報を含まない汎用コード・仕様の差分として、本人が明示的に選んだcommitのみ寄稿する。許可パス内でも個人情報を記述しない。Unityの `.meta` は全件公開対象外とし、利用者ごとのGUIDやImporter設定を寄稿に含めない。ignoreの強制解除、利用者データの追跡登録、利用者のUnity checkoutから公開リポジトリへのpushは禁止する。ignoreはGitの誤追加防止であり、送信制御そのものではないため、公開元は分離したソースcheckoutに限定する。
 
 利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ルートの設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。`config.json` は `paths`（以下3つの必須キー）、`preferences`（好み・予算・既定Platform/Visibility）、`proposal`（頻度・探索範囲・AI利用枠）、`packages`（導入許可）の4節とする。初回selectはRust GUIで不足するROOTをディレクトリ選択し、config.jsonのpaths節を他の節を保持して原子的に保存する。既定値はPlatform=windows、Visibility=private、購入・AI予算=0、追加導入許可=falseとする。CLI単独で必須設定が不足する場合は設定キーと再開方法を示す。
 
@@ -71,7 +71,7 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 ## Unityでの改変
 
-VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
+VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。初回導入時の `.meta` は利用者環境で生成し、更新は公開ソースだけを対象として配置済み `.meta` を上書き・削除しない。公開実装は利用者固有のGUIDを固定値として参照せず、UnityのAPIで解決する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
 
 ### 必須パッケージ
 
