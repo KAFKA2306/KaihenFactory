@@ -39,7 +39,7 @@ mise run select
 
 WindowsではBOOTH Library Managerの `%APPDATA%/pm.booth.library-manager/data.db` を読み取り専用で参照します。別の保存先を使っている場合はローカルの `config.json` に `"booth_library_db"` と絶対パスを指定してください。DBがなければフォルダ名で表示します。内部形式は非公開のため、既知の列と異なる場合は同期を停止して理由を表示します。購入済み判定・画像の外部取得・DBへの書き込みは行いません。[参照した公開実装](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)。
 
-GUIの「BOOTHライブラリを開く」または `mise run booth` から、同期や初期設定の完了を待たずにBOOTHを開けます。Library Managerへ通常の手順で商品を追加してください。一括追加したい場合だけ[BOOTH Auto DL V1の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従ってChromeで操作します。拡張のインストール場所やDL手段をKaihenFactoryに設定する必要はありません。GUI起動中は保存先・Library ManagerのDB/WALの変更が落ち着くと、既存のsyncで商品一覧を更新します。処理中の変更も次回の同期に反映します。監視できない場合は「Refresh catalog」または `mise run sync` を使ってください。拡張の再配布・認証情報取得・自動開始は行いません。
+GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」から、同期や初期設定の完了を待たずにBOOTHを開けます。Library Managerへ通常の手順で商品を追加してください。一括追加には任意の[BOOTH Auto DL V1](https://note.com/emq_vrc/n/ne6870e4adcb1)（Chrome）や、無料衣装・髪型向けの[BOOTH Free Downloaderの作者資料](https://zenn.dev/yuhineru/articles/booth-free-collector-design)を参照できます。後者はv3.0.6の作者説明上、公式Library Managerの保存先へ登録するため、KaihenFactoryに別設定は不要です。現在の配布先と実機互換性は未確認です。無料DL履歴は2026年6月15日以降の記録に限られ、Free Downloaderは過去の個人履歴の完全復元を保証するものではありません。GUI起動中は保存先・Library ManagerのDB/WALの変更を既存syncで取り込みます。監視できない場合は「Refresh catalog」を使ってください。KaihenFactoryは外部取得ツールのインストール・起動・認証情報の取得・ダウンロード開始・DB書き込みを行いません。
 
 ## 未導入のPrefabを取り込む
 
