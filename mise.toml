@@ -2,6 +2,10 @@
 uv = "latest"
 rust = "stable"
 
+[env]
+PYTHONUTF8 = "1"
+PYTHONIOENCODING = "utf-8"
+
 [vars]
 uv_run = "uv run --python 3.12 --no-project"
 dbt_dependency = '--with "dbt-duckdb>=1.9,<2"'
