@@ -74,11 +74,20 @@ with successful as (
 )
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
-       case when p.product_type = 'ソフトウェア' and coalesce(len(p.packages), 0) = 0 then 'excluded'
-            when p.product_type = '3Dキャラクター' then 'avatar'
+       case
+            when a.binding is not null or recent.binding is not null then 'avatar'
+            when i.binding is not null and p.product_type not in ('3D衣装','3D髪型','3D靴','3D装飾品','3D衣装・装飾品') then 'item'
+            when d.role is not null then d.role
+            when p.product_type in ('3Dキャラクター','3D キャラクター') then 'avatar'
+            when p.product_type in ('3D衣装','3D靴','3D衣装・装飾品') then 'clothing'
+            when p.product_type = '3D髪型' then 'hair'
+            when p.product_type = '3D装飾品' then 'accessory'
+            when p.product_type in ('3Dツール・システム','ソフトウェア') then 'tool'
+            when p.product_type in ('3D環境・ワールド','漫画','小説','音楽一般','技術書','イラスト（その他）','ゲーム関連商品') then 'excluded'
             else 'unknown' end as selection_role,
        coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
+left join {{ ref('stg_vrcatalogue__items') }} d on d.product_id = p.product_id
 left join unique_prefabs u on u.product_key = p.product_key
 left join last_avatar recent on recent.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key

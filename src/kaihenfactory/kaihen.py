@@ -364,6 +364,38 @@ def current_events(unity, directory):
         yield row
 
 
+# VRCatalogue Open Data (CC BY 4.0), 2026-10-31.
+# https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data
+VRCATALOGUE_REV = "11b210d032985195b43ada47d728df3c3d97a21c"
+VRCATALOGUE_FILES = {
+    "avatars.parquet": "29fe0ef356b337ce01d773a40a402b4a4cfca534066edb491c8f1af199911299",
+    "categories.parquet": "4602f56bae0f8c22d218d9febd27c016d41c92001be5bf2417f7cf7f44743c11",
+    "item_categories.parquet": "cec030f8073fcaaa59708e4f66b8b8d415572bb8139a7b8c56931f3060fa861e",
+}
+
+
+def public_dictionary(data):
+    import urllib.request
+    import urllib.error
+    cache = safe(data, "vrcatalogue")
+    cache.mkdir(exist_ok=True)
+    try:
+        for name, expected in VRCATALOGUE_FILES.items():
+            path = safe(cache, name)
+            if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+                continue
+            url = f"https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data/resolve/{VRCATALOGUE_REV}/data/{name}"
+            request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
+            with urllib.request.urlopen(request, timeout=8) as response:
+                payload = response.read(2_000_001)
+            if len(payload) > 2_000_000 or hashlib.sha256(payload).hexdigest() != expected:
+                raise ValueError("Public dictionary checksum or size mismatch: " + name)
+            write_atomic(path, payload)
+        return cache, None
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        return cache, str(exc)
+
+
 def refresh_locked(booth, unity, data, target):
         sources = data / "sources"
         extract(booth, sources)
@@ -373,6 +405,11 @@ def refresh_locked(booth, unity, data, target):
         ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
         ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
         ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
+        dictionary, dictionary_error = public_dictionary(data)
+        os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
+        os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
+        if dictionary_error is not None:
+            print("Public dictionary unavailable; using local BOOTH categories: " + dictionary_error, file=sys.stderr)
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
         os.environ["DBT_USE_COLORS"] = "false"
@@ -391,7 +428,7 @@ def refresh_locked(booth, unity, data, target):
             # The retired table was a derived dbt projection of the same inputs.
             # Drop only after the replacement models have completed successfully.
             db.execute("drop table if exists main.mart_unitypackages")
-            catalog = {"schema_version": 1}
+            catalog = {"schema_version": 1, "dictionary_error": dictionary_error}
             for name, sql in (
                 ("products", "select * from main.mart_products order by product_key"),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),

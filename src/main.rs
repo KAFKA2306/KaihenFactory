@@ -52,6 +52,16 @@ struct Product {
     #[serde(default)] known_combinations: Option<Vec<Value>>,
 }
 
+impl Product {
+    fn role(&self) -> &str { self.selection_role.as_deref().unwrap_or("unknown") }
+    fn can_avatar(&self) -> bool { matches!(self.role(), "avatar" | "unknown") }
+    fn can_item(&self) -> bool { matches!(self.role(), "clothing" | "hair" | "accessory" | "item" | "unknown") }
+    fn in_filter(&self, filter: &str) -> bool {
+        if filter == "candidates" { matches!(self.role(), "avatar" | "clothing" | "hair" | "accessory" | "item") }
+        else { self.role() == filter }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct PrefabCandidate { guid: String, path: String }
 
@@ -68,6 +78,7 @@ struct Catalog {
     products: Vec<Product>,
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
+    #[serde(default)] dictionary_error: Option<String>,
 }
 
 fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> {
@@ -137,6 +148,7 @@ struct App {
     watch_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
     status: String,
     search: String,
+    product_filter: &'static str,
     avatar: Option<String>,
     restore_avatar: bool,
     items: Vec<String>,
@@ -165,7 +177,7 @@ impl App {
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, booth_watch: None, booth_watch_error: None,
-            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
+            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), product_filter: "candidates", avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -184,10 +196,10 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
-        if self.avatar.as_ref().is_some_and(|k| !self.catalog.products.iter().any(|p| &p.product_key == k)) {
+        if self.avatar.as_ref().is_some_and(|k| !self.catalog.products.iter().any(|p| &p.product_key == k && p.can_avatar())) {
             self.avatar = None; self.compatible = false;
         }
-        self.items.retain(|k| self.catalog.products.iter().any(|p| &p.product_key == k));
+        self.items.retain(|k| self.catalog.products.iter().any(|p| &p.product_key == k && p.can_item()));
         let before = self.selections.len();
         let products = &self.catalog.products;
         let avatar = &self.avatar;
@@ -838,11 +850,23 @@ impl eframe::App for App {
                 ui.label("商品検索");
                 ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(f32::INFINITY));
             });
-            ui.label("改変候補のみ表示。購入状況と衣装の適合性は未確認です。");
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [("candidates", "改変候補"), ("avatar", "アバター"),
+                    ("clothing", "衣装・靴"), ("hair", "髪型"), ("accessory", "装飾品"),
+                    ("unknown", "要確認"), ("tool", "補助ツール"), ("excluded", "対象外")] {
+                    let count = self.catalog.products.iter().filter(|p| p.in_filter(key)).count();
+                    if key == "candidates" || count > 0 {
+                        ui.selectable_value(&mut self.product_filter, key, format!("{label} {count}"));
+                    }
+                }
+            });
+            if let Some(error) = &self.catalog.dictionary_error {
+                ui.label("公開辞書を取得できないためBOOTHカテゴリで分類しています。").on_hover_text(error);
+            }
             ui.separator();
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.catalog.products.iter().enumerate()
-                .filter(|(_, p)| p.selection_role.as_deref() != Some("excluded"))
+                .filter(|(_, p)| p.in_filter(self.product_filter))
                 .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
                     || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
@@ -856,6 +880,8 @@ impl eframe::App for App {
                     "商品一覧を更新できていません。上部の状態を確認してください。"
                 } else if !self.search.trim().is_empty() {
                     "検索条件に一致する商品がありません。"
+                } else if !self.catalog.products.is_empty() {
+                    "この分類に商品がありません。「要確認」も確認してください。"
                 } else {
                     "BOOTH Library Managerに商品を追加してください。"
                 });
@@ -878,7 +904,7 @@ impl eframe::App for App {
                                 ui.label("Single prefab candidate");
                             }
                             ui.add_enabled_ui(self.ready, |ui| {
-                                if ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "Avatar").clicked() {
+                                if p.can_avatar() && ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "アバター").clicked() {
                                     if self.avatar.as_ref() != Some(&p.product_key) {
                                         products_changed = true;
                                         if let Some(old) = &self.avatar { self.selections.remove(old); }
@@ -892,7 +918,7 @@ impl eframe::App for App {
                                     self.items.retain(|k| k != &p.product_key);
                                 }
                                 let chosen = self.items.contains(&p.product_key);
-                                if ui.add_enabled(chosen || (p.selection_role.as_deref() != Some("avatar") && self.avatar.as_ref() != Some(&p.product_key)), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
+                                if (chosen || p.can_item()) && ui.add_enabled(chosen || self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "外す" } else { "追加" })).clicked() {
                                     products_changed = true;
                                     self.compatible = false;
                                     if chosen { self.items.retain(|k| k != &p.product_key); self.selections.remove(&p.product_key); }
