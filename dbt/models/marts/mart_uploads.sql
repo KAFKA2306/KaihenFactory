@@ -66,7 +66,7 @@ select selection_id, platform, avatar_name, state, output_prefab_guid, upload_se
             then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
          when state = 'upload_review_required' and registered
             then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
-         when state = 'compatibility_unconfirmed' then '対応未確認の旧予約です。取り消して対応衣装を選び直してください。'
+         when state = 'compatibility_unconfirmed' then '衣装の対応が未確認です。取り消して対応衣装を選び直してください。'
          when decision = 'accepted' and not coalesce(registered, false) then symptom
     end as stop_reason,
     case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id

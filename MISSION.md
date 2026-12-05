@@ -2,7 +2,7 @@
 
 購入済みのBOOTH資産から画像でコーデを選ぶだけで、VRChatで使えるアバターを作れるようにする。資産探索・取り込み・改変・CAUへの引き渡し・履歴整理は自動化し、利用者は組み合わせの選択と公開前の確認に集中できるようにする。所有資産・過去の改変・好みを次のコーデ提案に再利用する。
 
-[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
+[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。長期の保守負担を最小にし、設定・CLI・生成物は現行の契約に一本化する。購入資産・利用者の編集・履歴・発行済みIDは保全する。
 
 ## 完成条件
 
@@ -23,7 +23,7 @@
 | `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル（配下の `b<数字>/`） |
 | `UNITY_PROJECT_ROOT` | Unity・DB・Vaultの共通親フォルダ |
 
-workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存はカタログ同期後と改変前に、vrc-get公式CLIで必要な配布元を登録して復元する。導入済みなら通信しない。Unity起動中は同期での復元を行わない。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
+`workspace` は必須の2階層の相対識別子。Unityは親/workspace、DBとVaultは末尾に `-db`、`-vault` を付けた兄弟ディレクトリとする。DBとVaultは原本から生成し、未管理の出力先は上書きしない。空の作業先は[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)から生成する。必要なUnity拡張とVPM依存は通常の同期・改変処理で準備する。
 
 
 BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。[取得手順](README.md#3-衣装を追加する)は同期・設定から独立させ、無料・有料とも公式Managerへ登録した資産を同じ経路で扱う。本人が取得を開始し、専用DB・認証・HTTPクライアント・拡張探索・再配布・popup.html単独実行を設けない。[notify](https://docs.rs/notify/8.2.0/notify/)で保存先と登録DB/WALを監視し、変更が落ち着けば自動同期する。実行中の変更は次回へ渡す。失敗・監視不能時のみ再同期を案内する。
@@ -105,13 +105,13 @@ GUIは最後の成功カタログと予約・中断情報を読み、未取得�
 
 dbtで選択と資産を結合し、元Prefab・各item・依存閉包・適用方法・出力先を確定する。取り込みは [unitypackage.py](src/kaihenfactory/unitypackage.py) と [avatars2509の既存実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py) に従う。Assets内の通常ファイルだけを元GUID・meta付きで配置する。導入済みVPM資産を優先し、既存資産はGUID・本体SHA-256・Importer種別が一致し、必要なfileID・型・参照が解決する場合に再利用する（metaのバイト差だけでは拒否しない）。フォルダはGUID・パスで照合する。非VPMの同一GUID/異なる本体、同一パス/異なるGUID、未解決依存は上書きせず停止する。スクリプト・未対応形式・選択外の未導入依存は手動導入が必要。I/O異常時の部分出力は保全する。確定した選択・入力ハッシュ・適用方法・依存・出力条件をupload-request.jsonでC#へ渡す。
 
-1. 対応衣装は配布元の設定を保持し、必要時に[Setup Outfit](https://modular-avatar.nadena.dev/docs/distributing-prefabs/for-outfit-creators)・[Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を利用する。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armature参照が解決できない場合は停止する。対応未確認の構造Previewは廃止する。旧予約は履歴を保持し、未生成の場合のみ取り消す。衣装とPrefabの対応を本人が確認するか、同一構成の成功履歴を根拠とする。見た目はUnityで確認する。
+1. 対応衣装は配布元の設定を保持し、必要時に[Setup Outfit](https://modular-avatar.nadena.dev/docs/distributing-prefabs/for-outfit-creators)・[Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を利用する。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armature参照が解決できない場合は停止する。対応未確認の衣装は改変しない。衣装とPrefabの対応を本人が確認するか、同一構成の成功履歴を根拠とする。見た目はUnityで確認する。
 2. 非対応衣装はsource・targetのProfile、方向別config・deformationデータ、導入版の対応条件・実行可能なAPIから変換経路を選ぶ。[既知の制約](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MOCHIFITTER.md)を参照し、Batchmode対応経路のみ自動化する。それ以外は手動変換または対応衣装へ変更する。商用ツールは導入済み版を使い、任意依存はasmdef等で分離する。実際の変換結果とFit Prefab GUIDを記録し、設定の存在だけでは成功としない。
 3. 元PrefabからVariantを生成し、itemsの順に配置する。衣装側のDescriptor・Pipeline Managerは派生側のみ除去・無効化する。対象を一意に解決しOverrideを適用する。共有Material等は選択ID・対象スコープごとにCopy-on-Writeし、対象Rendererのみ参照を変更する。remove_objects指定だけを無効化し、その他は保持する。[Unity CLI](https://docs.unity3d.com/2022.3/Documentation/Manual/EditorCommandLineArguments.html)のBatchmodeを使用し、Editor起動中は保存・終了を求めて未処理を保持する。
 4. [Modular Avatar](https://modular-avatar.nadena.dev/)・NDMFの非破壊ビルドを優先する。既存の表情・FX・Menu・Parameters・ギミック、Descriptor、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保全する。Material・Texture・mesh・bones・rootBone・serialized referenceを解決し、TransformとMA設定・BlendshapeSync/Shape Changer・利用者指定に従い、靴・足・体型・骨格比を[Avatar Optimizer](https://github.com/anatawa12/AvatarOptimizer)による最適化前に調整する。FaceEmoはFX・Menu・Parametersの一貫した世代を維持し、重複と同期容量・Menu上限・同名パラメータ型・Write Defaultsの競合を派生側で解消する。
 5. 標準4ツールを適用し、派生Prefab・MaterialをAssets/KaihenFactoryのPrefabs・Materialsへ保存する。Avatar Nameを表示名とし、選択ID・出力GUIDを結ぶ。再開は同じ成果を再利用し、出力衝突では既存資産を上書きしない。
 
-[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)・[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)・[資産識別](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)・[VPM依存](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を参照する。[DressupAutomation.cs](https://github.com/KAFKA2306/avatars2509/blob/main/Editor/DressupAutomation.cs)・[Phase2Repairs.cs](https://github.com/KAFKA2306/avatars2509/blob/main/Editor/Phase2Repairs.cs)・[既知の不具合](https://github.com/KAFKA2306/avatars2509/blob/main/KnownDefects/known-defects.json)から適用条件付きの処理を再利用する。意図的な空参照・未使用ボーンと欠損を区別し、個別名・固定数値・旧Scene削除・独立検証工程は移植しない。同等機能は上流に委譲し、具体APIは導入版を正本とする。
+[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)・[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)・[資産識別](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)・[VPM依存](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を参照する。[DressupAutomation.cs](https://github.com/KAFKA2306/avatars2509/blob/main/Editor/DressupAutomation.cs)・[Phase2Repairs.cs](https://github.com/KAFKA2306/avatars2509/blob/main/Editor/Phase2Repairs.cs)・[既知の不具合](https://github.com/KAFKA2306/avatars2509/blob/main/KnownDefects/known-defects.json)から適用条件付きの処理を再利用する。意図的な空参照・未使用ボーンと欠損を区別し、個別名・固定数値・独立検証工程は移植しない。同等機能は上流に委譲し、具体APIは導入版を正本とする。
 
 ### Upload
 
@@ -121,7 +121,7 @@ CAUの [AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUpload
 
 [VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)・[CAUの標準手順](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/README.ja.md#2-アップロードする)に従い、本人の開始後の連続Build・UploadをCAUへ委譲する。代理Upload・認証情報取得・開始ボタン自動操作は行わない。
 
-Uploadの結果は同一選択・CAU設定・出力GUID/内容識別子・Platform・実行位置に結び、保存済みBlueprint IDと成功/失敗の根拠をeventsへ記録する。CAUの終了通知だけを成功とみなさない。導入版の [UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/UploadOrchestrator.cs)・[Uploader](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/Uploader.cs) を参照する。0.3.12ではSDK Builder通知を前提とせず、読み取り専用の開始・終了観測、対象Platform有効、エラー増加なし、同一出力（Blueprint IDの保存以外に変更なし）を成功条件とする。版固有の実装は [Batch.cs](unity/Editor/Batch.cs) を正本とし、内部型の直接参照を避ける。観測不能時はEditor.log・保存済み設定・Content Managerによる本人確認に戻す。根拠不足は未確定。後続失敗で既存成功を消さず、現行成果に対応する成功を使う。[AssetDatabase.GetDependencies](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.GetDependencies.html)で得たプロジェクト内参照ファイル・meta・CAU設定・パッケージmanifest・Editor版の内容をUploadイベントに保持し、同期時に照合する。依存の変更、旧記録、外部・未解決依存で現行成果を確認できない場合は過去の成功を保ちつつ要確認とし、一括Uploadの自動選択から除く。Build時のみ生じる依存の追跡は未実装。Blueprint IDはローカル改変処理と `wiki/avatars.md` のみで参照・表示する。[既存運用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
+Uploadの結果は同一選択・CAU設定・出力GUID/内容識別子・Platform・実行位置に結び、保存済みBlueprint IDと成功/失敗の根拠をeventsへ記録する。CAUの終了通知だけを成功とみなさない。導入版の [UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/UploadOrchestrator.cs)・[Uploader](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/Uploader.cs) を参照する。0.3.12ではSDK Builder通知を前提とせず、読み取り専用の開始・終了観測、対象Platform有効、エラー増加なし、同一出力（Blueprint IDの保存以外に変更なし）を成功条件とする。版固有の実装は [Batch.cs](unity/Editor/Batch.cs) を正本とし、内部型の直接参照を避ける。観測不能時はEditor.log・保存済み設定・Content Managerによる本人確認に戻す。根拠不足は未確定。後続失敗で既存成功を消さず、現行成果に対応する成功を使う。[AssetDatabase.GetDependencies](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.GetDependencies.html)で得たプロジェクト内参照ファイル・meta・CAU設定・パッケージmanifest・Editor版の内容をUploadイベントに保持し、同期時に照合する。依存の変更や証拠不足で現行成果を確認できない場合は過去の成功を保ちつつ要確認とし、一括Uploadの自動選択から除く。Build時のみ生じる依存の追跡は未実装。Blueprint IDはローカル改変処理と `wiki/avatars.md` のみで参照・表示する。[既存運用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
 
 ## エラー・クラッシュ・解決
 

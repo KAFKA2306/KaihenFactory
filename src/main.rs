@@ -9,10 +9,7 @@ const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
 
 fn workspace(config: &Value) -> Option<&str> {
-    let value = match config.get("workspace") {
-        Some(v) => v.as_str()?,
-        None => DEFAULT_WORKSPACE,
-    };
+    let value = config.get("workspace")?.as_str()?;
     let mut parts = value.split('/');
     let valid = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if parts.next().is_some_and(valid) && parts.next().is_some_and(valid) && parts.next().is_none() {
@@ -244,7 +241,7 @@ impl App {
                 _ => (Value::Null, true, "Invalid config.json; repair it before proceeding".into()),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut config = json!({"paths": {}});
+                let mut config = json!({"paths": {}, "workspace": DEFAULT_WORKSPACE});
                 let mut status = String::new();
                 // First launch only. Existing config and BOOTH ownership are never inferred.
                 #[cfg(target_os = "windows")]
@@ -381,10 +378,9 @@ impl App {
         let paths = json!({
             "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1]
         });
-        if self.config.get("paths") != Some(&paths) || self.config.get("workspace").is_none() {
+        if self.config.get("paths") != Some(&paths) || !self.root.join("config.json").exists() {
             let mut config = self.config.clone();
             config["paths"] = paths;
-            if config.get("workspace").is_none() { config["workspace"] = json!(DEFAULT_WORKSPACE); }
             atomic_json(&self.root.join("config.json"), &config, true)?;
             self.config = config;
         }
