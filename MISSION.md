@@ -20,7 +20,7 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig.json未作成時だけ、`%USERPROFILE%/KaihenFactoryData/Unity` と `%USERPROFILE%/KaihenFactoryData/Obsidian` を既定の親フォルダとして用意する。BOOTHの実際の保存先は推測せず、本人が指定する。既存configの値は変更しない。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。Windowsの新規導入はREADMEの一括入口でGit・mise・MSVC・Unity Hub・Obsidian・vrc-getを導入し、Rust・uv等のプロジェクト依存はmiseに委譲する。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
