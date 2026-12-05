@@ -8,16 +8,72 @@ BOOTHで買った衣装や髪型を、アバターの商品画像と見比べな
 
 ## 使い方
 
-```sh
-git clone https://github.com/KAFKA2306/KaihenFactory.git
-cd KaihenFactory
-mise install
-mise run select
+### Windowsの初回導入
+
+Windows 11のPowerShellに、以下をまとめて貼り付けます。WinGetでGit・mise・MSVC Build Tools・Unity Hub・Obsidian・vrc-getを必要に応じて導入し、ソースを取得してGUIを起動します。インストール時の利用規約、UAC、miseの信頼確認には本人が対応してください。既存の設定・購入資産は変更しません。
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    function Install-Package($id, $extra = @()) {
+        winget list --id $id --exact --source winget --accept-source-agreements --disable-interactivity | Out-Null
+        if ($LASTEXITCODE -eq 0 -and $extra.Count -eq 0) { return }
+        winget install --id $id --exact --source winget --accept-source-agreements --accept-package-agreements --no-upgrade @extra
+        if ($LASTEXITCODE -ne 0) { throw "Install failed: $id ($LASTEXITCODE)" }
+    }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        throw 'Microsoft App Installer (WinGet) is required: https://aka.ms/getwinget'
+    }
+    Install-Package 'Git.Git'
+    Install-Package 'jdx.mise'
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $msvc = if (Test-Path -LiteralPath $vswhere) {
+        & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    }
+    if (-not $msvc) {
+        Install-Package 'Microsoft.VisualStudio.2022.BuildTools' @(
+            '--override', '--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
+        )
+    }
+    foreach ($id in @('Unity.UnityHub', 'Obsidian.Obsidian', 'anatawa12.vrc-get')) {
+        Install-Package $id
+    }
+    $env:Path = @(
+        $env:Path
+        [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        [Environment]::GetEnvironmentVariable('Path', 'User')
+        "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+    ) -join ';'
+    $repo = 'https://github.com/KAFKA2306/KaihenFactory.git'
+    $src = Join-Path $env:USERPROFILE 'KaihenFactory'
+    if (-not (Test-Path -LiteralPath $src)) {
+        git clone $repo $src
+        if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+    } else {
+        $origin = git -C $src remote get-url origin
+        if ($LASTEXITCODE -ne 0 -or $origin -ne $repo) {
+            throw 'Existing folder is not the expected KaihenFactory checkout'
+        }
+    }
+    Set-Location -LiteralPath $src
+    mise install
+    if ($LASTEXITCODE -ne 0) { throw 'mise install failed' }
+    mise run select
+}
 ```
 
-事前に[mise](https://mise.jdx.dev/installing-mise.html)を導入してください。Windowsでは `winget install jdx.mise` を実行し、新しいターミナルを開きます。初回はBOOTHの保存先、UnityとObsidianの親フォルダを指定します。UnityとObsidianは空の親フォルダで構いません。設定が揃うと自動で同期し、両方の親フォルダに `KaihenFactory/default` を作ります。「Vaultを開く」で出力先を確認し、ObsidianでそのフォルダをVaultとして開いてください。別案件は終了後に `config.json` の `workspace`（group/project）で指定できます。
+GUIの初回設定ではUnity・Vaultの親フォルダを `%USERPROFILE%\KaihenFactoryData\Unity` と `%USERPROFILE%\KaihenFactoryData\Obsidian` に用意します。BOOTH Library Managerの保存先だけを指定すれば自動同期が始まります。既定先は変更でき、既存設定は維持します。「Vaultを開く」で実体の `KaihenFactory/default` を確認できます。
 
-改変時はUnity 2022.3.22f1と[対応するVPMパッケージ](unity/package.json)が必要です。生成したプロジェクトでは[vrc-get](https://github.com/vrc-get/vrc-get)（Windows: `winget install anatawa12.vrc-get`）と登録済みVPMリポジトリから固定版を復元します。依存取得に失敗したら画面の理由を確認し、必要なリポジトリをVCC/ALCOMで登録してください。
+本人が行う初回手続き：
+
+- [BOOTH Library Manager公式導入](https://booth.pm/announcements/893)：ログイン・保存先設定・資産取得。
+- [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)：Unity Hubから導入、ログイン・ライセンスの有効化。
+- [ALCOM](https://vrc-get.anatawa12.com/alcom/)またはVCC：必要なVPMリポジトリを登録（[固定依存](unity/package.json)）。
+
+初回のMSVC構成や再起動を求められた場合は、[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)に従ってから同じ手順を再実行してください。上記はソースからビルドする導入方式で、実機のクリーンインストールは未確認です。
+
+根拠：[WinGet](https://learn.microsoft.com/ja-jp/windows/package-manager/winget/install)、[mise](https://mise.jdx.dev/installing-mise.html)、[RustのWindows要件](https://rust-lang.org/install)、[vrc-get](https://github.com/vrc-get/vrc-get)。
+
 
 1. 商品画像からアバターと衣装を選びます。候補Prefabが一つなら自動選択し、前回のアバターや「以前のコーデ」も再利用できます。Avatar Nameは省略可能です。衣装なしでも改変できます。分類には[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（CC BY 4.0）を使います。補助ツール・対象外・要確認は別タブに残り、辞書取得失敗時もBOOTHカテゴリで分類します。分類は購入・適合の証明ではありません。
 2. Unityを閉じ、「コーデを改変する」または「試着を作成する」を押します。複数コーデを貯める場合は「追加のみ」を使います。保存済み分の再開は「Run pending selections」または `mise run kaihen -- --review` を使います。

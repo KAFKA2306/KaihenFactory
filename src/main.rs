@@ -164,10 +164,24 @@ impl App {
                 Ok(v) if v.is_object() => (v, false, String::new()),
                 _ => (Value::Null, true, "Invalid config.json; repair it before proceeding".into()),
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-                json!({"paths": {}}),
-                false, String::new()
-            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut config = json!({"paths": {}});
+                let mut status = String::new();
+                // First launch only. Existing config and BOOTH ownership are never inferred.
+                #[cfg(target_os = "windows")]
+                if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute()) {
+                    let data = home.join("KaihenFactoryData");
+                    for (key, name) in [(KEYS[1], "Unity"), (KEYS[2], "Obsidian")] {
+                        let path = data.join(name);
+                        if let Err(e) = fs::create_dir_all(&path) {
+                            status = format!("既定の保存先を作成できません。保存先を指定してください: {e}");
+                        } else if let Some(path) = path.to_str() {
+                            config["paths"][key] = json!(path);
+                        }
+                    }
+                }
+                (config, false, status)
+            },
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let (config_error, status) = if !config_error && workspace(&config).is_none() {
@@ -683,6 +697,21 @@ impl eframe::App for App {
                 egui::CollapsingHeader::new("Folders")
                     .default_open(self.paths.iter().any(|p| p.is_empty()))
                     .show(ui, |ui| {
+                if self.paths[0].is_empty() {
+                    ui.label("初回はBOOTH Library Managerの保存先を指定してください。");
+                    ui.hyperlink_to("BOOTH Library Manager（公式導入案内）", "https://booth.pm/announcements/893");
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let standard_editor = std::env::var_os("ProgramFiles")
+                        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:/Program Files"))
+                        .join("Unity/Hub/Editor/2022.3.22f1/Editor/Unity.exe");
+                    let configured_editor = self.config["unity_editor"].as_str()
+                        .is_some_and(|p| Path::new(p).is_absolute() && Path::new(p).is_file());
+                    if !standard_editor.is_file() && !configured_editor {
+                        ui.hyperlink_to("Unity 2022.3.22f1（公式インストール）", "https://unity.com/releases/editor/whats-new/2022.3.22f1");
+                    }
+                }
                 for i in 0..3 {
                     ui.horizontal(|ui| {
                         ui.label(KEYS[i]);
