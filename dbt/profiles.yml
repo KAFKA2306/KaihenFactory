@@ -4,4 +4,5 @@ kaihenfactory:
     local:
       type: duckdb
       path: "{{ env_var('KAIHEN_DATA_ROOT') }}/kaihen.duckdb"
+      schema: main
       threads: 1

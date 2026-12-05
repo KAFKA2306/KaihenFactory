@@ -18,9 +18,9 @@ BOOTHで購入したアバター・衣装・髪型・アクセサリーから、
 
 KaihenFactoryはローカル処理専用とする。公開リポジトリは汎用的な設計・実装・依存定義のみを受け付ける。利用者の資産、購入履歴、選択、好み、設定、実行履歴、障害ログ、識別子、画像、DB、Vault、認証情報を運営側へ収集・送信しない。テレメトリ、クラッシュレポート送信、利用者データを含むcommit・push・Issue起票を禁止する。利用者のデータは端末内に留め、外部AIにも送信しない。利用者自身が操作するBOOTH・VRChatの公式機能、公開カタログ・依存の取得はこの制限と区別する。公開取得は利用者のローカル情報を送らず、汎用の公開データを取得する。
 
-公開ソースcheckoutと利用者のUnity・BOOTH・Vaultを分離する。ルートの `.gitignore` は既定で全ファイルを除外し、公開ソースの位置と種類だけを許可する。追加の公開経路は必要なものだけ明示的に許可する。寄稿は利用者固有の情報を含まない汎用コード・仕様の差分に限る。許可パス内でも個人情報を記述しない。Unityの `.meta` は全件公開対象外とし、利用者ごとのGUIDやImporter設定を寄稿に含めない。ignoreの強制解除、利用者データの追跡登録、利用者のUnity checkoutから公開リポジトリへのpushは禁止する。ignoreはGitの誤追加防止であり、送信制御そのものではないため、公開元は分離したソースcheckoutに限定する。
+公開ソースcheckoutと利用者のUnity・BOOTH・Vaultを分離する。ルートの `.gitignore` は既定で全ファイルを除外し、公開ソースの位置と種類だけを許可する。追加の公開経路は必要なものだけ明示的に許可する。寄稿は利用者固有の情報を含まない汎用コード・仕様の差分に限る。許可パス内でも個人情報を記述しない。Gitへの寄稿では `.meta` を全件除外する。利用者のGUID・Importer設定は端末外に出さない。配布専用の汎用パッケージ用 `.meta` は利用者データを一切参照せず生成する。ignoreの強制解除、利用者データの追跡登録、利用者のUnity checkoutから公開リポジトリへのpushは禁止する。ignoreはGitの誤追加防止であり、送信制御そのものではないため、公開元は分離したソースcheckoutに限定する。
 
-利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ルートの設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。`config.json` は `paths`（以下3つの必須キー）、`preferences`（好み・予算・既定Platform/Visibility）、`proposal`（頻度・探索範囲・AI利用枠）、`packages`（導入許可）の4節とする。初回selectはRust GUIで不足するROOTをディレクトリ選択し、config.jsonのpaths節を他の節を保持して原子的に保存する。既定値はPlatform=windows、Visibility=private、購入・AI予算=0、追加導入許可=falseとする。CLI単独で必須設定が不足する場合は設定キーと再開方法を示す。
+利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ルートの設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。`config.json` は `paths`（以下3つの必須キー）、`preferences`（好み・購入予算・既定Platform/Visibility）、`proposal`（頻度・探索範囲）、`packages`（導入許可）、`local_ai`（endpoint、model、supports_images、max_calls）の5節とする。local_aiはループバックのOpenAI互換HTTP APIだけを許可し、外部リダイレクトを拒否する。max_callsの既定0は無効。初回selectはRust GUIで不足するROOTをディレクトリ選択し、config.jsonのpaths節を他の節を保持して原子的に保存する。既定値はPlatform=windows、Visibility=private、購入予算・local_ai.max_calls=0、追加導入許可=falseとする。CLI単独で必須設定が不足する場合は設定キーと再開方法を示す。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -59,7 +59,7 @@ Rustの小規模デスクトップアプリ（[egui / eframe](https://github.com
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみで完結する。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動する。dbtの処理完了後、PythonがdbtのGUI用viewから `Library/KaihenFactory/catalog.json` にUTF-8 JSONを原子的に出力する。GUIはcatalog.jsonとrequestsの原本を読み、results・eventsの変更を検知したら単一書き手のPythonへ抽出・dbt・catalog再生成を依頼する。Upload直後も手動kaihenを待たず更新する。SQLの状態判定をRustで再実装せず、更新中は前回成功したカタログと更新中表示を維持する。選択詳細・問題一覧から手動Upload確認、issue、resolutionの根拠をeventsへ原子的に新規保存できる。[DuckDBの並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従い、DBアクセスは単一のCLI実行に集約する。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。
+GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみで完結する。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動する。dbtの処理完了後、PythonがdbtのGUI用viewから `Library/KaihenFactory/catalog.json` にUTF-8 JSONを原子的に出力する。GUIはcatalog.json、requests、active-attempt.jsonを読み、results・eventsの変更を検知したら `mise run sync` を起動する。syncは変更抽出→dbt→catalog生成だけを行いUnity改変・Uploadは起動しない。全DB書き手は同じ `Library/KaihenFactory/writer.lock` のOSロックを使う。競合時のsyncは即時blocked（終了75）とし、GUIは前回成功のカタログを保持し、処理中表示と更新要求を維持してロック解放後に再試行する。Upload直後も手動kaihenを待たず更新する。SQLの状態判定をRustで再実装せず、更新中は前回成功したカタログと更新中表示を維持する。選択詳細・問題一覧から手動Upload確認、issue、resolutionの根拠をeventsへ原子的に新規保存できる。[DuckDBの並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従い、DBアクセスは単一のCLI実行に集約する。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。
 
 手動選択・AI提案とも`.kaihenfactory/requests/<selection_id>.json` に一組み合わせを記録する。保持する情報は次の通り。
 
@@ -71,11 +71,11 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 ## Unityでの改変
 
-VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。初回導入時の `.meta` は利用者環境で生成し、更新は公開ソースだけを対象として配置済み `.meta` を上書き・削除しない。公開実装は利用者固有のGUIDを固定値として参照せず、UnityのAPIで解決する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
+VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。初回のEmbedded配置とVPM配布物の生成は同じ規則で、パッケージIDと正規化したパッケージ相対パスを固定のUUID v5名前空間に入れたGUIDから、Unityの対象版に合うImporterの `.meta` を生成する。生成物はGitに入れない。配布物は公開ソースだけから生成し、利用者の `.meta` を読まない。既存 `.meta` は上書き・削除せず、GUID不一致のEmbedded版からVPM版への移行は参照の保全方法が確定するまで停止する。公開実装はGUIDによるアセット・asmdef参照を持たず、型名・アセンブリ名・Unity APIで解決する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
 
 ### 必須パッケージ
 
-必須パッケージを導入・実行条件で区分する。全件必須と対象資産・Platform・作業による条件付き必須を混同しない。Unityの `unity/package.json` のvpmDependenciesには実装が常時必要とする依存だけを定義し、[avatars2509のlocked構成](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を実績のある版の起点とする。欠けた依存はconfig.jsonのpackages節で認可された場合だけ導入する。
+必須パッケージを導入・実行条件で区分する。全件必須と対象資産・Platform・作業による条件付き必須を混同しない。Unityの `unity/package.json` のvpmDependenciesにはSDK、NDMF、Modular Avatar、CAU、AAO、LAC、Light Limit Changer、Floor Adjusterの8件を直接依存として定義し、標準4ツールを未導入のままスキップしない。その他は条件付き依存として、[avatars2509のlocked構成](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を実績のある版の起点とする。欠けた依存はconfig.jsonのpackages節で認可された場合だけ導入する。
 
 | 区分 | パッケージ | 必須になる条件 |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・各選択�
 
 描画が必要な操作は対話型Unity Editorで行う。Prefabを新規Instantiateした隔離Previewで正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを確認する。SDKのValidations・Auto Fix・Build & TestおよびGesture Managerを利用する。単一出力Prefabに対するNDMF等の非破壊ビルド時変換を基本とする。導入版で単一Prefabから複数PlatformへのUploadが成立しない場合は別選択に分け、同一Avatarの更新は確定済みBlueprint IDを引き継ぐ。必要な変換は導入済みツールへ委譲する。Previewは必要なものだけ `.kaihenfactory/previews/<selection_id>/` に保存し、実際の出力GUID・Platformと対応付ける。
 
-[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、アカウント所有者が自身のサインイン済みEditorで最終Uploadを操作する。利用者のUpload操作に伴うCAU/SDKの実行結果をUnity Editor拡張で取得し、CAU設定・選択ID・対象Platform・Blueprint IDに結ぶ。[CAU UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/UploadOrchestrator.cs)と[SDK Upload処理](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/Uploader.cs)の導入版を参照し、公開されたSDKのUpload成功・エラー通知または対応する実行ログから、対象CAU設定・Prefab・Platformに結び付いた成功/失敗の根拠を取得する。CAUの内部クラスへの直接参照を必須とせず、終了通知単独ではなく実際のSDK成功通知とエラー情報を使う。Blueprint IDは保存されたPrefabから再取得する。Editor拡張は通知を受け取った時点で `.kaihenfactory/events/<event_id>.json` を一意の名前で原子的に新規作成する。Uploadイベントはevent_type、selection_id、実行時の出力Prefab GUID・内容識別子、CAU設定、Platform、時刻、build/upload結果、Blueprint ID、出典を持つ。Upload結果と発行済みBlueprint IDの記録の正本はeventsのみとし、resultsはCLI改変結果に限定する。dbtはイベント原本からPlatform別の結果を導出する。成功イベントは後続の失敗で消去せず、現行成果と対応する結果を使用する。Blueprint IDはローカル処理に必要な範囲で保持し、公開文書やログでは伏せる。通知を失った場合はEditor.log・保存された設定・Blueprint ID・Content Managerを照合し、成功根拠が不足するPlatformは未確定とする。利用者による実際の確認を根拠として記録できる。[avatars2509のCAU手順](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
+[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、アカウント所有者が自身のサインイン済みEditorで最終Uploadを操作する。利用者のUpload操作に伴うCAU/SDKの実行結果をUnity Editor拡張で取得し、CAU設定・選択ID・対象Platform・Blueprint IDに結ぶ。[CAU UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/UploadOrchestrator.cs)と[SDK Upload処理](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/Uploader.cs)の導入版を参照し、公開されたSDKのUpload成功・エラー通知または対応する実行ログから、対象CAU設定・Prefab・Platformに結び付いた成功/失敗の根拠を取得する。CAUの内部クラスへの直接参照を必須とせず、終了通知単独ではなく実際のSDK成功通知とエラー情報を使う。Blueprint IDは保存されたPrefabから再取得する。Editor拡張は通知を受け取った時点で `.kaihenfactory/events/<event_id>.json` を一意の名前で原子的に新規作成する。Uploadイベントはevent_type、selection_id、実行時の出力Prefab GUID・内容識別子、CAU設定、Platform、時刻、build/upload結果、Blueprint ID、出典を持つ。Upload結果と発行済みBlueprint IDの記録の正本はeventsのみとし、resultsはCLI改変結果に限定する。dbtはイベント原本からPlatform別の結果を導出する。成功イベントは後続の失敗で消去せず、現行成果と対応する結果を使用する。Blueprint IDはローカルの改変処理と `wiki/avatars.md` に限り表示・参照できる。公開文書、共有ログ、`wiki/issues.md` では伏せる。通知を失った場合はEditor.log・保存された設定・Blueprint ID・Content Managerを照合し、成功根拠が不足するPlatformは未確定とする。利用者による実際の確認を根拠として記録できる。[avatars2509のCAU手順](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
 
 ## エラー・クラッシュ・解決
 
@@ -142,11 +142,11 @@ dbtの `mart_issues` は問題の種類・正規化したエラーコードま�
 
 差分のある操作を開始する直前にロック下で `Library/KaihenFactory/active-attempt.json` を原子的に保存し、終了結果の永続化後に削除する。次回ロック取得時に残存する試行を照合し、終端結果がない異常終了だけをattempt_idから決定したevent_idで1件記録してから削除する。終了コード・ログ等で原因を確定できる場合だけ補完する。noopは新しいイベントも実行中ファイルも作らない。未解決の問題は再開時に参照し、適用条件が一致する既知の対処を決定論的に利用する。解決は対象・入力・工程が一致する実際の成功根拠によって成立し、同じ問題が再発すればopenに戻る。別対象の成功や単なるエラー消失は未解決のままとする。既知の対処をコード・SQL・設定へ還元し、再発時のLLM呼び出しを減らす。
 
-mart_issuesはdbtで再生成できる唯一の問題台帳とする。Vaultには未解決・解決済みをまとめて表示し、頻発する問題と再利用できる対処を優先する。詳細は原本への参照とし、ログ全文や認証情報・非公開IDは出力対象から除く。
+mart_issuesはdbtで再生成できる唯一の問題台帳とする。Vaultには未解決・解決済みをまとめて表示し、頻発する問題と再利用できる対処を優先する。詳細は原本への参照とし、問題台帳のVault出力ではログ全文・認証情報・Blueprint IDを含む非公開IDを除く。
 
 ## Vault
 
-Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果から `dbt run --select +mart_vault_files` を実行し、uvで動くPythonがpath・contentを原子的に書き出す。kaihenとproposeは同じ入口を呼ぶ。1 Vaultを1 Unityプロジェクトに固定する。初回生成時にVaultの管理情報に正規化したUNITY_PROJECT_ROOTを保存し、異なるプロジェクトへの切替は出力・差分削除の前に停止する。Vaultは閲覧専用の生成物とし、全内容をdbtから機械生成する。
+Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果から `dbt run --select +mart_vault_files` を実行し、uvで動くPythonがpath・contentを原子的に書き出す。kaihenとproposeは同じ入口を呼ぶ。1 Vaultを1 Unityプロジェクトに固定する。Vault直下の `.kaihenfactory-vault.json` に正規化したUNITY_PROJECT_ROOTと前回生成ファイルの相対パス一覧を原子的に保持する。管理情報が不在で index.md または wiki/ が存在する場合、あるいはプロジェクトが異なる場合は出力・差分削除の前に停止する。管理対象が全消去済みの空Vaultは初回として再生成できる。Vaultは閲覧専用の生成物とし、全内容をdbtから機械生成する。
 
 | パス | 内容 |
 | --- | --- |
@@ -164,7 +164,7 @@ Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果か�
 
 | 基準 | パス | 責務 |
 | --- | --- | --- |
-| リポジトリ | `mise.toml` | 依存、select・kaihen・vault・proposeの共通入口。Python環境はuv、主にdbt用 |
+| リポジトリ | `mise.toml` | 依存、select・sync・kaihen・vault・proposeの共通入口。Python環境はuv、主にdbt用 |
 | リポジトリ | `config.json` | 利用者設定。Pythonが解決し、必要な設定値をdbt・Rust・Unityに渡す |
 | リポジトリ | `Cargo.toml`、`src/main.rs` | Rust GUI、画像表示、初回ルート設定・選択JSON・手動イベントの保存、mise起動 |
 | リポジトリ | `pyproject.toml`、`uv.lock`、`src/kaihenfactory/` | Pythonの抽出・設定解決・dbt実行・生成物出力・Unity CLI連携 |
@@ -176,8 +176,9 @@ Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果か�
 | Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/events/`、`.kaihenfactory/checkpoints/<selection_id>/` | CLIの改変結果、Upload・実行・問題・解決イベントの原本、復元用資産 |
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
 | Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
+| Vault | `.kaihenfactory-vault.json` | 所属Unityプロジェクトと生成物一覧（ローカル専用） |
 
-`select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。boothitemmanagerの実際のmanifestスキーマと更新識別子を確認し、対応する場合は変更shardのみ取得し、所有済み未適用・対応が確定した候補・予算内の追加購入候補を優先順に提示する。順位は適用可否、利用者の選択履歴、追加費用、未使用資産をSQLで決め、同一条件はproduct_key順にする。like数は人気の補助情報として扱う。却下済み候補は条件・資産・好みの変化があった場合に再提案する。SQLで候補を絞り込み、AIはconfig.jsonのproposal節で明示した利用枠（最大呼出回数・費用、既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で認可済みのローカルAI実行基盤のみを利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。未解決問題の再開条件の変化と解決イベントも差分に含める。
+`select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。boothitemmanagerの実際のmanifestスキーマと更新識別子を確認し、対応する場合は変更shardのみ取得し、所有済み未適用・対応が確定した候補・予算内の追加購入候補を優先順に提示する。順位は適用可否、利用者の選択履歴、追加費用、未使用資産をSQLで決め、同一条件はproduct_key順にする。like数は人気の補助情報として扱う。却下済み候補は条件・資産・好みの変化があった場合に再提案する。SQLで候補を絞り込み、AIはconfig.jsonのlocal_ai.max_calls（既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で認可済みのローカルAI実行基盤のみを利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。未解決問題の再開条件の変化と解決イベントも差分に含める。
 
 同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定は利用者環境に保持する。コマンドの結果は取得成功かつ差分なし=noop（終了0）、権限・利用者操作待ち=blocked（終了非0）、実行失敗=stopped（終了非0）、処理完了=done（終了0）。一括処理は独立した選択を続け、失敗が1件以上ならstopped、失敗がなくblockedがあればblocked。CAU登録まで完了した選択はコマンドdone・選択上はUpload待ちとする。選択の完了状態は全指定Platformの成功根拠から導出する。results/<selection_id>.jsonはPythonの単一書き手が更新し、Unity Batchmodeは今回の実行結果をLibraryへ返す。対話型Editorは不変イベントを出力する。resultsにはselection_id、入力内容ハッシュ・資産更新識別子、output_prefab_guid、upload_setting_id、Prefab生成・CAU登録の実行結果、該当する問題イベントへの参照を保存する。Uploadイベントと発行済みBlueprint IDはeventsから取得し、resultsに複製しない。実行時の排他はOSのプロセス終了で解放されるロックを使用し、処理中表示はロックと固定した実行対象から導出する。変更前のファイル・meta・存在有無と操作対象をcheckpoints/<selection_id>/に退避してから変更し、異常終了時は結果と実ファイルを照合して完了済みの操作を再利用する。不完全な変更だけを復元し、利用者の後続変更がある場合は対象を示して止める。ローカル処理の完了と結果の保存後に不要な退避物を削除する。Upload済みの結果とBlueprint IDは保持する。
 

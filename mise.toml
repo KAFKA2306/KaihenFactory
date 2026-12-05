@@ -2,10 +2,14 @@
 uv = "latest"
 rust = "stable"
 
-[tasks.dbt]
+[tasks.sync]
 description = "Refresh local BOOTH catalog through dbt"
 run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/catalog.py"
 
 [tasks.select]
 description = "Open the local avatar combination selector"
 run = "cargo run --release"
+
+[tasks.dbt]
+description = "Alias for local catalog refresh"
+depends = ["sync"]
