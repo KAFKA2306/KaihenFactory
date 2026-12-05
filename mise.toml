@@ -2,10 +2,15 @@
 uv = "latest"
 rust = "stable"
 
+[vars]
+uv_run = "uv run --python 3.12 --no-project"
+dbt_dependency = '--with "dbt-duckdb>=1.9,<2"'
+cli = "python src/kaihenfactory/kaihen.py"
+
 [tasks.sync]
 alias = ["dbt", "vault"]
 description = "Refresh local catalog and Obsidian Vault through dbt"
-run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py sync"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
 
 [tasks.select]
 description = "Open the local avatar combination selector"
@@ -14,20 +19,20 @@ env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.booth]
 description = "Open BOOTH library for the installed Auto DL extension"
-run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py booth"
+run = "{{ vars.uv_run }} {{ vars.cli }} booth"
 
 [tasks.kaihen]
 description = "Generate variants and CAU settings from accepted prefabs"
-run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }}"
 
 [tasks.cancel]
 description = "Cancel an ungenerated selection while preserving its history"
-run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py cancel"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel"
 
 [tasks.install]
 description = "Update local Unity extension while Unity is closed"
-run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py install"
+run = "{{ vars.uv_run }} {{ vars.cli }} install"
 
 [tasks.import]
 description = "List package prefabs or import selected prefab dependencies locally"
-run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py import"
+run = "{{ vars.uv_run }} {{ vars.cli }} import"
