@@ -177,14 +177,6 @@ def package_path(booth, filename):
     return package
 
 
-def import_prefab(booth, unity, data, filename, selected=None, expected_sha256=None):
-    if not selected:
-        for prefab in list_prefabs(package_path(booth, filename)):
-            print(prefab["guid"], prefab["path"])
-        return
-    import_prefabs(booth, unity, data, [(filename, selected, expected_sha256)])
-
-
 def member_hash(tf, member):
     if member is None:
         return None
@@ -204,10 +196,9 @@ def import_prefabs(booth, unity, data, selections):
             if package not in archives:
                 stream = stack.enter_context(package.open("rb"))
                 before = os.fstat(stream.fileno())
-                if expected is not None:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                        raise ValueError("Selected BOOTH package changed; refresh and reselect")
-                    stream.seek(0)
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError("Selected BOOTH package changed; refresh and reselect")
+                stream.seek(0)
                 tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
                 items, _, prefabs = inspect_archive(tf)
                 archives[package] = (stream, before, expected, prefabs)

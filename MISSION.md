@@ -66,7 +66,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 GUIは最後の成功カタログと予約・中断情報を読み、未取得でも起動する。保存・取消・実行は共通経路を使う。未生成予約が残れば即時改変を無効にし、取消または明示的な一括改変を選ぶ。衣装なしでも標準調整・CAU登録を行う。選択の自動復元は現行パッケージ・Prefab GUID・SHA-256と一致する一意の履歴だけを未保存の画面選択に反映し、実行しない。操作・保存形式は [GUI](src/main.rs) と [README](README.md) を正本とする。
 
-同期は抽出・dbt・カタログ・Vault生成だけを行い、改変・Uploadを開始しない。予約・結果・events・生成Prefab・CAU設定の更新を監視し、実行中の更新も次回へ渡す。辞書取得・商品抽出・履歴抽出を並行し、固定辞書と解析済みパッケージを再利用する。解凍は一度に1パッケージ、pathname/metaは順次読込、保存確認後はunitypackage以外の属性を調べない。NDJSONを商品単位で逐次出力し、同一内容の置換を省略する。入力・実装・SQL・依存・取得状態とDB/Vaultの所有・内容が一致すればdbtと文書生成を省略する。未取得は差分なしにせず、別キャッシュ台帳は作らない。実装は [CLI](src/kaihenfactory/kaihen.py) を正本とする。
+同期は抽出・dbt・カタログ・Vault生成とUnityの準備を行い、改変・Uploadを開始しない。予約・結果・events・生成Prefab・CAU設定の更新を監視し、実行中の更新も次回へ渡す。辞書取得・商品抽出・履歴抽出を並行し、固定辞書と解析済みパッケージを再利用する。解凍は一度に1パッケージ、pathname/metaは順次読込、保存確認後はunitypackage以外の属性を調べない。NDJSONを商品単位で逐次出力し、同一内容の置換を省略する。入力・実装・SQL・依存・取得状態とDB/Vaultの所有・内容が一致すればdbtと文書生成を省略する。未取得は差分なしにせず、別キャッシュ台帳は作らない。実装は [CLI](src/kaihenfactory/kaihen.py) を正本とする。
 
 出力先は成功カタログの実パスを使用する。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)と読み取り専用の登録情報からVault IDを解決し、未登録時は初回登録を案内する。設定の直接書換え・Explorerへの代替は行わない。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、競合時は前回成功データを保持して同じ操作を再試行する。SQLの状態判定をRustで再実装しない。
 
@@ -103,7 +103,7 @@ GUIは最後の成功カタログと予約・中断情報を読み、未取得�
 
 ### 資産特定と衣装適用
 
-dbtで選択と資産を結合し、元Prefab・各item・依存閉包・適用方法・出力先を確定する。取り込みは [unitypackage.py](src/kaihenfactory/unitypackage.py) と [avatars2509の既存実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py) に従う。Assets内の通常ファイルだけを元GUID・meta付きで配置する。導入済みVPM資産を優先し、既存資産はGUID・本体SHA-256・Importer種別が一致し、必要なfileID・型・参照が解決する場合に再利用する（metaのバイト差だけでは拒否しない）。フォルダはGUID・パスで照合する。非VPMの同一GUID/異なる本体、同一パス/異なるGUID、未解決依存は上書きせず停止する。単独importはGUID省略時に候補一覧を返す。スクリプト・未対応形式・選択外の未導入依存は手動導入が必要。I/O異常時の部分出力は保全する。確定した選択・入力ハッシュ・適用方法・依存・出力条件をupload-request.jsonでC#へ渡す。
+dbtで選択と資産を結合し、元Prefab・各item・依存閉包・適用方法・出力先を確定する。取り込みは [unitypackage.py](src/kaihenfactory/unitypackage.py) と [avatars2509の既存実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py) に従う。Assets内の通常ファイルだけを元GUID・meta付きで配置する。導入済みVPM資産を優先し、既存資産はGUID・本体SHA-256・Importer種別が一致し、必要なfileID・型・参照が解決する場合に再利用する（metaのバイト差だけでは拒否しない）。フォルダはGUID・パスで照合する。非VPMの同一GUID/異なる本体、同一パス/異なるGUID、未解決依存は上書きせず停止する。スクリプト・未対応形式・選択外の未導入依存は手動導入が必要。I/O異常時の部分出力は保全する。確定した選択・入力ハッシュ・適用方法・依存・出力条件をupload-request.jsonでC#へ渡す。
 
 1. 対応衣装は配布元の設定を保持し、必要時に[Setup Outfit](https://modular-avatar.nadena.dev/docs/distributing-prefabs/for-outfit-creators)・[Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を利用する。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armature参照が解決できない場合は停止する。対応未確認の構造Previewは廃止する。旧予約は履歴を保持し、未生成の場合のみ取り消す。衣装とPrefabの対応を本人が確認するか、同一構成の成功履歴を根拠とする。見た目はUnityで確認する。
 2. 非対応衣装はsource・targetのProfile、方向別config・deformationデータ、導入版の対応条件・実行可能なAPIから変換経路を選ぶ。[既知の制約](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MOCHIFITTER.md)を参照し、Batchmode対応経路のみ自動化する。それ以外は手動変換または対応衣装へ変更する。商用ツールは導入済み版を使い、任意依存はasmdef等で分離する。実際の変換結果とFit Prefab GUIDを記録し、設定の存在だけでは成功としない。
@@ -161,10 +161,8 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 | --- | --- |
 | 改変と確認用Unity起動 | `mise run create-avatar -- --review` |
 | 未生成の予約取消 | `mise run cancel-avatar-request -- SELECTION_ID` |
-| Prefab候補一覧 | `mise run import-unitypackage -- "b123/example.unitypackage"` |
-| 指定Prefabと依存の取り込み | `mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID` |
 
-改変・取り込みの前にUnityを閉じる。IDとパスは実際の対象を指定する。
+改変の前にUnityを閉じる。IDは実際の対象を指定する。
 
 通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。タスク名とPythonの操作名を統一する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 

@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefab, import_prefabs
+from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefabs
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
@@ -1040,11 +1040,6 @@ if __name__ == "__main__":
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
-            if args and args[0] == "import-unitypackage":
-                if len(args) not in (2, 3):
-                    raise ValueError("Usage: mise run import-unitypackage -- PACKAGE [PREFAB_GUID]")
-                import_prefab(booth, unity, data, *args[1:])
-                raise SystemExit(0)
             if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancel_pending(unity, data, args[1])
             elif args not in (["create-avatar"], ["refresh-catalog"]):
