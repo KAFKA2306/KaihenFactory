@@ -73,32 +73,22 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。初回のEmbedded配置とVPM配布物の生成は同じ規則で、パッケージIDと正規化したパッケージ相対パスを固定のUUID v5名前空間に入れたGUIDから、Unityの対象版に合うImporterの `.meta` を生成する。生成物はGitに入れない。配布物は公開ソースだけから生成し、利用者の `.meta` を読まない。既存 `.meta` は上書き・削除せず、GUID不一致のEmbedded版からVPM版への移行は参照の保全方法が確定するまで停止する。公開実装はGUIDによるアセット・asmdef参照を持たず、型名・アセンブリ名・Unity APIで解決する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
 
-### 必須パッケージ
+### 既存機能の利用
 
-必須パッケージを導入・実行条件で区分する。全件必須と対象資産・Platform・作業による条件付き必須を混同しない。Unityの `unity/package.json` のvpmDependenciesにはSDK、NDMF、Modular Avatar、CAU、AAO、LAC、Light Limit Changer、Floor Adjusterの8件を直接依存として定義し、標準4ツールを未導入のままスキップしない。その他は条件付き依存として、[avatars2509のlocked構成](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を実績のある版の起点とする。欠けた依存はconfig.jsonのpackages節で認可された場合だけ導入する。
+直接依存の正本は [unity/package.json](unity/package.json)。導入版は利用者のVPM manifestを参照し、不足依存は認可範囲で解決する。[avatars2509のlocked構成](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)は実績のある構成例であり、全件必須とはしない。
 
-| 区分 | パッケージ | 必須になる条件 |
-| --- | --- | --- |
-| SDK・基盤 | `com.vrchat.avatars`（VPMが解決する `com.vrchat.base` を含む）、`nadena.dev.ndmf` | 全改変 |
-| 衣装統合 | `nadena.dev.modular-avatar` | 標準の非破壊衣装適用 |
-| 最適化 | `com.anatawa12.avatar-optimizer`、[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/) `dev.limitex.avatar-compressor` | 生成Avatarの標準最適化・圧縮 |
-| 明るさ・足元 | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/) `io.github.azukimochi.light-limit-changer`、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster) `net.narazaka.vrchat.floor-adjuster` | 生成Avatarの標準調整 |
-| Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader) `com.anatawa12.continuous-avatar-uploader` | CAU登録・Upload |
-| 資産依存 | `com.vrcfury.vrcfury`、`jp.suzuryg.face-emo`、`jp.lilxyzw.liltoon`、その他Prefab・Material・Animatorが参照するパッケージ | 選択資産が実際に参照する場合 |
-| 衣装変換 | MochiFitter / SuperMochiFitter / RetargetOutfit | 非対応衣装の変換に採用した経路のみ |
-| Platform変換 | VRCQuestTools等 | 対象Platformへの変換が必要な場合 |
-| 追加最適化 | RuruneOptimizer、Meshia、lilNDMFMeshSimplifier、d4rkAvatarOptimizer | 標準最適化で不足し、適用条件が一致する場合 |
-| Preview・Editor作業 | Gesture Manager、lilAvatarUtils、[anatawa12's gists pack](https://vpm.anatawa12.com/gists/ja/)（`com.anatawa12.gists`） | 対話操作・必要なEditor機能を利用する場合 |
-| Editor拡張開発 | [UnityAgent SDK・MD3 SDK](https://lighfu.github.io/vpm/)（`com.ajisaiflow.unityagent.sdk`、`net.ajisaiflow.md3sdk`） | SDKを使う拡張実装がある場合のみ |
-| 導入・推移依存 | VPM resolver（`com.vrchat.core.vpm-resolver`）、Editorローカライズ（`com.anatawa12.custom-localization-for-editor-extension`） | VPMまたは採用パッケージの依存解決に従う。生成Avatarの直接依存にしない |
+| 工程 | 委譲先と適用条件 |
+| --- | --- |
+| 対応衣装の適用 | [Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)、[VRCFury](https://vrcfury.com/components/)（[API](https://vrcfury.com/api/)）。配布元の骨格・メニュー・ギミック設定を保持する。 |
+| 非対応衣装の変換 | [MochiFitter / SuperMochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)（[導入元](https://booth.pm/ja/items/7657840)）、RetargetOutfit。対応衣装には不要。変換条件は次節に従う。 |
+| 表情・外見の維持 | [VRChat SDK](https://creators.vrchat.com/avatars/whitelisted-avatar-components/whitelisted-avatar-components/)、[FaceEmo](https://suzuryg.github.io/face-emo/)、[lilToon](https://github.com/lilxyzw/lilToon)。選択資産の参照に従い既存構成を維持する。 |
+| 標準調整 | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster)。既存設定を優先し、靴変更時の足元はPreviewで確定する。 |
+| 非破壊ビルド・標準最適化 | [NDMF](https://github.com/bdunderscore/ndmf)、[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)（[Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)）、[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/)。骨格・BlendShapeの調整後に最適化し、圧縮はPlatform別品質設定に従う。 |
+| 追加変換・最適化 | [VRCQuestTools](https://github.com/kurotu/VRCQuestTools)、[RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier)、[d4rkAvatarOptimizer](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs)。標準機能で不足する場合だけ使い、同じ処理を重ねない。 |
+| Preview・Editor支援 | [Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[gists pack](https://vpm.anatawa12.com/gists/ja/)、[UnityAgent](https://github.com/lighfu/Unity-Agent)・[UnityAgent SDK / MD3 SDK](https://lighfu.github.io/vpm/)。使用する機能・拡張に必要な場合のみ。 |
+| Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader)。本人が開始した連続Build・Uploadを委譲する。 |
 
-条件付き必須は実際の参照と処理経路からdbtで導出し、VPMの推移依存を別途固定しない。導入済みという事実だけで必須にしない。
-
-Light Limit Changer・Floor Adjuster・Avatar Compressor・AAOは継承元と入れ子を含む既存コンポーネントを特定し、既存設定を優先して利用する。欠けている場合は導入版の公式Prefab・コンポーネント・初期設定を使用する。Floor Adjusterは明示された調整値または既存値を引き継ぎ、靴を変更した場合は足元のPreviewで利用者が値を確定する。自動計算は導入版の公式機能で決定可能な場合に利用する。Avatar CompressorはPlatform別の設定と既存の品質設定に従い、未指定値は公式既定値を使う。
-
-既存Prefabの直接・継承・入れ子参照を区別し、AssetDatabaseと型情報からMonoScript GUIDをパッケージID・コンポーネント型に結ぶ。既存設定を優先し、同じ最適化を重ねない。実際の依存と版は利用者のmanifestとVPMに従う。
-
-実装時の参照先は [VRChat SDK](https://creators.vrchat.com/avatars/whitelisted-avatar-components/whitelisted-avatar-components/)、[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)、[VRCFury](https://vrcfury.com/components/)・[API](https://vrcfury.com/api/)、[NDMF](https://github.com/bdunderscore/ndmf)、[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)・[Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)。条件付き依存の原典：[MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・[導入元](https://booth.pm/ja/items/7657840)、[VRCQuestTools](https://github.com/kurotu/VRCQuestTools)、[FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon)、[RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier)、[d4rkAvatarOptimizer](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs)、[lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[UnityAgent](https://github.com/lighfu/Unity-Agent)。
+標準4ツール（LLC・Floor Adjuster・AAO・LAC）は省略せず、継承・入れ子を含む既存設定を優先し、不足時は導入版の公式Prefab・コンポーネント・既定値を使う。足元の自動計算は上流機能で決定できる場合に限る。AssetDatabaseと型情報で直接・継承・入れ子参照のMonoScript GUIDをパッケージID・型に結び、条件付き依存をdbtで導出する。VPM resolver・Editorローカライズ等の推移依存はVPMに任せ、生成Avatarの直接依存にしない。
 
 ### 資産特定と衣装適用
 
