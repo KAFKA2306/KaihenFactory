@@ -198,33 +198,37 @@ impl App {
 
     // A previously uploaded combination is evidence for exactly these ordered
     // product/Prefab/package identities, not for a new combination of familiar items.
+    fn matching_product_history(&self) -> impl Iterator<Item = &Value> + '_ {
+        self.avatar.as_ref()
+            .and_then(|key| self.products.iter().find(|p| &p.product_key == key))
+            .and_then(|p| p.known_combinations.as_ref())
+            .into_iter().flatten()
+            .filter(move |row| row["items"].as_array().is_some_and(|items|
+                !items.is_empty() && items.len() == self.items.len() &&
+                items.iter().zip(&self.items).all(|(item, key)| item["product_key"].as_str() == Some(key.as_str()))))
+    }
+
     fn matching_history(&self) -> bool {
-        let Some(key) = &self.avatar else { return false; };
-        let Some(product) = self.products.iter().find(|p| &p.product_key == key) else { return false; };
-        let Some(selection) = self.selections.get(key) else { return false; };
-        product.known_combinations.as_ref().is_some_and(|rows| rows.iter().any(|row| {
-            if row["avatar_prefab_guid"].as_str() != Some(selection.guid.as_str())
-                || selection.package.as_ref() != Some(&row["avatar_package"]) { return false; }
-            let Some(items) = row["items"].as_array() else { return false; };
-            !items.is_empty() && items.len() == self.items.len() &&
-                items.iter().zip(&self.items).all(|(item, key)| {
-                    item["product_key"].as_str() == Some(key.as_str())
-                        && self.selections.get(key).is_some_and(|selection|
-                            item["prefab_guid"].as_str() == Some(selection.guid.as_str())
-                            && selection.package.as_ref() == Some(&item["package"]))
-                })
-        }))
+        let Some(selection) = self.avatar.as_ref().and_then(|key| self.selections.get(key)) else { return false; };
+        self.matching_product_history().any(|row| {
+            row["avatar_prefab_guid"].as_str() == Some(selection.guid.as_str())
+                && selection.package.as_ref() == Some(&row["avatar_package"])
+                && row["items"].as_array().is_some_and(|items| items.iter().zip(&self.items).all(|(item, key)| {
+                    self.selections.get(key).is_some_and(|selection|
+                        item["prefab_guid"].as_str() == Some(selection.guid.as_str())
+                        && selection.package.as_ref() == Some(&item["package"]))
+                }))
+        })
     }
 
     fn reuse_known_combination(&mut self) {
         let Some(key) = self.avatar.clone() else { return; };
-        let Some(rows) = self.products.iter().find(|p| p.product_key == key)
-            .and_then(|p| p.known_combinations.as_ref()) else { return; };
-        let mut matches = rows.iter().filter(|row| row["items"].as_array().is_some_and(|items|
-            !items.is_empty() && items.len() == self.items.len() &&
-                items.iter().zip(&self.items).all(|(item, key)| item["product_key"].as_str() == Some(key.as_str()))));
-        let Some(row) = matches.next().cloned() else { return; };
-        if matches.next().is_some() { return; }
+        let row = {
+            let mut matches = self.matching_product_history();
+            let Some(row) = matches.next().cloned() else { return; };
+            if matches.next().is_some() { return; }
+            row
+        };
         let Some(guid) = row["avatar_prefab_guid"].as_str() else { return; };
         self.selections.insert(key, SelectedPrefab {
             guid: guid.to_owned(), package: Some(row["avatar_package"].clone())
