@@ -16,7 +16,7 @@
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。入力は `paths.BOOTH_ROOT` と `paths.UNITY_PROJECT_ROOT` の絶対パス、`workspace`（初期値 `KaihenFactory/default`）、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig未作成時は `%USERPROFILE%/KaihenFactoryData` を作業データの親フォルダとする。BOOTH保存先は本人が指定する。設定が揃えば原子的に保存して同期する。導入手順は[README](README.md#1-初回導入windows-11)、導入対象・実行入口・互換別名は[mise.toml](mise.toml)を正本とする。WinGetは初回導入・setupに限定し、通常起動では再検索・再導入しない。Rust・uv等の導入はmiseに委譲する。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+Git管理外の `config.json` を設定の正本とする。入力は `paths.BOOTH_ROOT` と `paths.UNITY_PROJECT_ROOT` の絶対パス、`workspace`（初期値 `KaihenFactory/default`）、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig未作成時は `%USERPROFILE%/KaihenFactoryData` を作業データの親フォルダとする。BOOTH保存先は本人が指定する。設定が揃えば原子的に保存して同期する。導入手順は[README](README.md#1-初回導入windows-11)、導入対象・実行入口は[mise.toml](mise.toml)を正本とする。WinGetは初回導入・setupに限定し、通常起動では再検索・再導入しない。Rust・uv等の導入はmiseに委譲する。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -179,7 +179,7 @@ mise run import-unitypackage -- "b123/example.unitypackage"
 mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID
 ```
 
-通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。旧タスク名は [mise.toml](mise.toml) の互換別名とする。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
+通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。旧タスク名は廃止する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 
 ### 現行実装の境界
 
