@@ -58,6 +58,9 @@ with successful as (
 )
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations,
+       case when p.product_type = 'ソフトウェア' and coalesce(len(p.packages), 0) = 0 then 'excluded'
+            when p.product_type = '3Dキャラクター' then 'avatar'
+            else 'unknown' end as selection_role,
        coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
 left join unique_prefabs u on u.product_key = p.product_key
