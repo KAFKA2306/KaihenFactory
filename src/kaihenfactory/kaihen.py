@@ -528,12 +528,17 @@ def deploy(unity, data):
         for p in dest.rglob("*"):
             if not no_links(p) or (p.is_file() and p.relative_to(dest).as_posix() not in files):
                 raise ValueError("Unknown embedded package file; preserve it")
+    changes = {}
     for relative, payload in files.items():
         path = safe(dest, relative)
-        if path.exists() and path.read_bytes() != payload:
-            if relative.endswith(".meta") or previous.get(relative) != digest(path.read_bytes()):
+        if path.exists():
+            current = path.read_bytes()
+            if current == payload:
+                continue
+            if relative.endswith(".meta") or previous.get(relative) != digest(current):
                 raise ValueError("Local package conflict: " + relative)
-    for relative, payload in files.items():
+        changes[relative] = payload
+    for relative, payload in changes.items():
         write_atomic(safe(dest, relative), payload)
     save(ledger, {k: digest(v) for k, v in files.items()})
 
@@ -779,16 +784,23 @@ def vault(unity, target, documents):
     if previous is not None and previous.get("unity_project_root") != str(unity):
         raise ValueError("Vault belongs to a different Unity project")
     old = previous.get("files", {}) if previous else {}
-    for relative in old.keys() | documents.keys():
+    payloads = {relative: text.encode() for relative, text in documents.items()}
+    hashes = {relative: digest(payload) for relative, payload in payloads.items()}
+    changes = {}
+    for relative in sorted(old.keys() | payloads.keys()):
         path = safe(target, relative)
-        if path.exists() and (relative not in old or digest(path.read_bytes()) != old[relative]):
-            raise ValueError(f"Unowned or modified Vault file; preserved: {relative}")
-    for relative, text in documents.items():
-        write_atomic(safe(target, relative), text.encode())
-    for relative in old.keys() - documents.keys():
+        current_hash = None
+        if path.exists():
+            current_hash = digest(path.read_bytes())
+            if relative not in old or current_hash != old[relative]:
+                raise ValueError(f"Unowned or modified Vault file; preserved: {relative}")
+        if relative in payloads and current_hash != hashes[relative]:
+            changes[relative] = payloads[relative]
+    for relative, payload in changes.items():
+        write_atomic(safe(target, relative), payload)
+    for relative in sorted(old.keys() - payloads.keys()):
         safe(target, relative).unlink(missing_ok=True)
-    save(owner, {"unity_project_root": str(unity),
-                 "files": {relative: digest(text.encode()) for relative, text in documents.items()}})
+    save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
 def open_booth():
