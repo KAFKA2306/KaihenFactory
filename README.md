@@ -1,15 +1,12 @@
 # KaihenFactory
+
 ![Uploading image.png…]()
 
-## 改変は、選ぶだけ。
+**Unityを開かずに、次のコーデを選ぶ。**
 
-買った衣装から、次のお気に入りを。
+BOOTHで買ったアバターや衣装、髪型、アクセサリーを画像で選び、まとめて改変するVRChat向けのツールです。
 
-Unityを開かずに、BOOTHのアバター・衣装・髪型・アクセサリーを画像で選ぶ。お気に入りのコーデをまとめて改変し、Uploadの準備まで自動化するVRChat向けローカルツールです。
-
-- 購入したアイテムを画像で見渡し、眠っている衣装を活用。
-- 複数のコーデをまとめて保存し、繰り返しのUnity操作を削減。
-- 購入資産・改変履歴・設定は端末内に保持。外部への収集・送信なし。
+試したいコーデをいくつか保存しておけば、Prefabの生成とアップロード設定を一括で処理します。購入したデータや改変履歴は外部に送信しません。
 
 ## 使い方
 
@@ -19,20 +16,20 @@ cd KaihenFactory
 mise run select
 ```
 
-初回はmise、BOOTHの保存フォルダ、既存のVRChat Unityプロジェクト、空のObsidian Vaultが必要です。対応版のVPM依存は [unity/package.json](unity/package.json) を参照してください。
+初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。あらかじめmiseと[対応するVPMパッケージ](unity/package.json)を導入してください。
 
-1. **選ぶ** — 画像からコーデを選択し、取り込み済みPrefabと対応を確認して保存。
-2. **まとめて改変** — Unityを閉じ、「Run pending selections」または `mise run kaihen` を実行。Prefab VariantとCAU設定を生成します。
-3. **着て遊ぶ** — Unityで外見・設定を確認し、自分でCAUからUpload。改変結果はObsidianで閲覧できます。
+1. 商品画像からコーデを選ぶ。取り込み済みのPrefabを指定し、衣装の対応を確認して保存する。
+2. Unityを閉じて「Run pending selections」を押すか、`mise run kaihen` を実行する。
+3. Unityで見た目と設定を確認し、CAUから自分でアップロードする。
 
-既存ソースの更新は `git pull`。Unity Hub標準配置以外では、ローカルの `config.json` に `unity_editor` の絶対パスを設定してください。
+改変結果はObsidianで確認できます。`mise run sync` で資産一覧、`mise run vault` でVaultを更新します。
+
+更新は `git pull` で行います。Unity Hubの標準配置以外では、`config.json` の `unity_editor` にUnity実行ファイルの絶対パスを指定してください。
 
 ## 開発状況
 
-開発中。現在は対応確認済み・導入済みPrefabから、新規の非公開Windowsアバターを生成する範囲に対応しています。資産の自動取り込み、非対応衣装の変換、標準調整の自動化、既存アバターの更新、他Platform、Upload結果の自動追跡、コーデ提案、VPM配布は今後の実装対象です。購入記録・商品IDは未確認。ZIPは展開しません。
+開発中です。現在の実装は、取り込み済みの対応衣装を使った、新規の非公開WindowsアバターのPrefab Variant生成とCAU設定に対応しています。
 
-`mise run sync` でローカル台帳、`mise run vault` でObsidian Vaultを更新できます。
+資産の自動取り込み、非対応衣装の変換、標準調整、既存アバターの更新、他プラットフォーム、アップロード結果の自動追跡、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認で、ZIPの展開には対応していません。
 
-UnityとVRChat SDKの導入は必要です。最終確認とUploadは本人が行います。
-
-[MISSION：目的・仕様・実行契約](MISSION.md)
+[詳しい仕様と開発方針](MISSION.md)
