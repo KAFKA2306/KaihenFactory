@@ -11,7 +11,8 @@ union all
 select 'wiki/avatars.md', '# Avatar status' || chr(10) || chr(10) ||
     'CAU registration is not Upload confirmation.' || chr(10) ||
     coalesce((select string_agg('- ' || regexp_replace(selection_id, '[^0-9a-f-]', '', 'g') || ': ' ||
-        case when state = 'upload_confirmed_manual' then 'User-confirmed upload; ' || blueprint_id
+        case when state = 'upload_confirmed_cau' then 'CAU-confirmed upload; ' || blueprint_id
+             when state = 'upload_confirmed_manual' then 'User-confirmed upload; ' || blueprint_id
              when state = 'output_missing' then 'Output missing or GUID changed'
              when state = 'cau_registered' then 'CAU registered; upload unverified'
              when state = 'pending' then 'pending' else 'not accepted' end,
