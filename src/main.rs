@@ -515,7 +515,7 @@ impl eframe::App for App {
 
                     });
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH library").on_hover_text("Open the library; start Auto DL in Chrome.")).clicked() {
+                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH library")).on_hover_text("Open the library; start Auto DL in Chrome.").clicked() {
                         match self.start_task("booth", &[]) {
                             Ok(()) => self.status = "Opening BOOTH library...".into(),
                             Err(e) => self.status = e,
