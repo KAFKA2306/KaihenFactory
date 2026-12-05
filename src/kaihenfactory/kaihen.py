@@ -392,13 +392,15 @@ def refresh_locked(booth, unity, data, target):
                 columns = [column[0] for column in cursor.description]
                 catalog[name] = [dict(zip(columns, row)) for row in cursor.fetchall()]
             documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
-        write_atomic(data / "catalog.json", json.dumps(
+        payload = json.dumps(
             catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
-        ).encode())
+        ).encode()
+        # Preserve the last published GUI catalog if Vault ownership or publication fails.
+        vault(unity, target, documents)
+        write_atomic(data / "catalog.json", payload)
         # Retire only the derived legacy cache, after publication succeeds.
         safe(sources, "packages.ndjson").unlink(missing_ok=True)
-        print(f"done: {len(catalog['products'])} saved folders")
-        vault(unity, target, documents)
+        print(f"done: {sum(p['saved'] is True for p in catalog['products'])} saved folders")
 
 
 PACKAGE = "com.kaihenfactory.avatar"
