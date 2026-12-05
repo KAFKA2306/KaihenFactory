@@ -142,6 +142,37 @@ def completed_batch(unity, response, attempt):
     return result
 
 
+def cancel_pending(unity, data, selection_id):
+    id_ = identity({"selection_id": selection_id})
+    requests = safe(unity, ".kaihenfactory/requests")
+    rows = history_rows(requests)
+    originals = [row for row in rows if row.get("selection_id") == id_]
+    if len(originals) != 1 or originals[0].get("decision") != "accepted":
+        raise ValueError("Choose an accepted selection")
+    successors = [row for row in rows if row.get("supersedes_selection_id") == id_
+                  and row.get("decision") in ("accepted", "cancelled")]
+    if successors:
+        if len(successors) == 1 and successors[0]["decision"] == "cancelled":
+            print("noop: selection already cancelled")
+            return
+        raise ValueError("Selection already superseded; refresh catalog")
+    active = safe(data, "active-attempt.json")
+    if active.exists() and read_json(active).get("selection_id") == id_:
+        raise ValueError("Recover interrupted operation before cancelling")
+    for relative in (f".kaihenfactory/results/{id_}.json",
+                     f"Assets/KaihenFactory/Prefabs/{id_}.prefab",
+                     f"Assets/Uploader/KaihenFactory/{id_}.asset"):
+        if safe(unity, relative).exists() or safe(unity, relative + ".meta").exists():
+            raise ValueError("Generated or partial output exists; preserve it")
+    if any(event.get("selection_id") == id_ and event.get("event_type") == "upload"
+           for event in history_rows(safe(unity, ".kaihenfactory/events"))):
+        raise ValueError("Upload history exists; preserve the selection")
+    cancel_id = str(uuid.uuid4())
+    save(safe(requests, cancel_id + ".json"), {**originals[0], "selection_id": cancel_id,
+         "origin": "manual", "decision": "cancelled", "supersedes_selection_id": id_})
+    print("done: cancelled", id_)
+
+
 def run(booth, unity, data):
     import datetime as dt
     active = safe(data, "active-attempt.json")
@@ -169,8 +200,10 @@ def run(booth, unity, data):
         elif read_json(result).get("request_hash") != old["request_hash"]:
             problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
         active.unlink()
-    accepted = [r for r in history_rows(safe(unity, ".kaihenfactory/requests")) if r.get("decision") == "accepted"]
-    superseded = {r.get("supersedes_selection_id") for r in accepted}
+    requests = history_rows(safe(unity, ".kaihenfactory/requests"))
+    accepted = [r for r in requests if r.get("decision") == "accepted"]
+    superseded = {r.get("supersedes_selection_id") for r in requests
+                  if r.get("decision") in ("accepted", "cancelled")}
     failed = False
     deployed = False
     changed = False
@@ -313,7 +346,9 @@ if __name__ == "__main__":
                 deploy(unity, data)
                 print("done: local Unity extension installed")
                 raise SystemExit(0)
-            if args not in ([], ["sync"], ["vault"]):
+            if len(args) == 2 and args[0] == "cancel":
+                cancel_pending(unity, data, args[1])
+            elif args not in ([], ["sync"], ["vault"]):
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data)

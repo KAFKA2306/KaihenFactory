@@ -17,6 +17,7 @@ select 'wiki/avatars.md', '# Avatar status' || chr(10) || chr(10) ||
              when state = 'output_missing' then 'Output missing or GUID changed' || coalesce('; previous ID: ' || blueprint_id, '')
              when state = 'cau_registered' then 'CAU registered; upload unverified'
              when state = 'stopped' then 'Stopped; see [[wiki/issues]]'
+             when state = 'cancelled' then 'Cancelled; original selection preserved'
              when state = 'pending' then 'pending' else 'not accepted' end,
         chr(10) order by selection_id, platform) from {{ ref('mart_uploads') }}), '') || chr(10)
 union all

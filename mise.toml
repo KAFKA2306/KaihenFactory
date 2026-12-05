@@ -20,6 +20,10 @@ run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py boot
 description = "Generate variants and CAU settings from accepted prefabs"
 run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py"
 
+[tasks.cancel]
+description = "Cancel an ungenerated selection while preserving its history"
+run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py cancel"
+
 [tasks.install]
 description = "Update local Unity extension while Unity is closed"
 run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py install"
