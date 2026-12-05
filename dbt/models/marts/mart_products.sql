@@ -12,11 +12,12 @@ with successful as (
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
 ), unique_prefabs as (
-    select product_key, first(struct_pack(guid := guid, source := source, sha256 := sha256)) as binding
-    from (select distinct * from current_prefabs)
+    select candidate.product_key,
+        first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256)) as binding
+    from (select distinct * from current_prefabs) as candidate
     where not exists (select 1 from packages bad
-        where bad.product_key = current_prefabs.product_key and bad.inspection_error is not null)
-    group by product_key having count(*) = 1
+        where bad.product_key = candidate.product_key and bad.inspection_error is not null)
+    group by candidate.product_key having count(*) = 1
 ), current_combinations as (
     select distinct r.avatar_product_key, r.avatar_prefab_guid, r.avatar_package, r.items
     from successful r
