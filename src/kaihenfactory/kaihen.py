@@ -273,8 +273,29 @@ def vault(unity, target, data):
                  "files": {relative: digest(text.encode()) for relative, text in documents.items()}})
 
 
+def open_booth():
+    import webbrowser
+    config_path = ROOT / "config.json"
+    if config_path.is_file():
+        config = read_json(config_path)
+        raw = config.get("paths", {}).get("BOOTH_ROOT")
+        if isinstance(raw, str) and Path(raw).is_absolute():
+            root = Path(raw).resolve(strict=True)
+            extension = safe(root, "b7858580/BOOTH_Auto_DL_V1/BOOTH Auto DL V1")
+            if (extension / "popup.html").is_file() and (extension / "manifest.json").is_file():
+                print("Auto DL extension folder:", extension)
+                print("Load this folder in Chrome Extensions if not already installed.")
+    print("Open BOOTH Library Manager and use Auto DL in the signed-in Chrome library tab.")
+    if not webbrowser.open("https://booth.pm/library", new=2):
+        raise RuntimeError("Open https://booth.pm/library in Chrome")
+    print("After downloads finish, run: mise run sync")
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["booth"]:
+            open_booth()
+            raise SystemExit(0)
         booth, unity, target = paths()
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)

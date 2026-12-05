@@ -10,6 +10,11 @@ run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python sr
 [tasks.select]
 description = "Open the local avatar combination selector"
 run = "cargo run --release"
+env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
+
+[tasks.booth]
+description = "Open BOOTH library for the installed Auto DL extension"
+run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py booth"
 
 [tasks.kaihen]
 description = "Generate variants and CAU settings from accepted prefabs"
