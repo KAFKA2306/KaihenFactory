@@ -27,6 +27,7 @@ with requests as (
     ) = 1
 ), joined as (
     select r.selection_id, r.platform, r.avatar_name, r.decision,
+        coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload')) as unconfirmed_outfit,
         r.decision = 'accepted' and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
         result.current_cau_present is not true as cau_missing,
@@ -52,6 +53,7 @@ where r.is_current
             then case when cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
         when registered and historical_upload then 'upload_review_required'
         when registered then 'cau_registered'
+        when decision = 'accepted' and unconfirmed_outfit then 'compatibility_unconfirmed'
         when decision = 'accepted' and issue_id is not null then 'stopped'
         when decision = 'accepted' then 'pending'
         else decision end as state
@@ -64,6 +66,7 @@ select selection_id, platform, avatar_name, state, output_prefab_guid, upload_se
             then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
          when state = 'upload_review_required' and registered
             then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
+         when state = 'compatibility_unconfirmed' then '対応未確認の旧予約です。取り消して対応衣装を選び直してください。'
          when decision = 'accepted' and not coalesce(registered, false) then symptom
     end as stop_reason,
     case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id

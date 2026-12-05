@@ -26,6 +26,7 @@ select 'wiki/avatars.md', '# アバターの改変・アップロード状況' |
              when state = 'upload_review_required' then '以前はアップロード済み、現在の成果または依存資産は要確認' || coalesce('; ' || blueprint_id, '')
              when state = 'output_missing' then 'PrefabまたはCAU設定の欠損・変更' || coalesce(' / 以前のID: ' || blueprint_id, '')
              when state = 'cau_registered' then 'CAU登録済み・アップロード未確認'
+             when state = 'compatibility_unconfirmed' then '衣装の対応未確認・予約の取消が必要'
              when state = 'stopped' then '停止（[[wiki/issues]]）'
              when state = 'cancelled' then '取り消し済み（履歴保持）'
              when state = 'pending' then '未処理' else '未採用' end || chr(10) || '  - 選択ID: ' || regexp_replace(selection_id, '[^0-9a-f-]', '', 'g') ||

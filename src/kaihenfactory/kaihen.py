@@ -764,14 +764,12 @@ def job_for(row):
         raise ValueError("Invalid item list")
     avatar_only = (not items and row.get("compatibility_source") == "avatar_only"
                    and row.get("compatibility_confirmed") is False)
-    structural_preview = (row.get("compatibility_source") == "structural_preview"
-                          and row.get("compatibility_confirmed") is False)
-    if structural_preview and (not items or not isinstance(row.get("avatar_package"), dict)
-                               or any(not isinstance(i.get("package"), dict) for i in items)):
-        raise ValueError("Preview requires exact saved package references")
+    if items and (row.get("compatibility_confirmed") is not True
+                  or row.get("compatibility_source") not in ("manual", "previous_upload")):
+        raise ValueError("対応未確認の衣装です。予約を取り消して選び直してください")
     if (row.get("platforms") != ["windows"] or row.get("visibility") != "private" or row.get("upload_mode") != "new"
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
-        or (not avatar_only and row.get("compatibility_confirmed") is not True and not structural_preview) or not guid(row.get("avatar_prefab_guid"))
+        or (not avatar_only and row.get("compatibility_confirmed") is not True) or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only) or (items and row.get("compatibility_source") == "avatar_only")
         or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
@@ -781,8 +779,7 @@ def job_for(row):
         raise ValueError("Duplicate or self-referential outfit")
     return {"selection_id": identity(row),
             "request_hash": request_hash(row),
-            "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
-            "structural_preview": structural_preview}
+            "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
 
 
 def completed_batch(unity, response, attempt):
@@ -878,15 +875,20 @@ def run(booth, unity, data):
         stage = "入力確認"
         unity_log = None
         try:
-            job = job_for(row)
             output, cau = output_paths(id_)
             if result_path.exists():
                 result = read_json(result_path)
-                if (result.get("request_hash") != job["request_hash"] or result.get("state") != "cau_registered"
+                if (result.get("request_hash") != request_hash(row) or result.get("state") != "cau_registered"
                     or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
                     or not current_cau_present(unity, result)):
                     raise ValueError("Recorded output changed or missing; reconcile manually")
                 continue
+            if row.get("items") and (row.get("compatibility_confirmed") is not True
+                    or row.get("compatibility_source") not in ("manual", "previous_upload")):
+                print("stopped:", id_, "対応未確認の旧予約です。取り消して選び直してください", file=sys.stderr)
+                failed = True
+                continue
+            job = job_for(row)
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
