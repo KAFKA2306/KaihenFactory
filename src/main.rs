@@ -810,9 +810,13 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.hyperlink_to("BOOTHライブラリを開く", "https://booth.pm/library");
-                ui.hyperlink_to("一括ダウンロードの使い方（任意）", "https://note.com/emq_vrc/n/ne6870e4adcb1");
+                ui.hyperlink_to("無料ダウンロード履歴", "https://accounts.booth.pm/library/free_downloads");
+                ui.menu_button("一括取得ツール（任意）", |ui| {
+                    ui.hyperlink_to("Auto DL：導入手順", "https://note.com/emq_vrc/n/ne6870e4adcb1");
+                    ui.hyperlink_to("Free Downloader：作者の説明", "https://zenn.dev/yuhineru/articles/booth-free-collector-design");
+                });
             });
-            ui.label("Library Managerに商品を追加すると自動で一覧を更新します。Auto DLを使う場合はChromeで操作してください。");
+            ui.label("Library Managerに追加された無料・有料資産を自動で取り込みます。");
             if self.child.is_some() {
                 ui.label("処理中。追加された商品は処理後に同期します。");
             } else if self.booth_db_changed_at.is_some() || booth_changed {
