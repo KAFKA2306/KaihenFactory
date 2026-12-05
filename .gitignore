@@ -23,14 +23,13 @@
 !/src/kaihenfactory/**/*.py
 !/unity/
 !/unity/package.json
-!/unity/Editor.meta
 !/unity/Editor/
 !/unity/Editor/**/
 !/unity/Editor/**/*.cs
 !/unity/Editor/**/*.asmdef
-!/unity/Editor/**/*.meta
 
 # Local data must remain excluded even inside an allowed source directory.
+*.meta
 **/config.json
 **/.env*
 **/.kaihenfactory/
