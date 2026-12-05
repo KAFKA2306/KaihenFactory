@@ -1,6 +1,6 @@
 # MISSION
 
-BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像を見てコーデを選び、VRChatで使えるアバターを作れるようにする。持っている商品や過去の改変、好みに合わせて次のコーデも提案する。
+購入済みのBOOTH資産から画像でコーデを選ぶだけで、VRChatで使えるアバターを作れるようにする。資産探索・取り込み・改変・CAUへの引き渡し・履歴整理は自動化し、利用者は組み合わせの選択と公開前の確認に集中できるようにする。所有資産・過去の改変・好みを次のコーデ提案に再利用する。
 
 [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
 
@@ -36,7 +36,7 @@ BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する�
 
 ## dbt / DuckDB
 
-PythonはBOOTH・Unityのファイル（.unitypackageのpathname・asset・asset.meta、.meta、YAMLを含む）・manifest・履歴を、C#はEditorでのみ確定できるPrefabの型・継承・入れ子・MonoScript型・GlobalObjectId・変更可能なプロパティを抽出する。products（packagesを含む）、assets、prefabs、CAU設定、requests、results、eventsを取得元・相対パス・識別子・入力SHA-256付きNDJSONとして原子的に出力する。フィールド定義の正本はdbtのstagingとし、未実装のモデルは下記の粒度・必須情報を満たす。欠損はNULL、取得失敗は原因を返す。相対パス・サイズ・mtime・取得可能ならファイルIDで差分判定し、変更分だけハッシュ・抽出する。実行対象の内容は直前に確定する。消失ファイルは現行台帳から除外し履歴を保持する。結合・分類・差分・適用可否・文書生成はdbt SQLに集約する。
+PythonはBOOTH・Unityのファイル（.unitypackageのpathname・asset・asset.meta、.meta、YAMLを含む）・manifest・履歴を、C#はEditorでのみ確定できるPrefabの型・継承・入れ子・MonoScript型・GlobalObjectId・変更可能なプロパティを抽出する。products（packagesを含む）、assets、prefabs、CAU設定、requests、results、eventsを取得元・相対パス・識別子・入力SHA-256付きNDJSONとして原子的に出力する。フィールド定義の正本はdbtのstagingとし、未実装のモデルは下記の粒度・必須情報を満たす。欠損はNULL、取得失敗は原因を返す。相対パス・サイズ・mtime・取得可能ならファイルIDで差分判定し、変更分だけハッシュ・抽出する。実行対象の内容は直前に確定する。消失ファイルは現行台帳から除外し履歴を保持する。結合・分類・差分・適用可否・文書生成はdbt SQLに集約する。Pythonは依存資産の記録ハッシュと現行ハッシュを取得し、照合結果はstg_local__eventsで算出する。選択の現行性はstg_local__requestsのis_currentをSQLの共通定義とする。ファイルの安全性・操作直前の入力確認は実行境界に残す。
 
 Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に限る。選択0件でも必要ならスキャンし、未解決情報はEditor終了後にスキャン→dbt再計画→実行する。結果は入力更新識別子に結ぶ。
 
