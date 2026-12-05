@@ -41,6 +41,8 @@ struct App {
     child: Option<Child>,
     ready: bool,
     retry_at: Option<Instant>,
+    watch_at: Instant,
+    watch_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
     status: String,
     search: String,
     avatar: Option<String>,
@@ -68,7 +70,7 @@ impl App {
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, products: vec![], uploads: vec![], child: None,
-            ready: false, retry_at: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
+            ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -83,9 +85,11 @@ impl App {
             .map_err(|e| e.to_string())?;
         self.products = c.products;
         self.uploads = c.uploads;
-        self.avatar = None;
-        self.items.clear();
-        self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
+        if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
+            self.avatar = None; self.avatar_guid.clear(); self.compatible = false;
+        }
+        self.items.retain(|k| self.products.iter().any(|p| &p.product_key == k));
+        self.item_guids.retain(|k, _| self.items.contains(k));
         Ok(())
     }
 
@@ -97,6 +101,7 @@ impl App {
             "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1], "OBSIDIAN_VAULT_ROOT": self.paths[2]
         });
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
+        self.watch_state = Some(history_stamp(&self.paths[1])?);
         self.child = Some(Command::new("mise").args(["run", "sync"]).current_dir(&self.root)
             .spawn().map_err(|e| format!("Cannot start mise: {e}"))?);
         self.status = "Refreshing local catalog...".into();
@@ -123,6 +128,25 @@ impl App {
         atomic_json(&path, &request, false)?;
         Ok(format!("Saved {} {id}", if accepted { "accepted selection" } else { "draft" }))
     }
+}
+
+fn history_stamp(project: &str) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
+    let mut rows = Vec::new();
+    for directory in [".kaihenfactory/requests", ".kaihenfactory/results", ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs"] {
+        let entries = match fs::read_dir(Path::new(project).join(directory)) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if !matches!(path.extension().and_then(|x| x.to_str()), Some("json" | "prefab" | "meta")) { continue; }
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.is_file() { rows.push((path, meta.len(), meta.modified().map_err(|e| e.to_string())?)); }
+        }
+    }
+    rows.sort();
+    Ok(rows)
 }
 
 fn pick_prefab(project: &str) -> Result<Option<String>, String> {
@@ -163,11 +187,29 @@ impl eframe::App for App {
                 if let Err(e) = self.refresh() { self.status = e; }
             } else { ctx.request_repaint_after(Duration::from_millis(300)); }
         }
+        if self.watch_at.elapsed() >= Duration::from_secs(2) {
+            self.watch_at = Instant::now();
+            if self.ready && self.child.is_none() && self.retry_at.is_none() {
+                match history_stamp(&self.paths[1]) {
+                    Ok(stamp) if self.watch_state.as_ref() != Some(&stamp) => {
+                        if let Err(e) = self.refresh() { self.status = e; }
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("KaihenFactory");
             ui.label(&self.status);
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
-            ui.label(format!("CAU registered: {} | Upload not yet verified", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count()));
+            ui.label(format!("CAU waiting: {} | User-confirmed uploads: {}", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            egui::CollapsingHeader::new("Avatar status").show(ui, |ui| {
+                for row in &self.uploads {
+                    ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
+                }
+            });
             ui.add_enabled_ui(self.child.is_none() && !self.config_error, |ui| {
                 for i in 0..3 {
                     ui.horizontal(|ui| {
@@ -175,7 +217,7 @@ impl eframe::App for App {
                         ui.label(if self.paths[i].is_empty() { "Not selected" } else { &self.paths[i] });
                         if ui.button("Choose").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                self.retry_at = None;
+                                self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.products.clear(); self.uploads.clear(); self.ready = false;
                                 self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;

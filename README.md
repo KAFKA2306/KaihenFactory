@@ -33,3 +33,5 @@ mise run select
 資産の自動取り込み、非対応衣装の変換、標準調整、既存アバターの更新、他プラットフォーム、アップロード結果の自動追跡、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認で、ZIPの展開には対応していません。
 
 [詳しい仕様と開発方針](MISSION.md)
+
+Upload後はContent Managerで現行Windows版を確認し、Unityの生成済みCAU設定を選択して `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。既存導入先の拡張更新はUnityを閉じて `mise run install`。手動確認はSDK通知とは区別します。GUIは履歴と生成Prefabの更新を検知してローカル台帳・管理済みVaultを更新します。依存資産変更の追跡とSDK通知による自動確定は未実装です。
