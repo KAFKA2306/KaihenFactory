@@ -4,7 +4,7 @@
 
 **Unityを開かずに、次のコーデを選ぶ。**
 
-BOOTHで買ったアバターや衣装、髪型、アクセサリーを画像で選び、まとめて改変するVRChat向けのツールです。選んだコーデのPrefab生成とアップロード設定を一括で行い、CAUでまとめてアップロードできます。購入資産や改変履歴は端末内に保存します。
+BOOTHで買った衣装や髪型を、アバターの商品画像と見比べながら選べます。気に入った組み合わせを保存すると、KaihenFactoryがPrefabの作成とCAUのアップロード設定をまとめて行います。Unityで見た目を確認したら、CAUから一括アップロードできます。購入したファイルや改変履歴は端末内に保存します。
 
 ## 使い方
 
@@ -16,22 +16,22 @@ mise run select
 
 事前にmiseと[対応するVPMパッケージ](unity/package.json)を導入してください。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
 
-1. 商品画像からコーデを選びます。Prefab候補が一つの場合は自動で指定します。過去にUpload成功した同じ順序・同じパッケージ版の組み合わせが一意なら再選択し、互換性の再入力は不要です。新しい組み合わせも、購入パッケージのPrefabが確定していれば「Prepare preview」で準備できます。配布元のModular Avatar設定で衣装の全ボーンが選択アバターの骨格へ解決できる場合に限り生成します。それ以外は対応を確認し、候補が複数ならPrefabを指定します。Avatar Nameは省略できます。
+1. 商品画像からコーデを選びます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
-3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新し、Unityの `Tools > KaihenFactory > Select pending CAU settings` で未完了の設定をまとめて選びます。CAUのInspectorで対象・公開設定・Windowsを確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押すと連続アップロードが始まります。CAUの一時アップロード対象も確認してください。中断後は、結果が不明なものをContent Managerで確認してから同じ手順で再開します。
-4. CAU 0.3.12の処理結果を自動で記録します。記録できなかった場合だけ、Content ManagerでWindows版を確認し、生成済みのCAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
+3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
+4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
-改変履歴とアップロードの確認結果はObsidianで閲覧できます。GUIのIssues and resolutionsから問題・実際に確認した解決方法を記録でき、dbtが `wiki/issues.md` に発生件数・状態・対処を反映します。
+改変履歴やアップロード状況はObsidianで見られます。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
 
 ## 対応範囲
 
-開発中です。現在は取り込み済みの対応衣装を使った、新規の非公開WindowsアバターのPrefab Variant生成、CAU設定の生成・未完了設定の一括選択、アップロード結果の自動記録（CAU 0.3.12限定）と手動確認に対応する実装があります。Unityでの実動作は未確認です。
+開発中です。現在の実装は、対応衣装を使ったWindows向けの新規非公開アバターが対象です。Prefab Variantの作成、CAU設定の作成と未完了分の一括選択、アップロード結果の記録（自動記録はCAU 0.3.12のみ）を実装しています。Unityでの実動作はまだ確認できていません。
 
 選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、依存資産の変更追跡、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
 
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
-対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。初回の自動Previewは配布元設定を変更せず、全衣装ボーンが解決できない場合に停止します。見た目の適合を自動保証するものではありません。
+対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。「Prepare preview」は配布元の設定を変更しません。衣装の全ボーンが選んだアバターの骨格に対応している場合だけ生成します。見た目が合っているかはUnityで確認してください。
 
 ## 未導入のPrefabを取り込む
 

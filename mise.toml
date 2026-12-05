@@ -3,6 +3,7 @@ uv = "latest"
 rust = "stable"
 
 [tasks.sync]
+alias = ["dbt", "vault"]
 description = "Refresh local catalog and Obsidian Vault through dbt"
 run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py sync"
 
@@ -10,17 +11,9 @@ run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python sr
 description = "Open the local avatar combination selector"
 run = "cargo run --release"
 
-[tasks.dbt]
-description = "Alias for local catalog refresh"
-depends = ["sync"]
-
 [tasks.kaihen]
 description = "Generate variants and CAU settings from accepted prefabs"
 run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py"
-
-[tasks.vault]
-description = "Alias for local catalog and Vault refresh"
-depends = ["sync"]
 
 [tasks.install]
 description = "Update local Unity extension while Unity is closed"
