@@ -11,17 +11,6 @@ uv_run = "uv run --python 3.12 --no-project"
 dbt_dependency = '--with "dbt-duckdb>=1.9,<2"'
 cli = "python src/kaihenfactory/kaihen.py"
 
-[tasks.dbt]
-alias = ["sync", "vault"]
-description = "Build DuckDB, publish Obsidian Vault and update GUI catalog"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
-
-[tasks.select]
-alias = ["default"]
-description = "Open KaihenFactory (default)"
-run = "cargo run --release"
-env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
-
 [tasks.setup]
 description = "First-time Windows setup: install missing desktop dependencies and open KaihenFactory"
 run = "echo Run mise run select on non-Windows systems"
@@ -29,9 +18,20 @@ run_windows = '''
 powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; foreach ($id in @('Unity.UnityHub', 'Obsidian.Obsidian', 'anatawa12.vrc-get')) { winget list --id $id --exact --source winget --accept-source-agreements --disable-interactivity | Out-Null; if ($LASTEXITCODE -ne 0) { winget install --id $id --exact --source winget --accept-source-agreements --accept-package-agreements --no-upgrade; if ($LASTEXITCODE -ne 0) { throw ('Install failed: ' + $id + ' (' + $LASTEXITCODE + ')') } } }; $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links')) -join ';'; & mise run select; exit $LASTEXITCODE }"
 '''
 
+[tasks.select]
+alias = ["default"]
+description = "Open KaihenFactory (default)"
+run = "cargo run --release"
+env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
+
 [tasks.booth]
 description = "Open BOOTH library; start downloads in the browser"
 run = "{{ vars.uv_run }} {{ vars.cli }} booth"
+
+[tasks.dbt]
+alias = ["sync", "vault"]
+description = "Build DuckDB, publish Obsidian Vault and update GUI catalog"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
 
 [tasks.kaihen]
 description = "Generate variants and CAU settings from accepted prefabs"
@@ -41,10 +41,10 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }}"
 description = "Cancel an ungenerated selection while preserving its history"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel"
 
-[tasks.install]
-description = "Update local Unity extension while Unity is closed"
-run = "{{ vars.uv_run }} {{ vars.cli }} install"
-
 [tasks.import]
 description = "List package prefabs or import selected prefab dependencies locally"
 run = "{{ vars.uv_run }} {{ vars.cli }} import"
+
+[tasks.install]
+description = "Update local Unity extension while Unity is closed"
+run = "{{ vars.uv_run }} {{ vars.cli }} install"
