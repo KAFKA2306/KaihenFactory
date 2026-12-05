@@ -61,7 +61,7 @@ PowerShellを開き、以下をまとめてコピーして実行します。必�
 
 - [BOOTH Library Manager](https://booth.pm/announcements/893)を導入し、ログインして保存先を設定します。
 - [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。
-- [ALCOM](https://vrc-get.anatawa12.com/alcom/)またはVCCでVPMリポジトリを登録します。[必要版](unity/package.json)：[VRChat公式](https://vrchat.github.io/packages-official/)（通常は標準搭載）、[Modular Avatar・NDMF](https://modular-avatar.nadena.dev/ja/docs/intro)、[AAO・CAU](https://vpm.anatawa12.com/)、[LAC](https://lac.limitex.dev/ja/docs/installation/)、[Light Limit Changer](https://azukimochi.github.io/vpm-repos/)、[Floor Adjuster](https://vpm.narazaka.net/index.html)。
+- VPMは[vrc-get公式CLI](https://github.com/vrc-get/vrc-get#commands)で自動復元します。必要版は[unity/package.json](unity/package.json)。Unityを閉じて起動してください。既存の管理外プロジェクトは自動変更しません。
 
 GUIでBOOTH Library Managerの保存先を指定すると自動同期します。作業データの親フォルダは自動設定されます。Unity・DB・Vaultは同じ場所に並びます（既定の作業名の場合）：
 
