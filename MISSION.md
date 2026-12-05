@@ -1,6 +1,6 @@
 # MISSION
 
-BOOTHで購入したアバター・衣装・髪型・アクセサリーから、画像を見て組み合わせを選ぶだけで、VRChatで使える改変済みアバターを増やせるようにする。所有資産・改変履歴・好みから次の組み合わせも提案する。
+BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像を見てコーデを選び、VRChatで使えるアバターを作れるようにする。持っている商品や過去の改変、好みに合わせて次のコーデも提案する。
 
 [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
 
@@ -8,8 +8,8 @@ BOOTHで購入したアバター・衣装・髪型・アクセサリーから、
 
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
 2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。
-3. 「未処理をすべて実行」または `mise run kaihen` で、採用済みの未処理の選択を一括処理する。必要な資産を特定し、Unity Batchmodeで取り込み・Prefab Variant生成・衣装適用・CAU設定を行う。
-4. 利用者がUnity Editorで外見・動作・公開設定を確認し、最新の台帳から未完了のCAU設定を一括選択する。サインイン済みのCAUのInspectorから一度Uploadを開始すると、CAUが対象アバターを連続して自動Uploadする。
+3. 「未処理をすべて実行」または `mise run kaihen` で改変をまとめて実行する。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
+4. 利用者はUnity Editorで見た目、動作、公開設定を確認し、アップロードが済んでいないCAU設定をまとめて選ぶ。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
 
 完成とは、選択した資産を適用したAvatarがVRChatのAvatarsメニューで利用でき、BOOTHの商品ID、入力・出力Prefab GUID、AvatarUploadSetting、Blueprint ID、指定した全PlatformのUpload成功結果を同じ選択から参照できること。画像付きの手動選択・条件指定・定期提案は同じ実行経路を使う。
