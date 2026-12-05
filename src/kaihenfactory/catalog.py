@@ -107,6 +107,8 @@ def fail_walk(error):
 
 
 def extract(booth, sources):
+    from unitypackage import list_prefabs
+    import tarfile
     products, packages = [], []
     previous = sources / "packages.ndjson"
     old = {}
@@ -144,7 +146,18 @@ def extract(booth, sources):
                 after = file.stat()
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
                     raise RuntimeError("A package changed during extraction; retry")
+            if old_row.get("sha256") == digest and "prefabs" in old_row and not old_row.get("inspection_error"):
+                prefabs, error = old_row["prefabs"], None
+            else:
+                try:
+                    prefabs, error = list_prefabs(file), None
+                except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
+                    prefabs, error = [], str(exc)
+            after = file.stat()
+            if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
+                raise RuntimeError("A package changed during inspection; retry")
             packages.append({
+                "prefabs": prefabs, "inspection_error": error,
                 "product_key": key, "package_path": relative, "sha256": digest,
                 "source": file.relative_to(booth).as_posix(), "identity": identity,
             })
@@ -235,6 +248,9 @@ def refresh_locked(booth, unity, data):
             """)
             names = [column[0] for column in cursor.description]
             products = [dict(zip(names, row)) for row in cursor.fetchall()]
+            cursor = db.execute("select product_key, source, sha256, prefabs, inspection_error from main.mart_unitypackages order by product_key, source")
+            names = [column[0] for column in cursor.description]
+            packages = [dict(zip(names, row)) for row in cursor.fetchall()]
             cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
             names = [column[0] for column in cursor.description]
             uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
@@ -242,7 +258,7 @@ def refresh_locked(booth, unity, data):
             names = [column[0] for column in cursor.description]
             issues = [dict(zip(names, row)) for row in cursor.fetchall()]
         write_atomic(data / "catalog.json", json.dumps(
-            {"schema_version": 1, "products": products, "uploads": uploads, "issues": issues},
+            {"schema_version": 1, "products": products, "packages": packages, "uploads": uploads, "issues": issues},
             ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode())
         print(f"done: {len(products)} saved folders")
