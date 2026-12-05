@@ -127,7 +127,7 @@ GUIの「改変・アップロード状況」とObsidianで結果を確認でき
 手動で商品一覧・dbt・Obsidianを同期する場合：
 
 ```powershell
-mise run dbt
+mise run sync
 ```
 
 全コマンドを確認する場合：

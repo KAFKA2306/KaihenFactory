@@ -56,7 +56,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。選択保存は共通処理とし、「追加のみ」はUnityを起動しない。改変・再開は `kaihen --review` で改変と同期の成功後に未Upload分の対話型Editorを開く。起動不能・起動中は手動入口を案内する。保存後はアバターを保持し、衣装と名称をクリアする。Prefab未指定時は候補一覧を開く。衣装0件でも改変元Prefabの標準調整・CAU登録を行い、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。衣装未選択時はdbtで現行パッケージとの一致を確認したアップロード済みコーデも復元できる。復元は未保存の画面選択に限り、保存・改変・Uploadを開始しない。選択欄から衣装を直接外せる。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。requests/results/events・生成Prefab・CAU設定の変更でsyncを起動する。タスク開始時点の更新識別子を保持し、実行中の変更を次の同期に渡す。Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。辞書取得（未取得Parquetも並列）・商品抽出・履歴抽出は独立実行し、dbt前に合流する。固定版辞書はハッシュ一致で通信せず、旧保存先の同一内容も再利用する。解析台帳は更新識別子一致時に再利用し、同一SHA-256のPrefab一覧は実パスと履歴を保持して共有する。解凍は一度に1パッケージ、pathname/metaは順次読込とし、新規・変更時はファイル名を表示する。保存有無の確定後はunitypackage以外の属性を調べない。商品単位のNDJSONと必要な識別子・Prefab一覧だけを保持する。原子的な逐次書込・同一内容の置換省略は共通処理に委譲する。生成済みcatalog.jsonに入力NDJSON・実装・SQL・依存版・辞書取得状態の指紋とDB更新識別子を保持し、現行入力と公開済みDB・Vaultの所有情報および内容が一致する場合はdbt起動・文書生成を省略する。未取得や変更を成功・差分なしに置き換えない。別キャッシュ台帳は作らない。GUI上部に同期段階・商品件数・Vaultファイル数を表示する。出力先の開く・コピー操作は同期成功時のcatalog.jsonを参照し、CLIも実パスを表示する。設定値から再計算しない。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)を使う。ローカルのObsidian登録情報は読み取り専用で参照し、実パスが一致するVault IDでindex.mdを開く。未登録または登録情報を読めない場合はchoose-vaultを起動してパスをコピーし、初回登録を案内する。Obsidian設定の直接書換え・Explorerへの代替は行わない。書き込み・所有権保護は[実行契約](#実行契約)と[Vault](#vault)に従う。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。選択保存は共通処理とし、「追加のみ」はUnityを起動しない。改変・再開は `mise run create-avatar -- --review` で改変と同期の成功後に未Upload分の対話型Editorを開く。起動不能・起動中は手動入口を案内する。保存後はアバターを保持し、衣装と名称をクリアする。Prefab未指定時は候補一覧を開く。衣装0件でも改変元Prefabの標準調整・CAU登録を行い、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。衣装未選択時はdbtで現行パッケージとの一致を確認したアップロード済みコーデも復元できる。復元は未保存の画面選択に限り、保存・改変・Uploadを開始しない。選択欄から衣装を直接外せる。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。requests/results/events・生成Prefab・CAU設定の変更でsyncを起動する。タスク開始時点の更新識別子を保持し、実行中の変更を次の同期に渡す。Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。辞書取得（未取得Parquetも並列）・商品抽出・履歴抽出は独立実行し、dbt前に合流する。固定版辞書はハッシュ一致で通信せず、旧保存先の同一内容も再利用する。解析台帳は更新識別子一致時に再利用し、同一SHA-256のPrefab一覧は実パスと履歴を保持して共有する。解凍は一度に1パッケージ、pathname/metaは順次読込とし、新規・変更時はファイル名を表示する。保存有無の確定後はunitypackage以外の属性を調べない。商品単位のNDJSONと必要な識別子・Prefab一覧だけを保持する。原子的な逐次書込・同一内容の置換省略は共通処理に委譲する。生成済みcatalog.jsonに入力NDJSON・実装・SQL・依存版・辞書取得状態の指紋とDB更新識別子を保持し、現行入力と公開済みDB・Vaultの所有情報および内容が一致する場合はdbt起動・文書生成を省略する。未取得や変更を成功・差分なしに置き換えない。別キャッシュ台帳は作らない。GUI上部に同期段階・商品件数・Vaultファイル数を表示する。出力先の開く・コピー操作は同期成功時のcatalog.jsonを参照し、CLIも実パスを表示する。設定値から再計算しない。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)を使う。ローカルのObsidian登録情報は読み取り専用で参照し、実パスが一致するVault IDでindex.mdを開く。未登録または登録情報を読めない場合はchoose-vaultを起動してパスをコピーし、初回登録を案内する。Obsidian設定の直接書換え・Explorerへの代替は行わない。書き込み・所有権保護は[実行契約](#実行契約)と[Vault](#vault)に従う。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
@@ -131,7 +131,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` には互換実行契約としてcatalog.json・upload-request.json・active-attempt.json・batch-result.json・unity.log・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
-[mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`kaihen` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
+[mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`create-avatar` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
@@ -152,34 +152,34 @@ mise run booth
 保存済みの改変を実行して確認用Unityを開く（Unityを閉じて実行）：
 
 ```powershell
-mise run kaihen -- --review
+mise run create-avatar -- --review
 ```
 
 導入済みのUnity拡張を更新する（Unityを閉じて実行）：
 
 ```powershell
-mise run install
+mise run update-unity-package
 ```
 
 未生成の選択を取り消す（SELECTION_IDは実際の選択ID）：
 
 ```powershell
-mise run cancel -- SELECTION_ID
+mise run cancel-avatar-request -- SELECTION_ID
 ```
 
 パッケージ内のPrefab候補を一覧表示する（実際のBOOTH保存先からの相対パスを指定）：
 
 ```powershell
-mise run import -- "b123/example.unitypackage"
+mise run import-package -- "b123/example.unitypackage"
 ```
 
 指定Prefabと依存だけを取り込む（PREFAB_GUIDは実際のGUID、Unityを閉じて実行）：
 
 ```powershell
-mise run import -- "b123/example.unitypackage" PREFAB_GUID
+mise run import-package -- "b123/example.unitypackage" PREFAB_GUID
 ```
 
-既存の `select` は通常起動、`sync` と `vault` は正規タスク `dbt` の互換別名。GUIの自動同期も `dbt` を呼ぶ。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
+通常起動は `open`、GUIの自動同期も正規タスク `sync` を呼ぶ。旧タスク名は [mise.toml](mise.toml) の互換別名とする。タスク名・説明には操作対象を示すVRChat・Unityの用語を使い、Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 
 ### 現行実装の境界
 
