@@ -61,7 +61,7 @@ PowerShellを開き、以下をまとめてコピーして実行します。必�
 
 - [BOOTH Library Manager](https://booth.pm/announcements/893)を導入し、ログインして保存先を設定します。
 - [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。
-- [ALCOM](https://vrc-get.anatawa12.com/alcom/)またはVCCで[必要なVPMリポジトリ](unity/package.json)を登録します。
+- [ALCOM](https://vrc-get.anatawa12.com/alcom/)またはVCCでVPMリポジトリを登録します。[必要版](unity/package.json)：[VRChat公式](https://vrchat.github.io/packages-official/)（通常は標準搭載）、[Modular Avatar・NDMF](https://modular-avatar.nadena.dev/ja/docs/intro)、[AAO・CAU](https://vpm.anatawa12.com/)、[LAC](https://lac.limitex.dev/ja/docs/installation/)、[Light Limit Changer](https://azukimochi.github.io/vpm-repos/)、[Floor Adjuster](https://vpm.narazaka.net/index.html)。
 
 GUIでBOOTH Library Managerの保存先を指定すると自動同期します。作業データの親フォルダは自動設定されます。Unity・DB・Vaultは同じ場所に並びます（既定の作業名の場合）：
 
@@ -100,10 +100,10 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 ## 4. コーデを選んで改変する
 
 1. 商品画像からアバターと衣装を選びます。「対応衣装のみ」で公開対応表に掲載された衣装を絞り込めます。候補Prefabが一つなら自動選択されます。「以前のコーデ」も再利用できます。Avatar Nameと衣装の指定は省略できます。
-2. Unityを閉じ、「コーデを改変する」または「試着を作成する」を押します。複数のコーデを貯める場合は「追加のみ」を使います。
+2. Unityを閉じ、「コーデを改変する」を押します。対応未確認の衣装は専用の試着ボタンでのみ実行し、失敗や外観の崩れがあり得ます。複数のコーデを貯める場合は「追加のみ」を使います。置き換える場合は不要な未生成予約を先に取り消してください。
 3. 自動で開いたUnityで見た目・足元・公開設定・アップロード対象を確認します。
 
-衣装の適合はUnityで確認してください。「試着を作成する」は見た目の適合を保証しません。
+衣装の適合はUnityで確認してください。
 
 ## 5. VRChatへアップロードする
 
@@ -130,7 +130,7 @@ GUIの「改変・アップロード状況」とObsidianで結果を確認でき
 mise run refresh-catalog
 ```
 
-起動・同期・改変に失敗した場合は、設定とUnity・VPMの不足を調べられます。Unityを起動せず、DBも更新しません。
+起動・同期・改変に失敗した場合は、設定とUnity・VPMの不足を調べられます。Unityを起動せず、DBも更新しません。VPM復元の失敗理由は「改変・アップロード状況」に表示されます。共通依存の復元が失敗した場合、残りの予約は未処理のまま保持されます。
 
 ```powershell
 mise run check-setup
