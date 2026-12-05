@@ -656,9 +656,12 @@ VPM_REPOSITORIES = (
 
 
 def vrc_get(unity, *args):
-    result = subprocess.run(["vrc-get", *args], cwd=unity, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(["vrc-get", *args], cwd=unity, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding="utf-8", errors="replace")
+    except FileNotFoundError as exc:
+        raise RuntimeError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal") from exc
     if result.returncode:
         details = " / ".join(line.strip() for line in result.stdout.splitlines() if line.strip())[-2000:]
         raise RuntimeError(f"vrc-get {' '.join(args)} 失敗（終了コード {result.returncode}）: "
@@ -679,9 +682,6 @@ def resolve_vpm(unity):
     marker = safe(unity, ".kaihenfactory/project.json")
     if not marker.is_file() or not read_json(marker).get("template"):
         raise ValueError("管理外のプロジェクトはVPMで依存を準備してください: " + ", ".join(missing))
-    import shutil
-    if not shutil.which("vrc-get"):
-        raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal")
     print("KAIHEN_PROGRESS: VPM依存を準備中: " + ", ".join(missing), flush=True)
     registered = vrc_get(unity, "repo", "list")
     for url in VPM_REPOSITORIES:
@@ -708,12 +708,10 @@ def resolve_vpm(unity):
                    (core(actual), "-" not in actual.split("+", 1)[0]) >= (core(version), True)
                    else "install")
         print(vrc_get(unity, command, name, version, "--yes"), flush=True)
-    missing = vpm_missing(unity, expected, read_json(manifest_path))
-    if missing:
+    if vpm_missing(unity, expected, read_json(manifest_path)):
         print(vrc_get(unity, "resolve"), flush=True)
-        missing = vpm_missing(unity, expected, read_json(manifest_path))
-    if missing:
-        raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
+        if missing := vpm_missing(unity, expected, read_json(manifest_path)):
+            raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
 
 def deploy(unity, data):
     resolve_vpm(unity)
@@ -1058,7 +1056,6 @@ if __name__ == "__main__":
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
-                    editor(unity)
                     deploy(unity, data)
                 except (OSError, ValueError, RuntimeError) as exc:
                     # The published catalog remains usable even if Unity preparation fails.
