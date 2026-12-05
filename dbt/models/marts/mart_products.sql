@@ -2,6 +2,12 @@ with dictionary_roles as (
     select product_id, list(role order by role) as roles,
            case when count(*) = 1 then min(role) end as role
     from {{ ref('stg_vrcatalogue__items') }} group by product_id
+), mochi_profiles as (
+    select product_id, list(struct_pack(profile_id := profile_id, download_url := download_url,
+        forward_support := forward_support, reverse_support := reverse_support,
+        profile_version := profile_version) order by profile_id) as profiles
+    from {{ ref('stg_mochifitter__profiles') }}
+    group by product_id
 ), successful as (
     select r.*
     from {{ ref('stg_local__requests') }} r
@@ -74,6 +80,7 @@ with dictionary_roles as (
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
        coalesce(d.roles, []) as dictionary_roles,
+       coalesce(mochi.profiles, []) as mochi_profiles,
        case
             when a.binding is not null or recent.binding is not null then 'avatar'
             when i.binding is not null and coalesce(p.product_type, '') not in ('3D衣装','3D髪型','3D靴','3D装飾品','3D衣装・装飾品') then 'item'
@@ -88,6 +95,7 @@ select p.* exclude (packages), a.binding as previous_avatar, i.binding as previo
        coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
 left join dictionary_roles d on d.product_id = p.product_id
+left join mochi_profiles mochi on mochi.product_id = p.product_id
 left join unique_prefabs u on u.product_key = p.product_key
 left join last_avatar recent on recent.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key

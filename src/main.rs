@@ -105,6 +105,7 @@ struct Product {
     #[serde(default)] previous_item: Option<PreviousPrefab>,
     #[serde(default)] single_prefab: Option<PreviousPrefab>,
     #[serde(default)] known_combinations: Option<Vec<Value>>,
+    #[serde(default)] mochi_profiles: Vec<Value>,
 }
 
 impl Product {
@@ -134,6 +135,7 @@ struct Catalog {
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
     #[serde(default)] dictionary_error: Option<String>,
+    #[serde(default)] mochi_error: Option<String>,
     #[serde(default)] duckdb_path: Option<PathBuf>,
     #[serde(default)] vault_path: Option<PathBuf>,
 }
@@ -840,6 +842,27 @@ impl eframe::App for App {
             }
             if self.ready && self.avatar.is_some() {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("アバター名（省略可）").desired_width(f32::INFINITY));
+                if let Some(product) = self.avatar.as_ref().and_then(|key|
+                    self.catalog.products.iter().find(|p| &p.product_key == key)) {
+                    if let Some(error) = &self.catalog.mochi_error {
+                        ui.label("もちふぃった～公開一覧を取得できませんでした。").on_hover_text(error);
+                    } else if !product.mochi_profiles.is_empty() {
+                        egui::CollapsingHeader::new("もちふぃった～無料プロファイル").show(ui, |ui| {
+                            for profile in &product.mochi_profiles {
+                                let direction = match (profile["forward_support"].as_bool(), profile["reverse_support"].as_bool()) {
+                                    (Some(true), Some(true)) => "順・逆方向",
+                                    (Some(true), _) => "順方向（着せる）",
+                                    (_, Some(true)) => "逆方向（衣装元）",
+                                    _ => "方向未確認",
+                                };
+                                if let Some(url) = profile["download_url"].as_str() {
+                                    ui.hyperlink_to(format!("{} / 配布ページ", direction), url);
+                                }
+                            }
+                            ui.label("公開一覧の情報です。導入済み・変換成功を意味しません。");
+                        });
+                    }
+                }
                 self.choose_known_combination(ui);
                 let avatar_selected = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
                 if ui.button(if avatar_selected { "導入済みアバターPrefabに変更" } else { "導入済みアバターPrefabを選択" }).clicked() {
