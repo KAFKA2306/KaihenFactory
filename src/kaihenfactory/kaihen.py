@@ -161,12 +161,6 @@ def extract(booth, sources):
     metadata = booth_metadata()
     previous = sources / "products.ndjson"
     old = {}
-    # Reuse the former flat cache during the one-time layout migration.
-    legacy = sources / "packages.ndjson"
-    if legacy.exists():
-        for line in legacy.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            old[(row["product_key"], row["package_path"])] = row
     if previous.exists():
         for line in previous.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
