@@ -48,7 +48,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |
 | `mart_uploads` | 選択ID × 指定Platform。選択ID単位のPrefab生成・CAU登録結果と、Platform単位のBuild・Upload結果をstagingから結合する。入力・出力GUID、入力更新識別子、Blueprint ID、根拠を保持する |
 | `mart_issues` | 問題の識別子 × 適用範囲。エラー・クラッシュ・不具合の発生履歴、原因、対処、再発条件、解決根拠、現在の状態を1つのtableに集約する |
-| `mart_vault_files` | Vaultの相対pathとUTF-8 content。1行1ファイル |
+| `mart_vault_files` | Vaultの相対pathとUTF-8 content。1行1ファイルのビュー。Markdown本文は物理テーブルに保存しない |
 
 配布元Prefab（購入ファイルGUID）と利用者指定の改変元を区別し、Regular Prefab・Variant・衣装やギミックを含むPrefabを扱う。PrefabAssetType・継承関係と用途を混同しない。商品説明上の候補・根拠付き対応・実際の適用結果を区別する。avatars2509のModifications/records.json・Inventory・CAU結果は読み取り専用の移行元とし、GUIDと履歴を結ぶ。変換経路・各itemの入出力GUID・Profile/config・結果を保持する。
 
