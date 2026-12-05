@@ -96,23 +96,9 @@ VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unity
 
 Light Limit Changer・Floor Adjuster・Avatar Compressor・AAOは継承元と入れ子を含む既存コンポーネントを特定し、既存設定を優先して利用する。欠けている場合は導入版の公式Prefab・コンポーネント・初期設定を使用する。Floor Adjusterは明示された調整値または既存値を引き継ぎ、靴を変更した場合は足元のPreviewで利用者が値を確定する。自動計算は導入版の公式機能で決定可能な場合に利用する。Avatar CompressorはPlatform別の設定と既存の品質設定に従い、未指定値は公式既定値を使う。
 
-### 既存パッケージ
+既存Prefabの直接・継承・入れ子参照を区別し、AssetDatabaseと型情報からMonoScript GUIDをパッケージID・コンポーネント型に結ぶ。既存設定を優先し、同じ最適化を重ねない。実際の依存と版は利用者のmanifestとVPMに従う。
 
-[avatars2509のVPM manifest](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json) の dependencies と locked を実績のある構成として参照する。利用者のプロジェクトの manifest から実際の導入版・依存関係を取得し、選択した資産の構成に応じて次の既存機能を利用する。
-
-| 用途 | 実装で参照するコンポーネント・API |
-| --- | --- |
-| SDK | [VRC Avatar Descriptor](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[Playable Layers](https://creators.vrchat.com/avatars/playable-layers/)、[Expressions Menu / Expression Parameters](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[PhysBones](https://creators.vrchat.com/common-components/physbones/)、[Contacts](https://creators.vrchat.com/common-components/contacts/)、[対応コンポーネント一覧](https://creators.vrchat.com/avatars/whitelisted-avatar-components/whitelisted-avatar-components/) |
-| Modular Avatar | [Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)、[Bone Proxy](https://modular-avatar.nadena.dev/docs/reference/bone-proxy)、[Merge Animator](https://modular-avatar.nadena.dev/docs/reference/merge-animator)、[Parameters](https://modular-avatar.nadena.dev/docs/reference/parameters)、[Menu Installer](https://modular-avatar.nadena.dev/docs/reference/menu-installer)、[Menu Item](https://modular-avatar.nadena.dev/docs/reference/menu-item)、[Object Toggle](https://modular-avatar.nadena.dev/docs/reference/reaction/object-toggle)、[Shape Changer](https://modular-avatar.nadena.dev/docs/reference/reaction/shape-changer)、[全コンポーネント](https://modular-avatar.nadena.dev/docs/reference) |
-| VRCFury | [Armature Link](https://vrcfury.com/components/armature-link/)、[Full Controller](https://github.com/VRCFury/vrcfury.com/blob/main/docs/40-components/full-controller.mdx)、[Toggle](https://vrcfury.com/components/toggle/)、[FuryComponents API](https://vrcfury.com/api/)、[全コンポーネント](https://vrcfury.com/components/) |
-| 非破壊ビルド | [NDMF](https://github.com/bdunderscore/ndmf) |
-| 最適化 | AAO [Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[Component Scripting API](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)、[d4rkAvatarOptimizer.cs](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs) |
-| 衣装変換 | [MochiFitter / SuperMochiFitterの操作・適用条件](https://mochifitter-guide.mochimochiomochi310.workers.dev/)、[商品・導入元](https://booth.pm/ja/items/7657840) |
-| 表情・表示・調整 | [FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon) |
-| 追加最適化 | [RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia Mesh Simplification](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier) |
-| Editor拡張 | [lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[UnityAgent](https://github.com/lighfu/Unity-Agent)。その他の導入済み依存はmanifestに従う |
-
-既存Prefabに設定されたコンポーネントと依存を優先する。dbtにはPrefabの直接参照と継承・入れ子のPrefabを通じた参照を区別して取り込み、UnityのAssetDatabaseと型情報からMonoScript GUIDをパッケージID・コンポーネント型に結合する。導入済み・実際に参照されるコンポーネント・Editor専用の依存を区別して適用する。最適化は各ツールの対応条件・処理順序に従い、同一処理には適切な一つを選ぶ。追加パッケージは対象資産・Platform・必要な操作に応じて選定する（例：[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) はAndroid向け変換が必要な場合）。版は manifest と VPM の依存解決に従う。
+実装時の参照先は [VRChat SDK](https://creators.vrchat.com/avatars/whitelisted-avatar-components/whitelisted-avatar-components/)、[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)、[VRCFury](https://vrcfury.com/components/)・[API](https://vrcfury.com/api/)、[NDMF](https://github.com/bdunderscore/ndmf)、[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)・[Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)。条件付き依存の原典：[MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・[導入元](https://booth.pm/ja/items/7657840)、[VRCQuestTools](https://github.com/kurotu/VRCQuestTools)、[FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon)、[RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier)、[d4rkAvatarOptimizer](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs)、[lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[UnityAgent](https://github.com/lighfu/Unity-Agent)。
 
 ### 資産特定と衣装適用
 
