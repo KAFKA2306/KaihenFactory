@@ -1,37 +1,64 @@
-# Local settings and secrets
+# KaihenFactory is a public source repository; user Unity projects stay outside it.
 /config.json
 /config.json.tmp
-.env
-.env.*
-!.env.example
+/.kaihenfactory/
+/.env
+/.env.*
+!/.env.example
 /.mise.local.toml
 
-# Local user data and generated databases
-/.kaihenfactory/
-/Library/
-/Assets/KaihenFactory/
-/Assets/Uploader/
-*.duckdb
-*.duckdb.wal
+# Private BOOTH / avatar assets and installed VPM packages (source is unity/).
+/[Aa]ssets/
+/[Pp]ackages/*/
+!/Packages/com.vrchat.core.vpm-resolver/
+*.unitypackage
 
-# Python / uv
+# Unity generated files
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+*.apk
+*.aab
+*.ipa
+/sysinfo.txt
+/crashlytics-build.properties
+
+# IDE / Unity-generated project files
+.vs/
+.idea/
+.gradle/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.user
+*.userprefs
+*.opendb
+*.VC.db
+
+# Python / uv / Rust
 /.venv/
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 *.egg-info/
-/build/
-/dist/
-.ruff_cache/
-
-# Rust / dbt
+/.ruff_cache/
 /target/
-/logs/
+/dist/
+
+# dbt / DuckDB
 /dbt/target/
 /dbt/logs/
 /dbt/dbt_packages/
 /dbt/.user.yml
 /.user.yml
+*.duckdb
+*.duckdb.wal
 
 # OS
 .DS_Store
