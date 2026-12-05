@@ -227,13 +227,20 @@ def extract(booth, sources, legacy=None):
     for folder in sorted(booth.iterdir()):
         if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
             continue
-        files = []
+        archives, saved = [], False
         for directory, dirs, names in os.walk(folder, onerror=fail_walk):
             root = Path(directory)
             dirs[:] = sorted(d for d in dirs if no_links(root / d))
-            files.extend(root / n for n in sorted(names) if no_links(root / n) and (root / n).is_file())
+            for name in sorted(names):
+                package = name.lower().endswith(".unitypackage")
+                if saved and not package:
+                    continue
+                path = root / name
+                if no_links(path) and path.is_file():
+                    saved = True
+                    if package:
+                        archives.append(path)
         key = f"local:{folder.name}"
-        archives = [p for p in files if p.suffix.lower() == ".unitypackage"]
         packages = []
         products.append({
             "packages": packages,
@@ -241,7 +248,7 @@ def extract(booth, sources, legacy=None):
             "product_id": None, "name": folder.name, "product_type": None,
             "image_uri": None,
             **metadata.get(folder.name, {}),
-            "purchased": None, "saved": bool(files),
+            "purchased": None, "saved": saved,
             "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
         })
         for file in archives:
@@ -436,6 +443,51 @@ def public_mochi(data):
         return str(exc)
 
 
+def sync_fingerprint(booth, unity, target, sources, dictionary_error, mochi_error):
+    from importlib.metadata import version
+    files = [safe(sources, name + ".ndjson") for name in ("products", "requests", "results", "events")]
+    files += [Path(__file__), Path(__file__).with_name("unitypackage.py"),
+              ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
+    for directory in ("models", "macros"):
+        files.extend(sorted(p for p in (ROOT / "dbt" / directory).rglob("*")
+                            if p.is_file() and p.suffix in (".sql", ".yml", ".yaml")))
+    return digest(json.dumps({
+        "roots": [str(booth), str(unity), str(target)],
+        "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
+        "public": [VRCATALOGUE_REV, dictionary_error, MOCHI_REV, mochi_error],
+        "inputs": [(str(p), hash_file(p).hex()) for p in files],
+    }, sort_keys=True).encode())
+
+
+def database_stamp(path):
+    stat = path.stat()
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_dev]
+
+
+def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
+    if not catalog_path.is_file() or not db_path.is_file() or Path(str(db_path) + ".wal").exists():
+        return None
+    catalog = read_json(catalog_path)
+    if (catalog.get("sync_fingerprint") != fingerprint
+        or catalog.get("database_stamp") != database_stamp(db_path)
+        or catalog.get("duckdb_path") != str(db_path) or catalog.get("vault_path") != str(target)):
+        return None
+    owner = safe(target, ".kaihenfactory-vault.json")
+    if not owner.is_file():
+        return None
+    manifest = read_json(owner)
+    if manifest.get("unity_project_root") != str(unity):
+        return None
+    files = manifest.get("files", {})
+    if not files or "index.md" not in files:
+        return None
+    for relative, expected in files.items():
+        path = safe(target, relative)
+        if not path.is_file() or hash_file(path).hex() != expected:
+            return None
+    return len(catalog["products"]), len(files)
+
+
 def refresh_locked(booth, unity, data, db_dir, target):
         from concurrent.futures import ThreadPoolExecutor
         print(f"KAIHEN_PROGRESS: DB保存先を準備中: {db_dir}", flush=True)
@@ -481,6 +533,14 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["DBT_USE_COLORS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
+        catalog_path = safe(data, "catalog.json")
+        fingerprint = sync_fingerprint(booth, unity, target, sources, dictionary_error, mochi_error)
+        cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
+        if cached is not None:
+            products, documents = cached
+            print(f"DuckDB: {db_path}\nObsidian Vault: {target}", flush=True)
+            print(f"KAIHEN_SYNC_RESULT: 変更なし：商品 {products}件・Vault {documents}ファイル（dbt再構築なし）", flush=True)
+            return
         print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
         from dbt.cli.main import dbtRunner
         result = dbtRunner().invoke([
@@ -504,6 +564,8 @@ def refresh_locked(booth, unity, data, db_dir, target):
                 columns = [column[0] for column in cursor.description]
                 catalog[name] = [dict(zip(columns, row)) for row in cursor.fetchall()]
             documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
+        catalog["sync_fingerprint"] = fingerprint
+        catalog["database_stamp"] = database_stamp(db_path)
         payload = json.dumps(
             catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode()
@@ -511,7 +573,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         print(f"KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中: {target}", flush=True)
         vault(unity, target, documents)
         print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
-        write_atomic(data / "catalog.json", payload)
+        write_atomic(catalog_path, payload)
         print(f"DuckDB: {db_path}", flush=True)
         print(f"Obsidian Vault: {target}", flush=True)
         print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
