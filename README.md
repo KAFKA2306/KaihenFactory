@@ -27,13 +27,15 @@ mise run select
 
 開発中です。現在の実装は、対応衣装を使ったWindows向けの新規非公開アバターが対象です。Prefab Variantの作成、CAU設定の作成と未完了分の一括選択、アップロード結果の記録（自動記録はCAU 0.3.12のみ）を実装しています。Unityでの実動作はまだ確認できていません。
 
-選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
+選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTH Library Managerの登録DBがあれば商品名・ID・カテゴリを取得します。登録は購入の証明とは扱いません。ZIPは展開しません。
 
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
 対応確認済みの衣装は配布元のModular Avatar・VRCFury設定を保持します。設定のないHumanoid衣装は[Modular Avatar 1.18.7のSetup Outfit](https://github.com/bdunderscore/modular-avatar/blob/1.18.7/Editor/SetupOutfit.cs)で骨格を設定し、Merge Armatureの参照を解決できない場合は停止します。「Prepare preview」は配布元の設定を変更しません。衣装の全ボーンが選んだアバターの骨格に対応している場合だけ生成します。見た目が合っているかはUnityで確認してください。
 
 ## BOOTHの購入資産を追加する
+
+WindowsではBOOTH Library Managerの `%APPDATA%/pm.booth.library-manager/data.db` を読み取り専用で参照します。別の保存先を使っている場合はローカルの `config.json` に `"booth_library_db"` と絶対パスを指定してください。DBがなければフォルダ名で表示します。内部形式は非公開のため、既知の列と異なる場合は同期を停止して理由を表示します。購入済み判定・画像の外部取得・DBへの書き込みは行いません。[参照した公開実装](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)。
 
 `mise run booth` でBOOTHライブラリを開きます。[BOOTH Auto DL V1の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、Chromeで拡張機能を有効にしてください。設定済みのBOOTH_ROOTに `b7858580/BOOTH_Auto_DL_V1/BOOTH Auto DL V1` がある場合は、その場所を表示します。既定ブラウザがChromeでなければChromeでライブラリを開いてください。Library Managerへの追加は本人が拡張機能から開始し、完了後に `mise run sync` で商品一覧を更新します。拡張機能の再配布・認証情報の取得・popup.htmlの単独実行は行いません。
 
