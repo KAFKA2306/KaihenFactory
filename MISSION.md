@@ -54,7 +54,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 ## 組み合わせの選択
 
-[もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list/blob/18a1a389398b122855059f692bd910cf55e652df/data/profiles.json)を[利用規約](https://mochifitter.eringi.me/terms.html)の個人利用の範囲で固定版・Git blob照合・ローカルキャッシュにより取得する。stg_mochifitter__profilesは無料・BOOTH商品ID確定・順逆方向明記・BOOTH配布先確定の行だけを保持し、mart_productsへ商品IDで結合する。正規表現は公開URLのID抽出にだけ使う。この一覧は配布情報であり、ボーン変換規則や実際のプロファイルではない。GUIでは選択アバターの配布先と順逆方向を表示し、取得失敗は明示する。[公式仕様](https://mochifitter-guide.mochimochiomochi310.workers.dev/)のconfig・avatar_data・posediff・deformation等の実データと衣装元の逆方向・変換先の順方向が揃うまでは変換可能と判定しない。無料取得は既存BOOTH経路、規約・認証・導入は本人の操作に従う。変換の自動実行は未実装。
+非対応衣装の変換は未実装。必要時に[もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list)を参照する。公開一覧だけで適用可能とは判定しない。
 
 [egui / eframe](https://github.com/emilk/egui)のローカルGUIはUnity・Webサーバーを起動せず、[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)に従う。日本語・キーボード操作、読込中/空/失敗/未確認の表示、検索解除と分類復帰を備える。画面操作はREADMEと[src/main.rs](src/main.rs)を正本とする。
 
