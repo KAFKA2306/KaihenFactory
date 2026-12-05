@@ -77,8 +77,7 @@ struct App {
     issue_cause: String,
     issue_fix: String,
     issue_evidence: String,
-    child: Option<Child>,
-    child_log: Option<tempfile::NamedTempFile>,
+    child: Option<(Child, tempfile::NamedTempFile)>,
     ready: bool,
     retry_at: Option<Instant>,
     watch_at: Instant,
@@ -108,7 +107,7 @@ impl App {
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
-            issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None, child_log: None,
+            issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
@@ -158,13 +157,12 @@ impl App {
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
-        self.child_log = Some(log);
-        self.child = Some(child);
+        self.child = Some((child, log));
+        self.ready = false;
         Ok(())
     }
 
-    fn task_output(&mut self) -> String {
-        let Some(log) = self.child_log.take() else { return String::new(); };
+    fn task_output(log: tempfile::NamedTempFile) -> String {
         let mut file = match log.reopen() {
             Ok(file) => file,
             Err(_) => return String::new(),
@@ -215,7 +213,7 @@ impl App {
     }
 
     fn save_issue_event(&self, mut event: Value) -> Result<(), String> {
-        if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
+        if !self.ready { return Err("Refresh first".into()); }
         let id = uuid::Uuid::new_v4().to_string();
         let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?.as_millis() as u64;
@@ -283,7 +281,7 @@ impl App {
     }
 
     fn save_selection(&self) -> Result<String, String> {
-        if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
+        if !self.ready { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
         let name = if self.name.trim().is_empty() {
             std::iter::once(avatar).chain(self.items.iter()).map(|key|
@@ -348,12 +346,10 @@ fn pick_prefab(project: &str) -> Result<Option<String>, String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some(child) = &mut self.child {
+        if let Some((child, _)) = &mut self.child {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    self.child = None;
-                    let output = self.task_output();
-                    self.ready = false;
+                    let output = self.child.take().map(|(_, log)| Self::task_output(log)).unwrap_or_default();
                     if status.success() || status.code() == Some(2) {
                         match self.load_catalog() {
                             Ok(()) => {
@@ -383,7 +379,7 @@ impl eframe::App for App {
         }
         if self.watch_at.elapsed() >= Duration::from_secs(2) {
             self.watch_at = Instant::now();
-            if self.ready && self.child.is_none() && self.retry_at.is_none() {
+            if self.ready && self.retry_at.is_none() {
                 match history_stamp(&self.paths[1]) {
                     Ok(stamp) if self.watch_state.as_ref() != Some(&stamp) => {
                         if let Err(e) = self.refresh() { self.status = e; }
@@ -407,7 +403,7 @@ impl eframe::App for App {
                 for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
-                        if self.ready && self.child.is_none() && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
+                        if self.ready && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
                             if let Some(id) = row["selection_id"].as_str() {
                                 if ui.button("Cancel pending").clicked() {
                                     cancel_requested = Some(id.to_owned());
@@ -422,7 +418,7 @@ impl eframe::App for App {
             });
             if let Some(id) = cancel_requested {
                 match self.start_task("cancel", &["--", id.as_str()]) {
-                    Ok(()) => { self.ready = false; self.status = "Cancelling selection...".into(); }
+                    Ok(()) => { self.status = "Cancelling selection...".into(); }
                     Err(e) => self.status = e,
                 }
             }
@@ -445,7 +441,7 @@ impl eframe::App for App {
                     }
                 });
                 ui.text_edit_singleline(&mut self.issue_note);
-                if ui.add_enabled(self.ready && self.child.is_none() && !self.issue_note.trim().is_empty(), egui::Button::new("Report issue")).clicked() {
+                if ui.add_enabled(self.ready && !self.issue_note.trim().is_empty(), egui::Button::new("Report issue")).clicked() {
                     match self.save_issue_event(json!({"event_type": "issue", "stage": "manual", "symptom": self.issue_note.trim()})) {
                         Ok(()) => { self.issue_note.clear(); self.status = "Issue recorded; refreshing catalog.".into(); }
                         Err(e) => self.status = e,
@@ -456,7 +452,7 @@ impl eframe::App for App {
                     ui.horizontal(|ui| { ui.label("Cause (optional)"); ui.text_edit_singleline(&mut self.issue_cause); });
                     ui.horizontal(|ui| { ui.label("Resolution"); ui.text_edit_singleline(&mut self.issue_fix); });
                     ui.horizontal(|ui| { ui.label("Observed successful result"); ui.text_edit_singleline(&mut self.issue_evidence); });
-                    if ui.add_enabled(self.ready && self.child.is_none() && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(), egui::Button::new("Record observed resolution")).clicked() {
+                    if ui.add_enabled(self.ready && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(), egui::Button::new("Record observed resolution")).clicked() {
                         match self.save_issue_event(json!({"event_type": "resolution", "issue_id": id, "occurrence_event_id": occurrence,
                             "cause": if self.issue_cause.trim().is_empty() { None } else { Some(self.issue_cause.trim()) },
                             "resolution": self.issue_fix.trim(), "evidence": self.issue_evidence.trim(), "resolution_result": "success"})) {
@@ -523,14 +519,14 @@ impl eframe::App for App {
                 if preview {
                     ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
                 }
-                if ui.add_enabled((confirmed || preview) && self.child.is_none(),
+                if ui.add_enabled(confirmed || preview,
                     egui::Button::new(if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
                     self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
                 }
             }
-            if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {
+            if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
                 match self.start_task("kaihen", &[]) {
-                    Ok(()) => { self.ready = false; self.status = "Running Unity...".into(); }
+                    Ok(()) => { self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
                 }
             }
