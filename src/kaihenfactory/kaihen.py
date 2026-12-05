@@ -589,9 +589,13 @@ def refresh_locked(booth, unity, data, db_dir, target):
                        "compatibility_error": compatibility_error, "mochi_error": mochi_error,
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
-                ("products", "select * from main.mart_products order by product_key"),
+                ("products", """select product_key, name, product_id, product_type, selection_role,
+                    image_uri, package_count, packages, previous_avatar, last_avatar, previous_item,
+                    single_prefab, known_combinations, mochi_profiles, listed_avatar_product_ids
+                    from main.mart_products order by product_key"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
-                ("issues", "select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
+                ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id
+                    from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
             ):
                 cursor = db.execute(sql)
                 columns = [column[0] for column in cursor.description]
@@ -600,7 +604,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         catalog["sync_fingerprint"] = fingerprint
         catalog["database_stamp"] = database_stamp(db_path)
         payload = json.dumps(
-            catalog, ensure_ascii=False, sort_keys=True, indent=2, default=str,
+            catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
         ).encode()
         # Preserve the last published GUI catalog if Vault ownership or publication fails.
         print(f"KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中: {target}", flush=True)
