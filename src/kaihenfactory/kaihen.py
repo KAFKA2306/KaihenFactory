@@ -237,6 +237,7 @@ def extract(booth, sources):
             **metadata.get(folder.name, {}),
             "purchased": None, "saved": bool(files),
             "image_path": images[0].relative_to(booth).as_posix() if images else None,
+            "image_uri": images[0].as_uri() if images else None,
             "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
         })
         for file in archives:
@@ -383,7 +384,7 @@ def refresh_locked(booth, unity, data, target):
             db.execute("drop table if exists main.mart_unitypackages")
             catalog = {"schema_version": 1}
             for name, sql in (
-                ("products", "select * from main.mart_products order by product_key"),
+                ("products", "select * exclude (image_uri) from main.mart_products order by product_key"),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", "select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
             ):

@@ -23,7 +23,7 @@ mise run select
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
-改変履歴やアップロード状況はObsidianで見られます。同期時に、Upload記録とUnityが取得したプロジェクト内の参照ファイル・meta・パッケージmanifestを照合します。変更や旧記録・外部依存による根拠不足は「upload_review_required」と表示し、自動選択対象から除外します。依存資産の変更後はsyncで更新し、実際のUpload内容を確認してください。Build時だけ生成される依存やプロジェクト外の資産は追跡対象外です。未生成の選択は「Avatar status」の「Cancel pending」または `mise run cancel -- SELECTION_ID` で取り消せます。元の選択は残り、一括実行から除外されます。生成済み・部分出力・Upload履歴・中断中の対象は取り消さず停止します。改変に失敗した選択は「Avatar status」に停止理由を表示します。原因を解消して「Run pending selections」で再実行できます。中断後も、Unityが保存した完了記録とPrefab・CAU設定・各metaが一致すれば既存成果を再利用します。一致しない部分出力は上書きせず停止します。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
+商品画像・商品情報（`wiki/assets.md`）、改変履歴、アップロード状況はObsidianで見られます。商品画像はローカルの原本を参照し、コピーしません。同期時に、Upload記録とUnityが取得したプロジェクト内の参照ファイル・meta・パッケージmanifestを照合します。変更や旧記録・外部依存による根拠不足は「upload_review_required」と表示し、自動選択対象から除外します。依存資産の変更後はsyncで更新し、実際のUpload内容を確認してください。Build時だけ生成される依存やプロジェクト外の資産は追跡対象外です。未生成の選択は「Avatar status」の「Cancel pending」または `mise run cancel -- SELECTION_ID` で取り消せます。元の選択は残り、一括実行から除外されます。生成済み・部分出力・Upload履歴・中断中の対象は取り消さず停止します。改変に失敗した選択は「Avatar status」に停止理由を表示します。原因を解消して「Run pending selections」で再実行できます。中断後も、Unityが保存した完了記録とPrefab・CAU設定・各metaが一致すれば既存成果を再利用します。一致しない部分出力は上書きせず停止します。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
 
 ## 対応範囲
 
