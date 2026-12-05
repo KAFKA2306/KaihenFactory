@@ -251,7 +251,7 @@ impl App {
             && !self.items.is_empty() && self.items.iter().all(packaged)
     }
 
-    fn save(&self) -> Result<String, String> {
+    fn save_selection(&self) -> Result<String, String> {
         if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
         let name = if self.name.trim().is_empty() {
@@ -477,7 +477,7 @@ impl eframe::App for App {
                 }
                 if ui.add_enabled((confirmed || preview) && self.child.is_none(),
                     egui::Button::new(if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
-                    self.status = match self.save() { Ok(s) => s, Err(e) => e };
+                    self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
                 }
             }
             if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {
