@@ -42,7 +42,7 @@ struct Product {
     product_id: Option<String>,
     product_type: Option<String>,
     selection_role: Option<String>,
-    image_path: Option<String>,
+    image_uri: Option<String>,
     package_count: u64,
     #[serde(default)] packages: Vec<PackageCandidate>,
     #[serde(default)] previous_avatar: Option<PreviousPrefab>,
@@ -672,17 +672,13 @@ impl eframe::App for App {
             if rows.is_empty() {
                 ui.label("表示できる商品がありません。BOOTHで資産を追加してからRefresh catalogを実行してください。");
             }
-            let booth = PathBuf::from(&self.paths[0]);
             let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {
                 for index in range {
                     let p = &self.catalog.products[rows[index]];
                     ui.horizontal(|ui| {
-                        if let Some(path) = &p.image_path {
-                            let full = booth.join(path);
-                            if let Ok(uri) = url::Url::from_file_path(full) {
-                                ui.add(egui::Image::new(uri.to_string()).fit_to_exact_size(egui::vec2(92.0, 92.0)));
-                            } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
+                        if let Some(uri) = p.image_uri.as_deref().filter(|uri| uri.starts_with("file://")) {
+                            ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(92.0, 92.0)));
                         } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
                         ui.vertical(|ui| {
                             ui.add(egui::Label::new(&p.name).truncate()).on_hover_text(&p.name);
