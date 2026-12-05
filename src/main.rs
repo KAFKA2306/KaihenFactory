@@ -811,10 +811,10 @@ impl eframe::App for App {
             ui.horizontal_wrapped(|ui| {
                 ui.hyperlink_to("BOOTHライブラリを開く", "https://booth.pm/library");
                 ui.hyperlink_to("無料ダウンロード履歴", "https://accounts.booth.pm/library/free_downloads");
-                ui.menu_button("一括取得ツール（任意）", |ui| {
-                    ui.hyperlink_to("Auto DL：導入手順", "https://note.com/emq_vrc/n/ne6870e4adcb1");
-                    ui.hyperlink_to("Free Downloader：作者の説明", "https://zenn.dev/yuhineru/articles/booth-free-collector-design");
-                });
+                ui.hyperlink_to("購入済み一括取得ツール", "https://booth.pm/ja/items/7858580")
+                    .on_hover_text("Auto DL（任意）の配布ページを開く。導入・開始は本人が行います。");
+                ui.hyperlink_to("無料衣装の自動取得ツール", "https://zenn.dev/yuhineru/articles/booth-free-collector-design")
+                    .on_hover_text("Free Downloader（任意）の作者資料を開く。配布先は未確認です。");
             });
             ui.label("Library Managerに追加された無料・有料資産を自動で取り込みます。");
             if self.child.is_some() {
