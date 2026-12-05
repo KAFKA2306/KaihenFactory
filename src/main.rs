@@ -6,11 +6,16 @@ use std::{fs, io::Write, path::{Path, PathBuf}, process::{Child, Command}, time:
 const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
 
 #[derive(Clone, Deserialize)]
+struct PreviousPrefab { guid: String, source: String, sha256: String }
+
+#[derive(Clone, Deserialize)]
 struct Product {
     product_key: String,
     name: String,
     image_path: Option<String>,
     package_count: u64,
+    #[serde(default)] previous_avatar: Option<PreviousPrefab>,
+    #[serde(default)] previous_item: Option<PreviousPrefab>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -116,6 +121,21 @@ impl App {
         self.items.retain(|k| self.products.iter().any(|p| &p.product_key == k));
         self.item_guids.retain(|k, _| self.items.contains(k));
         self.selected_packages.retain(|k, _| self.avatar.as_ref() == Some(k) || self.items.contains(k));
+        // An archive selected before refresh may have changed. Discard only that choice.
+        let stale: Vec<String> = self.selected_packages.iter().filter(|(key, value)| {
+            let guid = if self.avatar.as_ref() == Some(*key) { Some(&self.avatar_guid) } else { self.item_guids.get(*key) };
+            !self.packages.iter().any(|p| p.product_key == **key
+                && value["source"].as_str() == Some(p.source.as_str())
+                && value["sha256"].as_str() == Some(p.sha256.as_str())
+                && p.inspection_error.is_none()
+                && p.prefabs.iter().any(|f| Some(&f.guid) == guid))
+        }).map(|(key, _)| key.clone()).collect();
+        for key in stale {
+            self.selected_packages.remove(&key);
+            if self.avatar.as_ref() == Some(&key) { self.avatar_guid.clear(); }
+            else { self.item_guids.remove(&key); }
+            self.compatible = false;
+        }
         Ok(())
     }
 
@@ -364,6 +384,7 @@ impl eframe::App for App {
                     }
                     self.choose_package_prefab(ui, &key, false);
                 }
+                ui.label("Previously uploaded prefabs are reused when the package is unchanged. Confirm every new combination.");
                 ui.checkbox(&mut self.compatible, "Selected outfits are configured for this avatar");
                 if ui.add_enabled(self.compatible && self.child.is_none(), egui::Button::new("Save accepted selection")).clicked() {
                     self.status = match self.save(true) { Ok(s) => s, Err(e) => e };
@@ -394,9 +415,20 @@ impl eframe::App for App {
                         ui.vertical(|ui| {
                             ui.label(&p.name);
                             ui.label(format!("{} packages", p.package_count));
+                            if p.previous_avatar.is_some() || p.previous_item.is_some() {
+                                ui.label("Previously uploaded prefab available");
+                            }
                             ui.add_enabled_ui(self.ready, |ui| {
                                 if ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "Avatar").clicked() {
-                                    if self.avatar.as_ref() != Some(&p.product_key) { if let Some(old) = &self.avatar { self.selected_packages.remove(old); } self.selected_packages.remove(&p.product_key); self.avatar_guid.clear(); self.compatible = false; }
+                                    if self.avatar.as_ref() != Some(&p.product_key) {
+                                        if let Some(old) = &self.avatar { self.selected_packages.remove(old); }
+                                        self.selected_packages.remove(&p.product_key);
+                                        self.avatar_guid.clear(); self.compatible = false;
+                                        if let Some(previous) = &p.previous_avatar {
+                                            self.avatar_guid = previous.guid.clone();
+                                            self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
+                                        }
+                                    }
                                     self.avatar = Some(p.product_key.clone());
                                     self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key);
                                 }
@@ -404,7 +436,13 @@ impl eframe::App for App {
                                 if ui.add_enabled(self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
                                     self.compatible = false;
                                     if chosen { self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key); self.selected_packages.remove(&p.product_key); }
-                                    else { self.items.push(p.product_key.clone()); }
+                                    else {
+                                        self.items.push(p.product_key.clone());
+                                        if let Some(previous) = &p.previous_item {
+                                            self.item_guids.insert(p.product_key.clone(), previous.guid.clone());
+                                            self.selected_packages.insert(p.product_key.clone(), json!({"source": previous.source, "sha256": previous.sha256}));
+                                        }
+                                    }
                                 }
                             });
                         });
