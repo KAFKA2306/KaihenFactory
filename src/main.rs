@@ -1057,7 +1057,7 @@ impl eframe::App for App {
                 for index in range {
                     let p = &self.catalog.products[rows[index]];
                     ui.horizontal(|ui| {
-                        if let Some(uri) = p.image_uri.as_deref().filter(|uri| uri.starts_with("file://")) {
+                        if let Some(uri) = p.image_uri.as_deref().filter(|uri| uri.starts_with("https://booth.pximg.net/")) {
                             ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(92.0, 92.0)));
                         } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
                         ui.vertical(|ui| {

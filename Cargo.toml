@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 eframe = "0.31"
-egui_extras = { version = "0.31", default-features = false, features = ["file", "image"] }
+egui_extras = { version = "0.31", default-features = false, features = ["http", "image"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
