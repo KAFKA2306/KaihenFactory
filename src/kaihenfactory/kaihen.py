@@ -429,34 +429,7 @@ def public_dictionary(data):
             error_for(("avatars.parquet", "item_avatar_compatibility.parquet")))
 
 
-# Public directory metadata, not the actual conversion assets.
-# Personal use permitted: https://mochifitter.eringi.me/terms.html
-MOCHI_REV = "18a1a389398b122855059f692bd910cf55e652df"
-MOCHI_BLOB = "22dc97c3af6918398e2f773687998b90a0a8a5e0"
-
-
-def public_mochi(data):
-    import urllib.request
-    path = safe(data, "mochifitter-profiles.json")
-    def valid(payload):
-        header = f"blob {len(payload)}\0".encode()
-        return len(payload) <= 2_000_000 and hashlib.sha1(header + payload).hexdigest() == MOCHI_BLOB
-    try:
-        if path.is_file() and path.stat().st_size <= 2_000_000 and valid(path.read_bytes()):
-            return None
-        url = f"https://raw.githubusercontent.com/eringiriri/mochifitter_list/{MOCHI_REV}/data/profiles.json"
-        request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
-        with urllib.request.urlopen(request, timeout=4) as response:
-            payload = response.read(2_000_001)
-        if not valid(payload):
-            raise ValueError("MochiFitter profile directory checksum or size mismatch")
-        write_atomic(path, payload)
-        return None
-    except (OSError, ValueError) as exc:
-        return str(exc)
-
-
-def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, mochi_error):
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -466,7 +439,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHI_REV, mochi_error],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error],
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -533,18 +506,13 @@ def refresh_locked(booth, unity, data, db_dir, target):
                 extract("events", current_events(unity, local / "events")),
             ]
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             dictionary_job = pool.submit(public_dictionary, db_dir)
-            mochi_job = pool.submit(public_mochi, db_dir)
             history_job = pool.submit(extract_history)
             product_hash = extract("products", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             source_hashes = [product_hash, *history_job.result()]
             dictionary, dictionary_error, compatibility_error = dictionary_job.result()
-            mochi_error = mochi_job.result()
-        os.environ["KAIHEN_MOCHI_READY"] = "1" if mochi_error is None else "0"
-        if mochi_error is not None:
-            print("MochiFitter profile directory unavailable: " + mochi_error, file=sys.stderr)
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -558,7 +526,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         catalog_path = safe(data, "catalog.json")
-        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, mochi_error)
+        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error)
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
@@ -577,12 +545,12 @@ def refresh_locked(booth, unity, data, db_dir, target):
         import duckdb
         with duckdb.connect(str(db_path)) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
-                       "compatibility_error": compatibility_error, "mochi_error": mochi_error,
+                       "compatibility_error": compatibility_error,
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
                     image_uri, package_count, packages, previous_avatar, last_avatar, previous_item,
-                    single_prefab, known_combinations, mochi_profiles, listed_avatar_product_ids
+                    single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id
