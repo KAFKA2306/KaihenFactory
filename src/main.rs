@@ -345,10 +345,18 @@ impl App {
         self.compatible = false;
     }
 
-    fn preview_candidate(&self) -> bool {
-        let packaged = |key: &String| self.selections.get(key).is_some_and(|s| s.package.is_some());
-        self.avatar.as_ref().is_some_and(packaged)
-            && !self.items.is_empty() && self.items.iter().all(packaged)
+    fn selection_source(&self) -> Option<&'static str> {
+        let avatar = self.selections.get(self.avatar.as_ref()?)?;
+        if !self.ready || self.items.iter().any(|key| !self.selections.contains_key(key)) {
+            return None;
+        }
+        if self.items.is_empty() { Some("avatar_only") }
+        else if self.matching_history() { Some("previous_upload") }
+        else if self.compatible { Some("manual") }
+        else if avatar.package.is_some() && self.items.iter().all(|key|
+            self.selections.get(key).is_some_and(|s| s.package.is_some())) {
+            Some("structural_preview")
+        } else { None }
     }
 
     fn save_selection(&self) -> Result<String, String> {
@@ -359,14 +367,8 @@ impl App {
                 self.catalog.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
                 .collect::<Vec<_>>().join(" + ")
         } else { self.name.trim().to_owned() };
-        let avatar_only = self.items.is_empty();
+        let source = self.selection_source().ok_or("Choose prefabs; confirm compatibility or use package preview")?;
         let id = uuid::Uuid::new_v4().to_string();
-        let known = !avatar_only && self.matching_history();
-        let confirmed = !avatar_only && (self.compatible || known);
-        let preview = !avatar_only && !confirmed && self.preview_candidate();
-        if !(avatar_only || confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k)) {
-            return Err("Choose prefabs; confirm compatibility or use package preview".into());
-        }
         let items: Vec<Value> = self.items.iter().map(|key|
             json!({"product_key": key, "prefab_guid": self.selections.get(key).map(|s| &s.guid),
                 "package": self.selections.get(key).and_then(|s| s.package.as_ref()), "remove_objects": []})).collect();
@@ -375,8 +377,9 @@ impl App {
             "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
-            "decision": "accepted", "supersedes_selection_id": null, "compatibility_confirmed": confirmed,
-            "compatibility_source": if avatar_only { "avatar_only" } else if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
+            "decision": "accepted", "supersedes_selection_id": null,
+            "compatibility_confirmed": matches!(source, "previous_upload" | "manual"),
+            "compatibility_source": source
         });
         let path = Path::new(&self.project_root()).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
@@ -564,13 +567,12 @@ impl eframe::App for App {
                 } else {
                     ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
                 }
-                let confirmed = !avatar_only && (self.compatible || self.matching_history());
-                let preview = !avatar_only && !confirmed && self.preview_candidate();
+                let source = self.selection_source();
+                let preview = source == Some("structural_preview");
                 if preview {
                     ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
                 }
-                let avatar_ready = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
-                if ui.add_enabled(avatar_ready && (avatar_only || confirmed || preview),
+                if ui.add_enabled(source.is_some(),
                     egui::Button::new(if avatar_only { "Prepare avatar only" } else if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
                     self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
                 }
