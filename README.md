@@ -8,33 +8,22 @@ BOOTHで買った衣装や髪型を、アバターの商品画像と見比べな
 
 ## 使い方
 
-checkout内で次のコマンドを実行します。
+KaihenFactoryのフォルダでPowerShellを開き、次のコマンドを実行します。
 
-```sh
+```powershell
 mise run
 ```
 
 商品一覧・dbt・Obsidianは自動同期します。通常は他のコマンドを覚える必要はありません。初めて導入する場合は[Windowsの初回導入](#windowsの初回導入)へ進んでください。
 
-| コマンド | 用途 |
-| --- | --- |
-| `mise run` | GUIを起動 |
-| `mise run setup` | Windowsの初回セットアップ |
-| `mise run dbt` | 資産一覧・dbt・Obsidianを手動同期 |
-| `mise run booth` | BOOTHライブラリを開く |
-| `mise run kaihen -- --review` | 保存済みの改変を実行しUnityを開く |
-| `mise run install` | Unityを閉じて拡張を更新 |
-
-`mise run select` は通常起動、`mise run sync` と `mise run vault` は `mise run dbt` と同じ処理です。全タスクは `mise tasks` で確認できます。通常起動ではWinGetの検索・インストールを繰り返しません。
-
 ## コーデを改変する
 
 1. 商品画像からアバターと衣装を選びます。候補Prefabが一つなら自動選択し、前回のアバターや「以前のコーデ」も再利用できます。Avatar Nameは省略可能です。衣装なしでも改変できます。分類には[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（CC BY 4.0）を使います。補助ツール・対象外・要確認は別タブに残り、辞書取得失敗時もBOOTHカテゴリで分類します。分類は購入・適合の証明ではありません。
-2. Unityを閉じ、「コーデを改変する」または「試着を作成する」を押します。複数コーデを貯める場合は「追加のみ」を使います。保存済み分の再開は「Run pending selections」または `mise run kaihen -- --review` を使います。
+2. Unityを閉じ、「コーデを改変する」または「試着を作成する」を押します。複数コーデを貯める場合は「追加のみ」を使います。保存済み分の再開は「Run pending selections」を使います。CLIからの再開は[保守コマンド](#保守コマンド)を参照してください。
 3. 自動で開いたUnityで見た目・足元・公開設定・Windowsのアップロード対象を確認します。ログイン後、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。自動選択されない場合は最新カタログへ同期してから `Tools > KaihenFactory > Select pending CAU settings` を使います。中断後は結果不明のアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
-商品一覧（`wiki/assets.md`）・改変履歴・Upload状態はVaultで確認できます。`upload_review_required` は現行成果の再確認が必要な状態です。未生成の選択は「Avatar status」の「Cancel pending」または `mise run cancel -- SELECTION_ID` で取り消せます。改変失敗時は停止理由を確認し、「Run pending selections」で再開します。「Issues and resolutions」で問題と対処を記録すると `wiki/issues.md` に反映します。
+商品一覧（`wiki/assets.md`）・改変履歴・Upload状態はVaultで確認できます。`upload_review_required` は現行成果の再確認が必要な状態です。未生成の選択は「Avatar status」の「Cancel pending」で取り消せます。改変失敗時は停止理由を確認し、「Run pending selections」で再開します。「Issues and resolutions」で問題と対処を記録すると `wiki/issues.md` に反映します。
 
 ## 対応範囲
 
@@ -54,12 +43,19 @@ GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」か
 
 GUIでパッケージ内のPrefabを選択して保存すると、改変実行時に必要な資産を取り込みます。CLIから単独で取り込むこともできます。Unityを閉じた状態で、BOOTH保存フォルダから対象のパッケージとPrefabを指定します。
 
-```sh
+パッケージ内のPrefab候補を確認する（パスは実際の値に置き換えてください）。
+
+```powershell
 mise run import -- "b123/example.unitypackage"
+```
+
+表示されたGUIDを指定して取り込む（`PREFAB_GUID` は実際のGUIDに置き換えてください）。
+
+```powershell
 mise run import -- "b123/example.unitypackage" PREFAB_GUID
 ```
 
-GUID省略時は候補を表示し、指定時はPrefabと依存だけを取り込みます。既存資産の衝突や未解決GUIDは書き込み前に停止します。スクリプト・未対応形式・選択外の依存は手動導入が必要です。
+指定したPrefabと依存だけを取り込みます。既存資産の衝突や未解決GUIDは書き込み前に停止します。スクリプト・未対応形式・選択外の依存は手動導入が必要です。
 
 ## Windowsの初回導入
 
@@ -126,12 +122,66 @@ GUIの初回設定ではUnity・Vaultの親フォルダを `%USERPROFILE%\Kaihen
 
 GUIとUnityを閉じて、次のコマンドを実行します。
 
-```sh
+```powershell
 git pull --ff-only
-mise run
+if ($LASTEXITCODE -eq 0) { mise run }
 ```
 
-導入済みのUnity拡張だけを更新する場合は `mise run install` を使用します。
+## 保守コマンド
+
+通常はGUIから操作できます。必要なときだけ目的に合うブロックをコピーしてください。
+
+### 初回セットアップを再開する
+
+Git・mise・MSVCの導入後に実行します。
+
+```powershell
+mise run setup
+```
+
+### 商品一覧・dbt・Obsidianを手動で更新する
+
+```powershell
+mise run dbt
+```
+
+### BOOTHライブラリを開く
+
+```powershell
+mise run booth
+```
+
+### 保存済みの改変を再開する
+
+Unityを閉じて実行します。改変成功後、確認用のUnityが開きます。
+
+```powershell
+mise run kaihen -- --review
+```
+
+### 導入済みのUnity拡張を更新する
+
+Unityを閉じて実行します。
+
+```powershell
+mise run install
+```
+
+### 未生成の選択を取り消す
+
+`SELECTION_ID` を対象の選択IDに置き換えてください。
+
+```powershell
+mise run cancel -- SELECTION_ID
+```
+
+### 全タスクを確認する
+
+```powershell
+mise tasks
+```
+
+既存のタスク名 `select` は通常起動、`sync` と `vault` は `dbt` と同じ処理です。通常起動時はWinGetの検索・インストールを繰り返しません。
 
 Unity Hubの標準配置以外では、ローカルの `config.json` の `unity_editor` にUnity実行ファイルの絶対パスを指定してください。
 
