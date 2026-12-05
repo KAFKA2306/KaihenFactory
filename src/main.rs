@@ -347,28 +347,75 @@ impl App {
         })
     }
 
+    fn apply_known_combination(&mut self, row: &Value) -> Result<(), String> {
+        if !self.ready { return Err("Refresh first".into()); }
+        let avatar = self.avatar.clone().ok_or("アバターを選択してください")?;
+        let binding = |guid: &Value, package: &Value| -> Result<SelectedPrefab, String> {
+            let guid = guid.as_str().ok_or("Missing prefab GUID")?;
+            if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit())
+                || package["source"].as_str().is_none() || package["sha256"].as_str().is_none() {
+                return Err("Invalid saved prefab binding".into());
+            }
+            Ok(SelectedPrefab { guid: guid.to_owned(), package: Some(package.clone()) })
+        };
+        let mut selections = std::collections::BTreeMap::new();
+        selections.insert(avatar, binding(&row["avatar_prefab_guid"], &row["avatar_package"])?);
+        let mut items = Vec::new();
+        for item in row["items"].as_array().ok_or("Missing outfit list")? {
+            let key = item["product_key"].as_str().ok_or("Missing product key")?.to_owned();
+            if !self.catalog.products.iter().any(|p| p.product_key == key && p.selection_role.as_deref() != Some("excluded"))
+                || selections.contains_key(&key) {
+                return Err("過去のコーデに現在選択できない商品があります。".into());
+            }
+            selections.insert(key.clone(), binding(&item["prefab_guid"], &item["package"])?);
+            items.push(key);
+        }
+        if items.is_empty() { return Err("Missing outfit list".into()); }
+        self.items = items;
+        self.selections = selections;
+        self.compatible = false;
+        Ok(())
+    }
+
     fn reuse_known_combination(&mut self) {
-        let Some(key) = self.avatar.clone() else { return; };
         let row = {
             let mut matches = self.matching_product_history();
             let Some(row) = matches.next().cloned() else { return; };
             if matches.next().is_some() { return; }
             row
         };
-        let Some(guid) = row["avatar_prefab_guid"].as_str() else { return; };
-        self.selections.insert(key, SelectedPrefab {
-            guid: guid.to_owned(), package: Some(row["avatar_package"].clone())
-        });
-        if let Some(items) = row["items"].as_array() {
-            for (item, key) in items.iter().zip(&self.items) {
-                if let Some(guid) = item["prefab_guid"].as_str() {
-                    self.selections.insert(key.clone(), SelectedPrefab {
-                        guid: guid.to_owned(), package: Some(item["package"].clone())
+        if let Err(e) = self.apply_known_combination(&row) { self.status = e; }
+    }
+
+    fn choose_known_combination(&mut self, ui: &mut egui::Ui) {
+        // Only offer a whole-outfit replacement when no outfit is being edited.
+        if !self.ready || !self.items.is_empty() { return; }
+        let Some(product) = self.avatar.as_ref()
+            .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key)) else { return; };
+        let Some(rows) = product.known_combinations.as_ref() else { return; };
+        if rows.is_empty() { return; }
+        let mut selected = None;
+        egui::CollapsingHeader::new("以前のコーデ")
+            .id_salt("known-combinations").default_open(true).show(ui, |ui| {
+                for (index, row) in rows.iter().enumerate() {
+                    let Some(items) = row["items"].as_array() else { continue; };
+                    let names: Option<Vec<&str>> = items.iter().map(|item| {
+                        let key = item["product_key"].as_str()?;
+                        self.catalog.products.iter().find(|p| p.product_key == key && p.selection_role.as_deref() != Some("excluded"))
+                            .map(|p| p.name.as_str())
+                    }).collect();
+                    let Some(names) = names else { continue; };
+                    if names.is_empty() { continue; }
+                    ui.push_id(index, |ui| {
+                        if ui.button(names.join(" + "))
+                            .on_hover_text("過去にアップロードした組み合わせを選択します。改変やアップロードはまだ開始しません。")
+                            .clicked() { selected = Some(row.clone()); }
                     });
                 }
-            }
+            });
+        if let Some(row) = selected {
+            if let Err(e) = self.apply_known_combination(&row) { self.status = e; }
         }
-        self.compatible = false;
     }
 
     fn selection_source(&self) -> Option<&'static str> {
@@ -618,6 +665,7 @@ impl eframe::App for App {
             ui.label("Avatar name (optional)");
             ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
             if self.ready && self.avatar.is_some() {
+                self.choose_known_combination(ui);
                 if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
                     match pick_prefab(&self.project_root()) {
                         Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
