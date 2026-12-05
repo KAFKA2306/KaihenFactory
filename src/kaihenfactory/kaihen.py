@@ -393,7 +393,7 @@ def refresh_locked(booth, unity, data, target):
             db.execute("drop table if exists main.mart_unitypackages")
             catalog = {"schema_version": 1}
             for name, sql in (
-                ("products", "select * exclude (image_uri) from main.mart_products order by product_key"),
+                ("products", "select * from main.mart_products order by product_key"),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", "select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
             ):
