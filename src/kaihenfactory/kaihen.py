@@ -455,7 +455,10 @@ def refresh_locked(booth, unity, data, target):
         write_atomic(data / "catalog.json", payload)
         # Retire only the derived legacy cache, after publication succeeds.
         safe(sources, "packages.ndjson").unlink(missing_ok=True)
-        print(f"done: {sum(p['saved'] is True for p in catalog['products'])} saved folders")
+        print(f"DuckDB: {data / 'kaihen.duckdb'}", flush=True)
+        print(f"Obsidian Vault: {target}", flush=True)
+        print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
+        print(f"KAIHEN_SYNC_RESULT: 同期完了：商品 {len(catalog['products'])}件・Vault {len(documents)}ファイル", flush=True)
 
 
 PACKAGE = "com.kaihenfactory.avatar"
@@ -802,7 +805,7 @@ def open_booth():
     if not webbrowser.open("https://booth.pm/library", new=2):
         raise RuntimeError("Open https://booth.pm/library in your browser")
     print("Add products with BOOTH Library Manager. Optional Auto DL: https://note.com/emq_vrc/n/ne6870e4adcb1 (Chrome)")
-    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run sync")
+    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run dbt")
 
 
 if __name__ == "__main__":
