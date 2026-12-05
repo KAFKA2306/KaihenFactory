@@ -3,5 +3,5 @@ kaihenfactory:
   outputs:
     local:
       type: duckdb
-      path: "{{ env_var('UNITY_PROJECT_ROOT') | replace('\\\\', '/') }}/Library/KaihenFactory/kaihen.duckdb"
+      path: "{{ env_var('KAIHEN_DATA_ROOT') }}/kaihen.duckdb"
       threads: 1
