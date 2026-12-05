@@ -116,9 +116,14 @@ def identity(row):
 def job_for(row):
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items") or []
+    structural_preview = (row.get("compatibility_source") == "structural_preview"
+                          and row.get("compatibility_confirmed") is False)
+    if structural_preview and (not isinstance(row.get("avatar_package"), dict)
+                               or any(not isinstance(i.get("package"), dict) for i in items)):
+        raise ValueError("Preview requires exact saved package references")
     if (row.get("platforms") != ["windows"] or row.get("visibility") != "private" or row.get("upload_mode") != "new"
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
-        or row.get("compatibility_confirmed") is not True or not guid(row.get("avatar_prefab_guid"))
+        or (row.get("compatibility_confirmed") is not True and not structural_preview) or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or not items or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
         raise ValueError("Only confirmed imported outfits, new private Windows avatar and no overrides supported")
@@ -127,7 +132,8 @@ def job_for(row):
         raise ValueError("Duplicate or self-referential outfit")
     return {"selection_id": identity(row),
             "request_hash": digest(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()),
-            "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
+            "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
+            "structural_preview": structural_preview}
 
 
 def run(booth, unity, data):
