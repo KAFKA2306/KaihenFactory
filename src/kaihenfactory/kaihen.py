@@ -237,7 +237,7 @@ def extract(booth, sources):
             **metadata.get(folder.name, {}),
             "purchased": None, "saved": bool(files),
             "image_path": images[0].relative_to(booth).as_posix() if images else None,
-            "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name, "sha256": None,
+            "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
         })
         for file in archives:
             relative = file.relative_to(folder).as_posix()

@@ -20,7 +20,7 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。`paths`（下記3 ROOTの絶対パス）、`preferences`（好み・購入予算・既定Platform/Visibility）、`proposal`（頻度・探索範囲）、`packages`（導入許可）、`local_ai`（endpoint、model、supports_images、max_calls）。既定はWindows・private・予算0・追加導入不可・AI呼出0回。AIはループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。初回GUIで不足ROOTを選び、他の設定を保持して原子的に保存する。CLIは不足キーと再開方法を示す。
+Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。初回GUIで不足ROOTを選び、既存の他の設定を保持して原子的に保存する。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -32,7 +32,7 @@ Git管理外の `config.json` を設定の正本とする。`paths`（下記3 RO
 
 共通コマンドの `OBSIDIAN_VAULT_PATH` には実行時に `OBSIDIAN_VAULT_ROOT/workspace` を渡す。プロジェクト固有のデータは実行契約の保存先に従う。
 
-BOOTHのログイン・購入・DLは既存ツールに委譲する（[自動DL拡張](https://booth.pm/ja/items/7858580)は任意）。GUIのOpen BOOTH / Auto DLと `mise run booth` は同じ入口でライブラリを開き、本人がChrome拡張からDLを開始する。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先の変更を監視し、3秒以上変更が落ち着いてから既存syncを実行する。これはDL成功の証明ではない。監視失敗時は理由を表示し、手動同期を残す。[作者の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、拡張の再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
+BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する（[自動DL拡張](https://booth.pm/ja/items/7858580)は任意）。GUIのOpen BOOTH libraryと `mise run booth` は同じ入口でライブラリを開き、本人がChrome拡張からDLを開始する。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先の変更を監視し、3秒以上変更が落ち着いてから既存syncを実行する。これはDL成功の証明ではない。監視失敗時は理由を表示し、手動同期を残す。[作者の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、拡張の再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
 
 ## dbt / DuckDB
 
