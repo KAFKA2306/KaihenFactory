@@ -60,7 +60,6 @@ def ndjson(path, rows):
 
 TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
 TEMPLATE_REV = "c3a3010067148a2cbfe045688330e988c1f18c25"
-DEFAULT_WORKSPACE = "KaihenFactory/default"
 
 
 def initialize_unity(unity):
@@ -113,7 +112,7 @@ def paths(create=False):
         for right in [ROOT, *values][i + 1:]:
             if left == right or left in right.parents or right in left.parents:
                 raise ValueError(f"保存先が重複しています。ソース・BOOTH・作業先は分離してください: {left} / {right}")
-    workspace = config.get("workspace", DEFAULT_WORKSPACE)
+    workspace = config.get("workspace")
     if not isinstance(workspace, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", workspace):
         raise ValueError("workspace must be group/project (letters, numbers, _ or -)")
     booth, unity_parent = values
@@ -910,7 +909,7 @@ def run(booth, unity, data):
                 continue
             if row.get("items") and (row.get("compatibility_confirmed") is not True
                     or row.get("compatibility_source") not in ("manual", "previous_upload")):
-                print("stopped:", id_, "対応未確認の旧予約です。取り消して選び直してください", file=sys.stderr)
+                print("stopped:", id_, "衣装の対応が未確認です。取り消して選び直してください", file=sys.stderr)
                 failed = True
                 continue
             job = job_for(row)

@@ -72,8 +72,6 @@ KaihenFactory/
   default-vault/ Obsidian
 ```
 
-既存環境はUnityの位置を維持し、その隣にDBとVaultを再生成します。旧Vaultと旧DBは削除しません。
-
 再起動を求められた場合は再起動後に同じ手順を実行してください。Git・mise・MSVCの導入済み環境では、KaihenFactoryのフォルダから次のコマンドでセットアップを再開できます。
 
 ```powershell
@@ -95,12 +93,10 @@ if ($LASTEXITCODE -eq 0) { mise run }
 
 BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。
 
-任意の一括取得ツールも使えます：[Auto DL V1](https://booth.pm/ja/items/7858580)（[導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)）、[Free Downloader](https://zenn.dev/yuhineru/articles/booth-free-collector-design)。後者の配布先・実機互換性は未確認です。無料DL履歴は2026年6月15日以降の記録に限られます。
-
 ## 4. コーデを選んで改変する
 
 1. 商品画像からアバターと衣装を選びます。「対応衣装のみ」で公開対応表に掲載された衣装を絞り込めます。候補Prefabが一つなら自動選択されます。「以前のコーデ」も再利用できます。Avatar Nameと衣装の指定は省略できます。
-2. Unityを閉じ、「コーデを改変する」を押します。衣装と選択したPrefabの対応確認が必要です。旧試着予約は取り消してください。複数のコーデを貯める場合は「改変予約を追加する」を使います。不要な予約は先に取り消します。
+2. Unityを閉じ、「コーデを改変する」を押します。衣装と選択したPrefabの対応確認が必要です。複数のコーデを貯める場合は「改変予約を追加する」を使います。不要な予約は先に取り消します。
 3. 自動で開いたUnityで見た目・足元・公開設定・アップロード対象を確認します。
 
 衣装の適合はUnityで確認してください。
