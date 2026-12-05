@@ -1,0 +1,10 @@
+{
+  "name": "KaihenFactory.Editor",
+  "references": [
+    "com.anatawa12.continuous-avatar-uploader.editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false
+}
