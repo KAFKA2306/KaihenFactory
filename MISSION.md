@@ -60,11 +60,11 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加」は選択保存のみでUnityを起動せず、実行はkaihenに委譲する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログ更新（管理済みVaultも更新）に限定し改変・Uploadを起動しない。競合中は前回成功データを保持して再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
-手動選択・AI提案とも`.kaihenfactory/requests/<selection_id>.json` に一組み合わせを記録する。保持する情報は次の通り。
+手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
-- `selection_id`、`origin`（manual / request / scheduled）、`avatar_product_key`、`avatar_prefab_guid`、`items`（順序付き配列。各要素は `product_key`、`prefab_guid`、`remove_objects`〔置き換える既存Objectのobject_ref〕）、`avatar_name`、`platforms`（windows / quest / ios）、`visibility`。
-- `upload_mode`（new / update）、`upload_setting_id`（CAU設定パスとavatarName）、更新時の`blueprint_id`、`overrides`（object_ref、property_path、型付きvalue）、`decision`（proposed / accepted / rejected / cancelled）、`supersedes_selection_id`（後継選択のみ）。参考画像の参照、必要時の自由記述。object_refはtarget_scope（avatarまたはitemの配列位置）、asset_guid、fileID、入れ子インスタンスの識別子の共通構造とする。GlobalObjectIdはUnityの解決根拠として使用し、継承・入れ子の対応から選択した派生側インスタンスを一意に解決できない場合は停止する。
-- GUID未特定は候補時のみNULLを許す。採用後は改変元・各item・適用方法・依存・更新先を一意に特定する。dbtはitem配列位置で依存欠損・GUID/パス衝突・未解決remove_objects・同一対象プロパティの異値を判定する。同値操作は統合し、競合は明示的に解消する。外見の干渉はUnity Previewで扱う。選択の追加・更新は原子的に保存し、採用時に固定する。実行中・実行済みの変更は新しい選択IDを発行し、後継採用で旧選択をsupersededとして未処理から除く。同一Avatarの更新はupdateと確定済みBlueprint IDを引き継ぐ。履歴を保持し、変更後の成果に対応する成功根拠を使う。
+拡張時もorigin（manual / request / scheduled）、decision（proposed / accepted / rejected / cancelled）、platforms（windows / quest / ios）、upload_mode（new / update）、visibility、順序付きitems、参考画像・自由記述を共通入力とする。更新時はCAU設定（パスとavatarName）・確定済みBlueprint IDを指定する。remove_objectsと型付きoverrides（object_ref、property_path、value）のobject_refはtarget_scope（avatarまたはitem位置）、asset_guid、fileID、入れ子インスタンス識別子で構成し、GlobalObjectIdを解決根拠とする。
+
+候補時のみGUID未特定を許し、採用後は入力・適用方法・依存・更新先を一意に特定する。dbtで依存欠損・GUID/パス衝突・未解決Object・同一対象プロパティの異値を判定し、同値操作を統合する。外見の干渉はPreviewで扱う。採用時に内容を固定し、実行中・実行済みの変更は新IDを発行する。supersedes_selection_idで旧選択を未処理から除外し、履歴と確定済みBlueprint IDを保持する。変更後の成果に対応する成功根拠のみ使う。選択は原子的に保存する。
 
 提案では選択・採用・却下・修正履歴から好みを導出する。追加購入が必要な場合は不足条件・商品・費用を示し、購入は利用者が行う。
 
@@ -113,7 +113,7 @@ Uploadの結果は同一選択・CAU設定・出力GUID/内容識別子・Platfo
 
 ## エラー・クラッシュ・解決
 
-CLI・Editor・利用者のerror / crash / issue / resolution / uploadを `.kaihenfactory/events/<event_id>.json` に原子的に新規保存する。共通項目はschema_version、event_id、event_type、時刻、attempt_id、selection_id（全体の問題はNULL）、工程、対象GUID/Platform、Unity/SDK/関連パッケージ版、入力更新識別子、症状・コード・根拠。解決は対象問題・原因（未確定はNULL）・適用条件・変更・実際の結果を保持する。Upload成功・発行済みBlueprint IDもeventsを正本とする。
+CLI・Editor・利用者のerror / crash / issue / resolution / uploadはeventsに原子的に新規保存する。現行項目は [stg_local__events](dbt/models/staging/stg_local__events.sql) を参照し、schema_version・Unity/SDK/関連パッケージ版・入力更新識別子・適用条件も保持する。全体の問題はselection_id=NULL、原因未確定はNULLとする。解決には対象問題・原因・条件・変更・実際の結果を保持する。Upload成功・発行済みBlueprint IDもeventsを唯一の正本とする。
 
 [mart_issues.sql](dbt/models/marts/mart_issues.sql) は種類・正規化コード/症状・工程・選択・対象GUID/Platformを問題キーとし、原因判明で変更しない。必要な環境差は適用範囲に含め、同一イベント・同一試行の重複を統合する。集約項目はSQLを正本とし、発生回数・時期・原因・対処・再開条件・根拠・状態・関連イベントを保持する。旧[既知の不具合](https://github.com/KAFKA2306/avatars2509/blob/main/KnownDefects/known-defects.json)と改変履歴は出典付きで取り込み、未確認の報告を区別する。
 
@@ -125,15 +125,7 @@ CLI・Editor・利用者のerror / crash / issue / resolution / uploadを `.kaih
 
 Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath/contentから原子的に出力する。1 Vaultを1 Unityプロジェクトに固定する。`.kaihenfactory-vault.json` に正規化ROOT・生成ファイルと内容ハッシュを保持し、未管理のindex.md/wiki、別プロジェクト、利用者の変更があれば出力前に停止する。空Vaultは再生成できる。
 
-| パス | 内容 |
-| --- | --- |
-| `index.md`、`log.md` | 目次、更新履歴 |
-| `wiki/assets.md` | Avatar Prefabと衣装の画像一覧 |
-| `wiki/combinations.md` | 利用者の条件に合う上位候補、未処理・採用済みの組み合わせ、適用可否、費用 |
-| `wiki/avatars.md` | 改変後のAvatar、Preview、Upload結果 |
-| `wiki/issues.md` | mart_issuesから生成するエラー・クラッシュ・不具合・解決台帳 |
-| `wiki/requests/<selection_id>.md` | 選択 |
-| `wiki/knowledge/<topic-slug>.md` | 再利用できる知見と出典 |
+生成ファイルの定義は [mart_vault_files.sql](dbt/models/marts/mart_vault_files.sql) を正本とする。完成時には目次・有意な更新履歴、商品/Prefabの画像、候補と採用履歴・適用可否・費用、完成AvatarとPreview・Upload結果、問題と対処、選択詳細、出典付き知見を閲覧できること。未実装分の出力先はlog.md、wiki/assets.md、wiki/combinations.md、wiki/requests/<selection_id>.md、wiki/knowledge/<topic-slug>.mdとする。
 
 商品画像と実際のPreviewを区別し、既存のローカル `file:///` URI・原本へのリンクで参照する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)・[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)に従いfrontmatter・リンク・pathをdbtで定義する。log.mdは有意な変化のみ反映する。取得失敗時は前回出力を保持し、差分削除は管理対象のみ。.obsidianと利用者ファイルを保全する。
 
@@ -145,7 +137,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
-同一Unityプロジェクト・DuckDBの書き込みは `Library/KaihenFactory/writer.lock` のOSロックで直列化する。終了契約は共通規約に従い、競合はblocked（75）、取得成功かつ差分なしはnoop（0）、完了はdone（0）、失敗はstopped（非0）。独立選択は継続し、失敗を優先する。`results/<selection_id>.json` はPythonのみが更新し、選択ID・入力ハッシュ/更新識別子・出力GUID・CAU設定・改変結果・問題参照を保持する。Unity BatchmodeはLibraryに結果を返し、対話型Editorはeventsを書く。CAU登録完了はUpload待ち、全指定Platformの成功根拠で選択完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は結果と実体を照合して不完全な操作のみ復元する。後続の利用者変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
+同一Unityプロジェクト・DuckDBの書き込みはwriter.lockのOSロックで直列化する。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ結果を返し、対話型Editorはeventsを書く。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
