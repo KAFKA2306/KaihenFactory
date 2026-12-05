@@ -2,21 +2,21 @@
 
 BOOTHで購入したアバターと衣装から、画像を見て組み合わせを選ぶだけで、VRChatで使える改変済みアバターを増やせるようにする。所有資産・改変履歴・好みから次の組み合わせも提案する。
 
-この文書と参照先だけで、過去の会話を知らない実装者が空のリポジトリから全機能を実装できることを前提とする。共通規約は[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)。既存の[avatars2509](https://github.com/KAFKA2306/avatars2509)の実績を参照し、個人固有の資産・パス・旧台帳を持ち込まず、同等の改変能力を再現する。
+この文書と参照先だけで、初見の実装者が空のリポジトリから全機能を実装できることを前提とする。共通規約は[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)。既存の[avatars2509](https://github.com/KAFKA2306/avatars2509)の実績を参照し、利用者ごとの資産と環境に対応し、同等の改変能力を再現する。
 
 ## 利用者の操作と完成条件
 
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
-2. `mise run select` を開き、アバターと衣装の商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。何件でも追加でき、Unityは起動しない。
+2. `mise run select` を開き、アバターと衣装の商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。
 3. 「未処理をすべて実行」または `mise run kaihen` で、採用済みの未処理の選択を一括処理する。必要な資産を特定し、Unity Batchmodeで取り込み・Prefab Variant生成・衣装適用・CAU設定を行う。
 4. 利用者がUnity Editorで外見と動作を確認し、サインイン済みのCAUからUploadする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
 
-完成とは、選択した衣装を着用したAvatarがVRChatのAvatarsメニューで利用でき、BOOTHの商品ID、入力・出力Prefab GUID、AvatarUploadSetting、Blueprint ID、Upload成功結果を同じ選択から参照できること。Prefab生成やCAU登録だけではUpload完了と扱わない。画像付きの手動選択・条件指定・定期提案は同じ実行経路を使う。
+完成とは、選択した衣装を着用したAvatarがVRChatのAvatarsメニューで利用でき、BOOTHの商品ID、入力・出力Prefab GUID、AvatarUploadSetting、Blueprint ID、Upload成功結果を同じ選択から参照できること。画像付きの手動選択・条件指定・定期提案は同じ実行経路を使う。
 
 ## 入力と正本
 
-設定は一つにまとめ、ディレクトリのルートを表す設定名は `*_ROOT` に統一する。次の3つを絶対パスで指定し、ローカルの値をGitへ登録しない。
+設定は一つにまとめ、ディレクトリのルートを表す設定名は `*_ROOT` に統一する。次の3つを利用者環境の設定ファイルで絶対パスとして指定する。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -24,14 +24,13 @@ BOOTHで購入したアバターと衣装から、画像を見て組み合わせ
 | `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
 | `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
 
+利用者の設定、組み合わせ、参考画像、知見、実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持する。Kafstylerの既存コマンドが `OBSIDIAN_VAULT_PATH` を要求する場合は、呼び出し時に `OBSIDIAN_VAULT_ROOT` の値を渡す。
 
-利用者の設定、組み合わせ、参考画像、知見、実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持し、追加のルート設定を設けない。Kafstylerの既存コマンドが `OBSIDIAN_VAULT_PATH` を要求する場合は、呼び出し時に `OBSIDIAN_VAULT_ROOT` の値を渡す。設定は重複保持しない。
-
-BOOTHのログイン・購入・ダウンロード・ライブラリ管理は既存ツールに委ねる。[自動DL拡張機能](https://booth.pm/ja/items/7858580)は任意。商品情報の形式と画像名は利用者環境の実ファイルから取得する。[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)は追加購入候補や商品情報の補助資料であり、所有を証明するものではない。
+BOOTHのログイン・購入・ダウンロード・ライブラリ管理は既存ツールに委ねる。[自動DL拡張機能](https://booth.pm/ja/items/7858580)は任意。商品情報の形式と画像名は利用者環境の実ファイルから取得する。[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)は追加購入候補や商品情報の補助資料とし、所有状況はBOOTH Library Managerから取得する。
 
 ## dbt / DuckDB
 
-BOOTHの商品情報・購入ファイル、.unitypackage内のpathname・asset・asset.meta、Unityの.meta・Prefab・Scene・Material・Texture・serialized reference、VPM依存、CAU設定、利用者入力と実行結果を取得する。取得は読み取りと形式変換に限り、結合・分類・差分・適用可否・派生文書の内容をdbt SQLで決める。画像による選択と既存データの閲覧にはUnityを起動しない。
+BOOTHの商品情報・購入ファイル、.unitypackage内のpathname・asset・asset.meta、Unityの.meta・Prefab・Scene・Material・Texture・serialized reference、VPM依存、CAU設定、利用者入力と実行結果を取得する。取得は読み取りと形式変換に限り、結合・分類・差分・適用可否・派生文書の内容をdbt SQLで決める。画像による選択と閲覧はRustと既存のdbt出力で完結する。
 
 [dbt公式構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)に従い、`staging/stg_<source>__<entity>`、`intermediate/int_<entity>_<operation>`、`marts/mart_<purpose>` に置く。必要な利用目的ごとに次のモデルを提供し、同じデータはviewと参照で共有する。
 
@@ -46,15 +45,15 @@ BOOTHの商品情報・購入ファイル、.unitypackage内のpathname・asset�
 | `mart_uploads` | 選択ID。入力・出力Prefab GUID、衣装、入力更新識別子、CAU設定、Blueprint ID、各操作結果 |
 | `mart_vault_files` | Vaultの相対pathとUTF-8 content。1行1ファイル |
 
-商品ID、GUID、fileID、GlobalObjectId、CAU設定パスとavatarName、Blueprint IDをそれぞれの実体の識別に使用する。名前やパスから同一性を推測しない。配布元のAvatar Prefabは購入ファイルのGUIDで特定し、改変元は利用者が指定したAvatar Prefabとする。Regular Prefab、Prefab Variant、衣装やギミックを含むPrefabを選べる。UnityのPrefabAssetTypeと継承関係は用途と区別する。Prefabの取得にはAssetDatabase・PrefabUtilityを利用し、未解決の参照はNULLとする。商品説明だけの対応と実際の適用結果を区別する。異なるGUIDを同名で統合しない。
+商品ID、GUID、fileID、GlobalObjectId、CAU設定パスとavatarName、Blueprint IDをそれぞれの実体の識別に使用する。配布元のAvatar Prefabは購入ファイルのGUIDで特定し、改変元は利用者が指定したAvatar Prefabとする。Regular Prefab、Prefab Variant、衣装やギミックを含むPrefabを選べる。UnityのPrefabAssetTypeと継承関係は用途と区別する。Prefabの取得にはAssetDatabase・PrefabUtilityを利用し、未解決の参照はNULLとする。商品説明だけの対応と実際の適用結果を区別する。
 
 ## 組み合わせの選択
 
-Rustの小規模デスクトップアプリ（[egui / eframe](https://github.com/emilk/egui)、egui_extras、[DuckDB Rust Client](https://duckdb.org/docs/current/clients/rust)）を使用する。アバターと衣装の商品画像を並べ、所有済み・対応アバター・適用可否で絞り込む。BOOTH_ROOTの実在画像を直接読み、複製・変換・永続サムネイルを作らない。画像がなければ商品名を表示する。商品画像は完成後の外見を保証しない。
+Rustの小規模デスクトップアプリ（[egui / eframe](https://github.com/emilk/egui)、egui_extras、[DuckDB Rust Client](https://duckdb.org/docs/current/clients/rust)）を使用する。アバターと衣装の商品画像を並べ、所有済み・対応アバター・適用可否で絞り込む。BOOTH_ROOTの実在画像を直接表示し、画像未取得の商品は名称で表示する。実際の改変後の外見はUnityのPreviewで確認する。
 
-入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は既存の選択肢で表現できない場合だけ使い、AIが構造化候補へ変換する。
+入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、AIが構造化候補へ変換する。
 
-GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみとし、Unity・dbt・LLMを起動しない。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動し、GUIは処理を待たず操作可能な状態を保つ。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。専用のジョブ台帳は作らない。
+GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみで完結する。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動し、GUIは処理を待たず操作可能な状態を保つ。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。
 
 手動選択・AI提案とも`.kaihenfactory/requests/<selection_id>.json` に一組み合わせを記録する。保持する情報は次の通り。
 
@@ -66,17 +65,17 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 ## Unityでの改変
 
-VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（avatars2509の実績は2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な依存を導入してからUnityを起動し、無条件の一括更新はしない。
+VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（avatars2509の実績は2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。
 
 ### 資産特定と衣装適用
 
 dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefab・.unitypackage・不足依存・適用方法・出力先を特定する。.unitypackageとUnity資産のGUID参照から必要な依存を再帰的に解決する。既存GUIDとパスへの衝突・上書きは入力境界で止める。決定済みの入力を`Library/KaihenFactory/upload-request.json`としてC#へ渡す。
 
 1. 対応アバター用衣装は配布元の設定を優先する。既存のModular Avatar・VRCFury等のコンポーネントを保持し、必要な場合は[Modular Avatar Setup Outfit / Merge Armature](https://modular-avatar.nadena.dev/docs/tutorials/clothing)を使う。
-2. 非対応衣装はMochiFitter / SuperMochiFitterのsource・target双方のProfileと方向別config、またはRetargetOutfitの実際の対応条件を使用する。異なるアバター間の体型適合を骨名の一致率だけで判断しない。適用条件が不明な場合は候補として残し、改変を止める。設定の既存位置は`Assets/OutfitRetargetingSystem/Editor/`と`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/`。
+2. 非対応衣装はMochiFitter / SuperMochiFitterのsource・target双方のProfileと方向別config、またはRetargetOutfitの実際の対応条件を使用する。適用条件が不明な場合は候補として残し、改変を止める。設定の既存位置は`Assets/OutfitRetargetingSystem/Editor/`と`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/`。
 3. `-batchmode -nographics -projectPath -executeMethod`でC#を実行する。PrefabUtilityで選択元からPrefab Variantを作り、必要な購入資産を取り込む。変更前の資産を復元可能にし、着せ替え対象だけを無効化する。
-4. [Modular Avatar](https://modular-avatar.nadena.dev/)・[NDMF](https://github.com/bdunderscore/ndmf)の非破壊ビルド処理を優先する。既存衣装がVRCFury・FaceEmo・lilToon等を必要とする場合はそのパッケージを利用し、重複したFX・Expression Parameters・ギミックを作らない。Material・Texture・SkinnedMeshRenderer・mesh・bones・rootBone・serialized referenceを解決し、BlendShapes・骨格比の調整を[Avatar Optimizer](https://github.com/anatawa12/AvatarOptimizer)の最適化前に行う。VRC Avatar Descriptor、Playable Layers、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持する。
-5. 派生PrefabとMaterialを`Assets/KaihenFactory/Prefabs/`と`Assets/KaihenFactory/Materials/`に保存する。Avatar Nameを表示名に用い、出力先とGUIDを選択IDに結ぶ。同じ選択・入力での再実行は既存成果を再利用し、別PrefabやBlueprintを重複生成しない。
+4. [Modular Avatar](https://modular-avatar.nadena.dev/)・[NDMF](https://github.com/bdunderscore/ndmf)の非破壊ビルド処理を優先する。既存衣装がVRCFury・FaceEmo・lilToon等を必要とする場合はそのパッケージを利用し、既存のFX・Expression Parameters・ギミックを再利用する。Material・Texture・SkinnedMeshRenderer・mesh・bones・rootBone・serialized referenceを解決し、BlendShapes・骨格比の調整を[Avatar Optimizer](https://github.com/anatawa12/AvatarOptimizer)の最適化前に行う。VRC Avatar Descriptor、Playable Layers、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持する。
+5. 派生PrefabとMaterialを`Assets/KaihenFactory/Prefabs/`と`Assets/KaihenFactory/Materials/`に保存する。Avatar Nameを表示名に用い、出力先とGUIDを選択IDに結ぶ。同じ選択・入力での再実行は既存のPrefabとBlueprint IDを再利用する。
 
 既存の実装・運用事例は[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[資産の識別](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[VPM依存関係](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を参照する。既存の例外処理・修復・依存解決を引き継ぎ、同等機能がある上流ツールへ委譲する。具体のAPIは導入版の公式資料・ソースから確認して使用する。
 
@@ -86,7 +85,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 
 描画が必要な操作は対話型Unity Editorで行う。Prefabを新規Instantiateして正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを確認し、SDKのValidations・Auto Fix・Build & TestおよびGesture Managerを利用する。
 
-[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、アカウント所有者が自身のサインイン済みEditorで最終Uploadを操作する。代理Upload・認証情報収集・非公式APIによるUploadを実装しない。CAUの実際のBuild/Upload結果、Blueprint ID、Content Managerへの反映を選択IDに結ぶ。[avatars2509のCAU手順](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
+[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、アカウント所有者が自身のサインイン済みEditorで最終Uploadを操作する。CAUの実際のBuild/Upload結果、Blueprint ID、Content Managerへの反映を選択IDに結ぶ。[avatars2509のCAU手順](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
 
 ## Vault
 
@@ -101,14 +100,14 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | `wiki/preferences.md`、`wiki/requests/<selection_id>.md` | 設定、選択 |
 | `wiki/knowledge/<topic-slug>.md` | 再利用できる知見と出典 |
 
-画像はBOOTH_ROOTや実際のPreviewの既存パスをURIエンコードした`file:///`で直接参照する。埋め込みできない環境ではリンクを表示する。商品画像と実際のPreviewを区別する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)と[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)の構成に従う。生成対象は全消去後も再生成可能とし、.obsidianと利用者ファイルを保持する。取得失敗時は既存Vaultを保持する。
+画像はBOOTH_ROOTや実際のPreviewの既存パスをURIエンコードした`file:///`で直接参照する。外部画像の表示形式はObsidianの対応範囲に従い、原本へのリンクを保持する。商品画像と実際のPreviewを区別する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)と[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)の構成に従う。生成対象は全消去後も再生成可能とし、.obsidianと利用者ファイルを保持する。取得失敗時は既存Vaultを保持する。
 
 ## 実装の配置と実行契約
 
 | 基準 | パス | 責務 |
 | --- | --- | --- |
 | リポジトリ | `mise.toml` | 依存、select・kaihen・vaultの共通入口。Python環境はuv、主にdbt用 |
-| リポジトリ | `Cargo.toml`、`src/main.rs` | Rust GUI、入出力。SQLの判断を再実装しない |
+| リポジトリ | `Cargo.toml`、`src/main.rs` | Rust GUI、入出力。dbtの結果を表示・出力する |
 | リポジトリ | `dbt/dbt_project.yml`、`dbt/profiles.yml`、`dbt/models/` | SQLモデルとDuckDB接続 |
 | リポジトリ | `unity/package.json`、`unity/Editor/` | C# Editor拡張、VPMパッケージ`com.kaihenfactory.avatar` |
 | Unity | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/kaihen.duckdb` | 取得結果・再生成可能なdbt DB |
@@ -118,11 +117,11 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
 | Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
 
-`select`はBOOTH・既存台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→dbt→Vault更新を依存順に進める。実行開始時の対象を確定し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動が不要な選択は再処理しない。対象がなければUnityを起動せず終了する。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。重複起動による同時書き込みは防ぐ。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に実際の結果を取り込む。定期提案・差分保守はOS・既存実行基盤から起動する。
+`select`はBOOTH・既存台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→dbt→Vault更新を依存順に進める。実行開始時の対象を確定し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unityは処理対象がある場合に起動する。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に実際の結果を取り込む。定期提案・差分保守はOS・既存実行基盤から起動する。
 
-同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定を公開しない。取得成功かつ差分なしはnoop、権限不足はblocked、失敗はstopped、処理完了はdone。入力・依存・認可・実行の失敗を空データや成功に変えず、原因と再開条件を示し、既存の選択・GUID・実行結果から再開する。独立した選択は続行できる。
+同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定は利用者環境に保持する。取得成功かつ差分なしはnoop、権限不足はblocked、失敗はstopped、処理完了はdone。入力・依存・認可・実行の失敗は原因と再開条件を示し、既存の選択・GUID・実行結果から再開する。独立した選択は続行できる。
 
-通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。AIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。独自の台帳・オーケストレーターを増やさない。
+通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。AIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
 ## 原典
 
