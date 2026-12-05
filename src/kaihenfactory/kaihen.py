@@ -722,14 +722,18 @@ def open_booth():
         raw = config.get("paths", {}).get("BOOTH_ROOT")
         if isinstance(raw, str) and Path(raw).is_absolute():
             root = Path(raw).resolve(strict=True)
-            extension = safe(root, "b7858580/BOOTH_Auto_DL_V1/BOOTH Auto DL V1")
-            if (extension / "popup.html").is_file() and (extension / "manifest.json").is_file():
+            base = safe(root, "b7858580/BOOTH_Auto_DL_V1")
+            extension = next((folder for folder in (base, safe(base, "BOOTH Auto DL V1"))
+                              if (folder / "popup.html").is_file() and (folder / "manifest.json").is_file()), None)
+            if extension is not None:
                 print("Auto DL extension folder:", extension)
                 print("Load this folder in Chrome Extensions if not already installed.")
+            else:
+                print("Auto DL extension files not found in the configured BOOTH folder.")
     print("Open BOOTH Library Manager and use Auto DL in the signed-in Chrome library tab.")
     if not webbrowser.open("https://booth.pm/library", new=2):
         raise RuntimeError("Open https://booth.pm/library in Chrome")
-    print("After downloads finish, run: mise run sync")
+    print("The running selector refreshes after local BOOTH file changes settle; otherwise run: mise run sync")
 
 
 if __name__ == "__main__":
