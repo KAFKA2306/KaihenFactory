@@ -112,7 +112,7 @@ def read_member(tf, member, limit=16 * 1024 * 1024):
         return f.read()
 
 
-def inspect_archive(tf):
+def inspect_archive(tf, *, retain_meta=True):
     members, paths, metas = {}, {}, {}
     for member in tf:
         name = member.name.rstrip("/")
@@ -129,7 +129,13 @@ def inspect_archive(tf):
         if name.endswith("/pathname"):
             paths[name] = pathname(read_member(tf, member, 65536))
         elif name.endswith("/asset.meta"):
-            metas[name] = read_member(tf, member)
+            meta = read_member(tf, member)
+            if meta_guid(meta) != name.split("/")[0]:
+                raise ValueError("Archive GUID mismatch")
+            is_folder = re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M) is not None
+            # Catalog discovery needs only the folder flag after checking the GUID.
+            # Retain raw metadata only for the import path that writes assets.
+            metas[name] = (meta if retain_meta else None, is_folder)
     entries, archive_paths = {}, {}
     for name, member in members.items():
         if not name.endswith("/pathname"):
@@ -141,11 +147,9 @@ def inspect_archive(tf):
         meta_member = members.get(guid + "/asset.meta")
         if meta_member is None:
             raise ValueError("Missing archive meta")
-        meta = metas[guid + "/asset.meta"]
-        if meta_guid(meta) != guid:
-            raise ValueError("Archive GUID mismatch")
+        meta, is_folder = metas[guid + "/asset.meta"]
         asset = members.get(guid + "/asset")
-        if asset is None and not re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M):
+        if asset is None and not is_folder:
             raise ValueError("Missing archive asset")
         entries[guid] = (path, meta, asset)
         archive_paths[path.casefold()] = guid
@@ -157,7 +161,7 @@ def inspect_archive(tf):
 
 def list_prefabs(package):
     with tarfile.open(package, "r:gz") as tf:
-        _, _, prefabs = inspect_archive(tf)
+        _, _, prefabs = inspect_archive(tf, retain_meta=False)
     return [{"guid": guid, "path": path} for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
 
 
