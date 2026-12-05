@@ -3,6 +3,8 @@
 !/.gitignore
 !/MISSION.md
 !/README.md
+!/docs/
+!/docs/key-visual.webp
 !/AGENTS.md
 !/LICENSE
 !/mise.toml
