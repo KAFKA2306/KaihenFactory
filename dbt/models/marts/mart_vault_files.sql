@@ -1,9 +1,27 @@
 {{ config(materialized='view') }}
 
+{% macro label(value) -%}
+    {%- set escaped = [['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['[', '&#91;'], [']', '&#93;'], ['*', '&#42;'], ['_', '&#95;'], ['`', '&#96;']] -%}
+    {%- for pair in escaped -%}replace({%- endfor -%}
+    replace(regexp_replace({{ value }}, '[[:cntrl:]]', ' ', 'g'), chr(92), ' ')
+    {%- for pair in escaped -%}, '{{ pair[0] }}', '{{ pair[1] }}'){%- endfor -%}
+{%- endmacro %}
+
 select 'index.md' as path, '# KaihenFactory' || chr(10) || chr(10) ||
-    'Saved folders: ' || (select count(*) from {{ ref('mart_products') }})::varchar || chr(10) ||
+    'Saved folders: ' || (select count(*) from {{ ref('mart_products') }} where saved is true)::varchar || chr(10) ||
     'Packages: ' || (select coalesce(sum(package_count), 0) from {{ ref('mart_products') }})::varchar || chr(10) ||
-    chr(10) || '[[wiki/avatars]]' || chr(10) || '[[wiki/issues]]' || chr(10) as content
+    chr(10) || '[[wiki/assets]]' || chr(10) || '[[wiki/avatars]]' || chr(10) || '[[wiki/issues]]' || chr(10) as content
+union all
+select 'wiki/assets.md', '# 商品一覧' || chr(10) || chr(10) ||
+    coalesce((select string_agg(
+        '## ' || {{ label("coalesce(nullif(name, ''), product_key)") }} || chr(10) || chr(10) ||
+        case when image_uri is not null then '![](<' || image_uri || '>)' || chr(10) || chr(10) else '' end ||
+        '- 商品ID: ' || {{ label("coalesce(product_id, '未確認')") }} || chr(10) ||
+        '- 種別: ' || {{ label("coalesce(product_type, '未分類')") }} || chr(10) ||
+        '- 購入: ' || case when purchased is true then '確認済み' when purchased is false then '未購入' else '未確認' end || chr(10) ||
+        '- 保存: ' || case when saved is true then 'あり' when saved is false then 'なし' else '未確認' end || chr(10) ||
+        '- Unityパッケージ: ' || package_count::varchar,
+        chr(10) || chr(10) order by name, product_key) from {{ ref('mart_products') }}), '商品がありません。') || chr(10)
 union all
 select 'wiki/avatars.md', '# Avatar status' || chr(10) || chr(10) ||
     'CAU registration is not Upload confirmation.' || chr(10) ||
