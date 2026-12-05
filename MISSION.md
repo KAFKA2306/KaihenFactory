@@ -67,6 +67,19 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存環境の実績：`D:\3d\unity\project\avatars2509`、2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。
 
+### 必須パッケージ
+
+VRChat SDK、Modular Avatar / NDMF、AAOに加え、次の4パッケージを必須依存とする。導入版はVPMで解決し、生成Avatarごとに既存設定を引き継いで衣装に合わせて調整する。
+
+| パッケージID・公式資料 | 責務 |
+| --- | --- |
+| `io.github.azukimochi.light-limit-changer`：[Light Limit Changer v1の導入・設定](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/) | 明るさ調整用PrefabとExpressions Menuの設定 |
+| `net.narazaka.vrchat.floor-adjuster`：[FloorAdjuster.cs](https://github.com/Narazaka/FloorAdjuster/blob/master/FloorAdjuster.cs) | 靴底・足元に合わせたアバターの上下位置の調整 |
+| `dev.limitex.avatar-compressor`：[LAC Texture Compressor](https://lac.limitex.dev/ja/docs/components/texture-compressor/) | NDMFによる非破壊のテクスチャ圧縮。既存設定と対象Platformに応じた圧縮条件を引き継ぐ |
+| `com.anatawa12.continuous-avatar-uploader`：[AvatarUploadSetting.cs](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs) | Avatar PrefabとUpload設定の登録・更新、一括Uploadへの接続 |
+
+Light Limit Changerは既存の調整用Prefabを再利用する。Floor Adjusterの値は衣装・靴を適用した足元に合わせる。Avatar Compressorは外見と容量の条件に応じて設定する。既存設定が適合する場合はそのまま保持し、描画・足元確認は対話型Unity Editorで行う。
+
 ### 既存パッケージ
 
 [avatars2509のVPM manifest](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json) の dependencies と locked を実績のある構成として参照する。利用者のプロジェクトの manifest から実際の導入版・依存関係を取得し、選択した資産の構成に応じて次の既存機能を利用する。
@@ -79,10 +92,9 @@ VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unity
 | 非破壊ビルド | [NDMF](https://github.com/bdunderscore/ndmf) |
 | 最適化 | AAO [Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[Component Scripting API](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)、[d4rkAvatarOptimizer.cs](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs) |
 | 衣装変換 | [MochiFitter / SuperMochiFitterの操作・適用条件](https://mochifitter-guide.mochimochiomochi310.workers.dev/)、[商品・導入元](https://booth.pm/ja/items/7657840) |
-| 表情・表示・調整 | [FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon)、[LightLimitChanger](https://github.com/Azukimochi/LightLimitChangerForMA)、[FloorAdjuster.cs](https://github.com/Narazaka/FloorAdjuster/blob/master/FloorAdjuster.cs) |
-| 追加最適化 | [RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia Mesh Simplification](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier)、[Avatar Compressor](https://github.com/Limitex/avatar-compressor) |
+| 表情・表示・調整 | [FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon) |
+| 追加最適化 | [RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia Mesh Simplification](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier) |
 | Editor拡張 | [lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[UnityAgent](https://github.com/lighfu/Unity-Agent)。その他の導入済み依存はmanifestに従う |
-| Upload | [AvatarUploadSetting.cs](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs)、[CAU操作](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/README.ja.md) |
 
 既存Prefabに設定されたコンポーネントと依存を優先する。dbtにはPrefabの直接参照と継承・入れ子のPrefabを通じた参照を区別して取り込み、UnityのAssetDatabaseと型情報からMonoScript GUIDをパッケージID・コンポーネント型に結合する。導入済み・実際に参照されるコンポーネント・Editor専用の依存を区別して適用する。最適化は各ツールの対応条件・処理順序に従い、同一処理には適切な一つを選ぶ。追加パッケージは対象資産・Platform・必要な操作に応じて選定する（例：[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) はAndroid向け変換が必要な場合）。版は manifest と VPM の依存解決に従う。
 
@@ -94,7 +106,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 2. 非対応衣装はMochiFitter / SuperMochiFitterのsource・target双方のProfileと方向別config、またはRetargetOutfitの実際の対応条件を使用する。適用条件が不明な場合は候補として残し、改変を止める。設定の既存位置は`Assets/OutfitRetargetingSystem/Editor/`と`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/`。
 3. `-batchmode -nographics -projectPath -executeMethod`でC#を実行する。PrefabUtilityで選択元からPrefab Variantを作り、必要な購入資産を取り込む。変更前の資産を復元可能にし、着せ替え対象だけを無効化する。
 4. [Modular Avatar](https://modular-avatar.nadena.dev/)・[NDMF](https://github.com/bdunderscore/ndmf)の非破壊ビルド処理を優先する。既存衣装がVRCFury・FaceEmo・lilToon等を必要とする場合はそのパッケージを利用し、既存のFX・Expression Parameters・ギミックを再利用する。Material・Texture・SkinnedMeshRenderer・mesh・bones・rootBone・serialized referenceを解決し、BlendShapes・骨格比の調整を[Avatar Optimizer](https://github.com/anatawa12/AvatarOptimizer)の最適化前に行う。VRC Avatar Descriptor、Playable Layers、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持する。
-5. 派生PrefabとMaterialを`Assets/KaihenFactory/Prefabs/`と`Assets/KaihenFactory/Materials/`に保存する。Avatar Nameを表示名に用い、出力先とGUIDを選択IDに結ぶ。同じ選択・入力での再実行は既存のPrefabとBlueprint IDを再利用する。
+5. 必須パッケージのLight Limit Changer、Floor Adjuster、Avatar Compressorの設定を適用し、派生PrefabとMaterialを`Assets/KaihenFactory/Prefabs/`と`Assets/KaihenFactory/Materials/`に保存する。Avatar Nameを表示名に用い、出力先とGUIDを選択IDに結ぶ。同じ選択・入力での再実行は既存のPrefabとBlueprint IDを再利用する。
 
 既存の実装・運用事例は[改変フロー](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/DRESSUP-AUTOMATION-PLAYBOOK.md)、[衣装適用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/MODBASE-DRESSUP-GUIDE.md)、[資産の識別](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/STAR-SCHEMA.md)、[VPM依存関係](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json)を参照する。既存の例外処理・修復・依存解決を引き継ぎ、同等機能がある上流ツールへ委譲する。具体のAPIは導入版の公式資料・ソースから確認して使用する。
 
