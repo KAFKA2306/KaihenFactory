@@ -71,18 +71,22 @@ Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>
 
 到達状態：ModifiedBaseAvatar、Clothing、Avatar Prefab、AvatarUploadSetting、Blueprint ID、Upload成功結果が同一の選択IDに結び付く。
 
-### 6. 要望による組み合わせの選定
+### 6. 条件指定による組み合わせの選定
 
-利用者は `mise run kaihen` の要望入力から、Avatarの見た目、着用したいClothing、色、用途などを自然言語で指定し、必要に応じて参考画像のパスを指定する。指定内容と参考画像への参照を `OBSIDIAN_VAULT_PATH/KaihenFactory/wiki/requests/<request_id>.md` に保存する。
+利用者は `wiki/combinations.md` の画像付き候補を閲覧し、`mise run kaihen` で次の順に指定する。
 
-1. AIが要望を、Character、ModifiedBaseAvatar、Clothing、Material・Texture・BlendShapes・Togglesの変更値、Platform、購入予算の指定条件と希望条件に変換する。
-2. dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations` を検索し、指定条件を満たす所有資産の組み合わせを取得する。商品説明・対応Character・Prefab・Material等の実データに基づき、AIが希望条件に合う候補を選ぶ。候補が不足する場合は未充足の条件と必要な追加購入品を表示する。
-3. 候補ごとにModifiedBaseAvatar GUID、Clothing候補ID、商品画像または利用可能なPreview、具体的な変更値、適用方法、追加購入品と費用を表示する。
-4. 利用者が候補を採用または修正すると、工程2と同じ選択ID・入力項目を確定し、工程3〜5を実行する。要望と選択結果を同じVaultノートに保存する。
+1. Character、ModifiedBaseAvatar、Clothingを台帳から選択する。所有済み・対応Character・適用可否で候補を絞り込む。
+2. 色はColor、BlendShapesは数値、TogglesはON/OFF、PlatformとVisibilityは選択肢、購入予算は金額で指定する。変更可能な項目と値の範囲は対象Prefabの実データから取得する。未指定項目には現在の設定を引き継ぐ。
+3. 参考画像がある場合は画像ファイルを指定する。画像から抽出した変更候補を同じ選択肢・数値に変換して提示する。
+4. 既存の選択肢・数値・参考画像で表現できない要望が残る場合に限り、自然言語を入力する。AIが要望を既存の構造化項目へ変換し、利用者が採用・修正する。
 
-例：利用者が「ミルティナで、手持ちの黒いワンピースに着せ替えて、髪色を白にしたい」と入力すると、MilltinaのModifiedBaseAvatarと対応Clothingの候補、変更対象のMaterialまたはTexture、髪色の変更値を提示する。採用後にPrefab Variantを生成し、CAUで対象AvatarのUploadまで進める。
+構造化された指定をdbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations` に結合し、適用可能な候補を取得する。指定条件を満たす候補が不足する場合は、不足条件と追加購入品・費用を表示する。候補ごとにModifiedBaseAvatarとClothingの画像、変更値、適用方法、追加購入費を提示する。利用者が採用した候補は工程2と同じ選択IDで工程3〜5へ渡す。
 
-到達状態：要望、選択されたModifiedBaseAvatar GUID、Clothing候補ID、変更値、出力Prefab GUID、CAU Upload成功結果を一つの選択IDから参照できる。
+指定値、参考画像への参照、必要時の自由記述、選択結果を `OBSIDIAN_VAULT_PATH/KaihenFactory/wiki/requests/<request_id>.md` に保存する。通常の選択・絞り込み・値指定・Prefab生成はLLM呼び出し0回で完結する。
+
+例：Character = Milltina、Clothing = 所有する黒いワンピース、髪のMaterial Color = 白を選択し、対応Prefabと変更値を確定してCAU Uploadまで進める。
+
+到達状態：利用者が画像付き候補の選択と構造化入力だけでAvatarを改変・アップロードでき、必要時に参考画像・自由記述から同じ実行入力を確定できる。
 
 ### 7. 定期的な組み合わせの提案
 
@@ -96,7 +100,7 @@ Vaultの要望、採用・却下・修正と、dbtの所有資産・互換性、
 - 資産の正本はBOOTHとUnity、利用者の選択・好み・知見はVault、実行事実は実行元の結果、変換はdbt SQLとする。台帳・一覧・文書は正本から生成する。
 - 元資産、.meta、既存Blueprint IDを保持し、派生物を変更する。変更前の状態を復元可能にする。購入・新規Avatar登録・既存Avatar更新・Visibilityは本人の認可に従う。認証はVRChat SDKに委ねる。購入資産・Blueprint ID・認証情報・個人設定は利用者環境内に保持する。
 - 入力ID・更新識別子・出力GUID・実行結果から残る操作を導出する。取得成功かつ差分なしはnoop、権限不足はblocked、実行失敗はstopped、処理完了はdone。必須入力・依存・認可・操作の失敗は原因と再開条件を返し、依存する操作を停止する。
-- 資産取得、差分判定、dbt変換、対象特定、定型改変・修復、派生文書生成はLLM呼び出し0回。AIは好みの解釈、組み合わせの提案、定型処理で解決できない問題を担当する。定期実行はOS・既存実行基盤を利用する。
+- 資産取得、差分判定、dbt変換、対象特定、定型改変・修復、派生文書生成はLLM呼び出し0回。AIは参考画像・自由記述の解釈、組み合わせの自律提案、定型処理で解決できない問題を担当する。定期実行はOS・既存実行基盤を利用する。
 
 ## 配置
 
@@ -152,8 +156,8 @@ KaihenFactory/
 | `wiki/combinations.md` | 選択中のModifiedBaseAvatarに対応するClothingと未決定の提案 |
 | `wiki/avatars.md` | 生成済みAvatar PrefabとCAU Upload結果 |
 | `raw/requests/<request_id>/` | 利用者が登録した参考画像の原本。登録画像がある場合に作成 |
-| `wiki/preferences.md` | 利用者が指定・承認したCharacter、Clothing、配色、用途、購入予算、提案頻度・探索範囲 |
-| `wiki/requests/<request_id>.md` | 1件の要望・手動選択・定期提案、参考画像への相対リンク、候補、採用・却下・修正、選択ID |
+| `wiki/preferences.md` | 利用者が指定・承認したCharacter、Clothing、配色、用途、購入予算、提案頻度・探索範囲の構造化項目 |
+| `wiki/requests/<request_id>.md` | 1件の構造化条件・手動選択・定期提案、参考画像への相対リンク、必要時の自由記述、候補、採用・却下・修正、選択ID |
 | `wiki/knowledge/<topic-slug>.md` | 再利用する衣装適用・改変・修復の知見と出典。必要な知見ごとに作成 |
 | `wiki/**/index.md` | 配下のノートへの相対リンクを機械生成 |
 
@@ -173,7 +177,7 @@ Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_
 | 組み合わせ `wiki/combinations.md` | ModifiedBaseAvatarとClothingの画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | Character・ModifiedBaseAvatarで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
 | アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、Clothing、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
 
-dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations`、`mart_jobs` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中のModifiedBaseAvatarと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
+dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations`、`mart_jobs` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中のModifiedBaseAvatarと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択と構造化された変更値は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
 
 到達状態：利用者が3画面から所有資産を見て組み合わせを選び、完成AvatarとCAU Uploadの状態を把握できる。
 
