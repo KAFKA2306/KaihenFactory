@@ -104,16 +104,16 @@ SDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avat
 
 ## 6. 結果を確認する
 
-GUIの「Avatar status」とObsidianで結果を確認できます。「Vaultを開く」から実際の出力先を開き、そのフォルダをObsidianのVaultとして開いてください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
+GUIの「改変・アップロード状況」とObsidianで結果を確認できます。「Vaultを開く」から実際の出力先を開き、そのフォルダをObsidianのVaultとして開いてください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
 
 アップロード成功が記録されなければ、Content ManagerでWindows版の成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
 
 ## 7. 困ったとき
 
 - 商品一覧が更新されない：「再同期」を押します。
-- 改変に失敗した：「Avatar status」で理由を確認し、解消後に「Run pending selections」を押します。
-- 未生成の選択を取り消したい：「Cancel pending」を押します。
-- 問題と対処を残したい：「Issues and resolutions」に記録します。
+- 改変に失敗した：「改変・アップロード状況」で理由を確認し、解消後に「保存済みの改変を再開」を押します。
+- 未生成の選択を取り消したい：「未生成の選択を取り消す」を押します。
+- 問題と対処を残したい：「問題と対処」に記録します。
 
 手動で商品一覧・dbt・Obsidianを同期する場合：
 

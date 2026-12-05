@@ -213,6 +213,9 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
+        if self.product_filter != "candidates" && !self.catalog.products.iter().any(|p| p.in_filter(self.product_filter)) {
+            self.product_filter = "candidates";
+        }
         if self.avatar.as_ref().is_some_and(|k| !self.catalog.products.iter().any(|p| &p.product_key == k && p.can_avatar())) {
             self.avatar = None; self.compatible = false;
         }
@@ -578,7 +581,7 @@ impl eframe::App for App {
                                         line.strip_prefix("KAIHEN_SYNC_RESULT: ").or_else(|| line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")))
                                         .collect::<Vec<_>>().join("\n")
                                 } else {
-                                    "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
+                                    "一部の改変が停止しました。「改変・アップロード状況」と「問題と対処」で原因を確認してください。".into()
                                 };
                             }
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
@@ -638,7 +641,7 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("KaihenFactory");
                 for (index, label, target) in [
                     (1, "DuckDBの保存先", self.workspace_path(1).join("Library/KaihenFactory")),
@@ -679,6 +682,9 @@ impl eframe::App for App {
                     }
                 }
             });
+            if self.paths.iter().any(|p| p.is_empty()) && !self.config_error {
+                ui.label("最初に左側の「保存先」でBOOTHの保存フォルダを指定してください。設定が揃うと自動同期します。");
+            }
             if let Some(error) = &self.booth_watch_error {
                 ui.label(format!("BOOTHの自動同期を監視できません：{error}"));
             }
@@ -709,7 +715,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("selection-tools-scroll").show(ui, |ui| {
             ui.add_enabled_ui(self.child.is_none() && self.retry_at.is_none() && !self.config_error, |ui| {
-                egui::CollapsingHeader::new("Folders")
+                egui::CollapsingHeader::new("保存先").id_salt("Folders")
                     .default_open(self.paths.iter().any(|p| p.is_empty()))
                     .show(ui, |ui| {
                 if self.paths[0].is_empty() {
@@ -729,8 +735,8 @@ impl eframe::App for App {
                 }
                 for i in 0..3 {
                     ui.horizontal(|ui| {
-                        ui.label(KEYS[i]);
-                        if ui.button("Choose").clicked() {
+                        ui.label(["BOOTHの保存先", "Unityの親フォルダ", "Obsidianの親フォルダ"][i]);
+                        if ui.button(if self.paths[i].is_empty() { "選択" } else { "変更" }).clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.booth_watch = None; self.booth_watch_error = None;
@@ -744,24 +750,28 @@ impl eframe::App for App {
                             }
                         }
                     });
-                    ui.add(egui::Label::new(if self.paths[i].is_empty() { "Not selected" } else { &self.paths[i] }).truncate())
+                    ui.add(egui::Label::new(if self.paths[i].is_empty() { "未設定" } else { &self.paths[i] }).truncate())
                         .on_hover_text(&self.paths[i]);
                 }
-                ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
+                ui.label(format!("作業先: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
 
                     });
             });
 
             ui.separator();
-            ui.heading("Selection");
+            ui.heading("コーデ");
             let avatar_name = self.avatar.as_ref().and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
-                .map(|p| p.name.as_str()).unwrap_or("Not selected");
-            ui.label(format!("Avatar: {avatar_name} | Items: {}", self.items.len()));
-            ui.label("Avatar name (optional)");
-            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+                .map(|p| p.name.as_str()).unwrap_or("未選択");
+            ui.label(format!("アバター: {avatar_name}"));
+            ui.label(format!("衣装・小物: {}件", self.items.len()));
+            if self.ready && self.avatar.is_none() {
+                ui.label("右の商品一覧からアバターを選んでください。");
+            }
             if self.ready && self.avatar.is_some() {
+                ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("アバター名（省略可）").desired_width(f32::INFINITY));
                 self.choose_known_combination(ui);
-                if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
+                let avatar_selected = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
+                if ui.button(if avatar_selected { "導入済みアバターPrefabに変更" } else { "導入済みアバターPrefabを選択" }).clicked() {
                     match pick_prefab(&self.project_root()) {
                         Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
                         Ok(None) => {}
@@ -793,16 +803,24 @@ impl eframe::App for App {
                 }
                 let avatar_only = self.items.is_empty();
                 if avatar_only {
-                    ui.label("Avatar only: standard adjustments and CAU preparation, without outfits.");
+                    ui.label("衣装なしでも改変できます。標準調整とCAUの準備を行います。");
                 } else if self.matching_history() {
-                    ui.label("Previously uploaded exact combination; preview before uploading.");
+                    ui.label("以前アップロードした組み合わせです。Unityで見た目を確認してください。");
                 } else {
-                    ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
+                    ui.checkbox(&mut self.compatible, "選んだ衣装はこのアバターに対応している");
                 }
                 let source = self.selection_source();
                 let preview = source == Some("structural_preview");
                 if preview {
-                    ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
+                    ui.label("試着では衣装の骨格を合わせます。見た目の適合はUnityで確認してください。");
+                } else if source.is_none() {
+                    let missing = usize::from(!avatar_selected)
+                        + self.items.iter().filter(|key| !self.selections.contains_key(*key)).count();
+                    if missing > 0 {
+                        ui.label(format!("未選択のPrefabが{missing}件あります。上の候補から選んでください。"));
+                    } else {
+                        ui.label("対応衣装か確認してください。未確認の組み合わせは、パッケージ内Prefabを選ぶと試着できます。");
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     let label = if avatar_only { "アバターを改変する" }
@@ -813,7 +831,7 @@ impl eframe::App for App {
                             Ok(saved) => {
                                 self.status = match self.start_task("kaihen", &["--", "--review"]) {
                                     Ok(()) => format!("{saved}; Running Unity..."),
-                                    Err(e) => format!("{saved}; 改変を開始できませんでした。Run pending selectionsで再開してください。{e}"),
+                                    Err(e) => format!("{saved}; 改変を開始できませんでした。「保存済みの改変を再開」で再開してください。{e}"),
                                 };
                             }
                             Err(e) => self.status = e,
@@ -825,7 +843,8 @@ impl eframe::App for App {
                     }
                 });
             }
-            if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
+            if ui.add_enabled(self.ready, egui::Button::new("保存済みの改変を再開"))
+                .on_hover_text("未処理のコーデを改変し、未アップロードの設定があればUnityを開きます。").clicked() {
                 match self.start_task("kaihen", &["--", "--review"]) {
                     Ok(()) => { self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
@@ -834,14 +853,16 @@ impl eframe::App for App {
 
             ui.separator();
             let mut cancel_requested = None;
-            egui::CollapsingHeader::new("Avatar status").default_open(false).show(ui, |ui| {
-                ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
+            egui::CollapsingHeader::new("改変・アップロード状況").id_salt("Avatar status").default_open(false).show(ui, |ui| {
+                if self.catalog.uploads.is_empty() {
+                    ui.label("まだ改変履歴がありません。");
+                }
                 for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
                         if self.ready && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
                             if let Some(id) = row["selection_id"].as_str() {
-                                if ui.button("Cancel pending").clicked() {
+                                if ui.button("未生成の選択を取り消す").clicked() {
                                     cancel_requested = Some(id.to_owned());
                                 }
                             }
@@ -858,8 +879,8 @@ impl eframe::App for App {
                     Err(e) => self.status = e,
                 }
             }
-            egui::CollapsingHeader::new("Issues and resolutions").show(ui, |ui| {
-                ui.label("Local notes only. Do not enter credentials or private IDs.");
+            egui::CollapsingHeader::new("問題と対処").id_salt("Issues and resolutions").show(ui, |ui| {
+                ui.label("端末内の記録です。認証情報や個人IDは入力しないでください。");
                 egui::ScrollArea::vertical().id_salt("issues").max_height(180.0).show(ui, |ui| {
                     for row in &self.catalog.issues {
                         ui.label(format!("{} | {} | {} ({})",
@@ -868,7 +889,7 @@ impl eframe::App for App {
                             row["symptom"].as_str().unwrap_or(""),
                             row["occurrences"].as_u64().unwrap_or(0)));
                         if let Some(fix) = row["resolution"].as_str() { ui.label(format!("Resolution: {fix}")); }
-                        if row["state"] == "open" && ui.button("Record resolution for this occurrence").clicked() {
+                        if row["state"] == "open" && ui.button("この問題の解決を記録").clicked() {
                             if let (Some(id), Some(occurrence)) = (row["issue_id"].as_str(), row["last_event_id"].as_str()) {
                                 self.issue_target = Some((id.to_owned(), occurrence.to_owned()));
                                 self.issue_cause.clear(); self.issue_fix.clear(); self.issue_evidence.clear();
@@ -877,7 +898,7 @@ impl eframe::App for App {
                     }
                 });
                 ui.text_edit_singleline(&mut self.issue_note);
-                if ui.add_enabled(self.ready && !self.issue_note.trim().is_empty(), egui::Button::new("Report issue")).clicked() {
+                if ui.add_enabled(self.ready && !self.issue_note.trim().is_empty(), egui::Button::new("問題を記録")).clicked() {
                     match self.save_issue_event(json!({"event_type": "issue", "stage": "manual", "symptom": self.issue_note.trim()})) {
                         Ok(()) => { self.issue_note.clear(); self.status = "Issue recorded; refreshing catalog.".into(); }
                         Err(e) => self.status = e,
@@ -885,10 +906,10 @@ impl eframe::App for App {
                 }
                 if let Some((id, occurrence)) = self.issue_target.clone() {
                     ui.label(format!("Issue: {id}"));
-                    ui.horizontal(|ui| { ui.label("Cause (optional)"); ui.text_edit_singleline(&mut self.issue_cause); });
-                    ui.horizontal(|ui| { ui.label("Resolution"); ui.text_edit_singleline(&mut self.issue_fix); });
-                    ui.horizontal(|ui| { ui.label("Observed successful result"); ui.text_edit_singleline(&mut self.issue_evidence); });
-                    if ui.add_enabled(self.ready && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(), egui::Button::new("Record observed resolution")).clicked() {
+                    ui.horizontal(|ui| { ui.label("原因（省略可）"); ui.text_edit_singleline(&mut self.issue_cause); });
+                    ui.horizontal(|ui| { ui.label("対処"); ui.text_edit_singleline(&mut self.issue_fix); });
+                    ui.horizontal(|ui| { ui.label("確認できた結果"); ui.text_edit_singleline(&mut self.issue_evidence); });
+                    if ui.add_enabled(self.ready && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(), egui::Button::new("解決を記録")).clicked() {
                         match self.save_issue_event(json!({"event_type": "resolution", "issue_id": id, "occurrence_event_id": occurrence,
                             "cause": if self.issue_cause.trim().is_empty() { None } else { Some(self.issue_cause.trim()) },
                             "resolution": self.issue_fix.trim(), "evidence": self.issue_evidence.trim(), "resolution_result": "success"})) {
@@ -896,7 +917,7 @@ impl eframe::App for App {
                             Err(e) => self.status = e,
                         }
                     }
-                    if ui.button("Cancel resolution").clicked() { self.issue_target = None; }
+                    if ui.button("記録を中止").clicked() { self.issue_target = None; }
                 }
             });
 
@@ -914,8 +935,16 @@ impl eframe::App for App {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("商品検索");
-                ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(f32::INFINITY));
+                let clear_width = if self.search.is_empty() { 0.0 } else { 64.0 };
+                ui.add(egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("商品名・カテゴリ・ID")
+                    .desired_width((ui.available_width() - clear_width).max(64.0)));
+                if !self.search.is_empty() && ui.button("解除").clicked() { self.search.clear(); }
             });
+            if self.ready {
+                ui.label(if self.avatar.is_none() { "1. アバターを選択" }
+                    else { "2. 衣装・髪型・小物を追加し、左側から改変" });
+            }
             ui.horizontal_wrapped(|ui| {
                 for (key, label) in [("candidates", "改変候補"), ("avatar", "アバター"),
                     ("clothing", "衣装・靴"), ("hair", "髪型"), ("accessory", "装飾品"),
@@ -965,12 +994,13 @@ impl eframe::App for App {
                             ui.label(format!("{} · {} · {} packages", p.product_id.as_deref().unwrap_or(&p.product_key),
                                 p.product_type.as_deref().unwrap_or("カテゴリ未確認"), p.package_count));
                             if p.previous_avatar.is_some() || p.previous_item.is_some() {
-                                ui.label("Previously uploaded prefab available");
+                                ui.label("以前の改変で使ったPrefabあり");
                             } else if p.single_prefab.is_some() {
-                                ui.label("Single prefab candidate");
+                                ui.label("Prefab自動選択可");
                             }
                             ui.add_enabled_ui(self.ready, |ui| {
-                                if p.can_avatar() && ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "アバター").clicked() {
+                                if p.can_avatar() && ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key),
+                                    if self.avatar.as_ref() == Some(&p.product_key) { "選択中のアバター" } else { "アバターに選ぶ" }).clicked() {
                                     if self.avatar.as_ref() != Some(&p.product_key) {
                                         products_changed = true;
                                         if let Some(old) = &self.avatar { self.selections.remove(old); }
