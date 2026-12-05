@@ -602,15 +602,44 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("KaihenFactory");
-                if ui.add_enabled(!self.status.is_empty(), egui::Button::new("Copy status")).on_hover_text("Copy the displayed status and error log. Review before sharing.").clicked() {
-                    ctx.copy_text(self.status.clone());
+                if !self.config_error && self.child.is_none() && self.retry_at.is_none()
+                    && self.paths.iter().all(|p| !p.is_empty())
+                    && (!self.ready || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
+                    if ui.button("再同期").clicked() {
+                        if let Err(e) = self.refresh() { self.status = e; }
+                    }
+                }
+                if !self.status.is_empty() && self.child.is_none() && self.retry_at.is_none()
+                    && (!self.ready || self.catalog.uploads.iter().any(|r| r["state"] == "stopped" || r["state"] == "output_missing")
+                        || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
+                    if ui.button("エラーをコピー").on_hover_text("共有前に個人情報が含まれないか確認してください。").clicked() {
+                        ctx.copy_text(self.status.clone());
+                    }
                 }
             });
+            if let Some(error) = &self.booth_watch_error {
+                ui.label(format!("BOOTHの自動同期を監視できません：{error}"));
+            }
+            if let Some(error) = &self.booth_db_error {
+                ui.label(format!("Library Managerの更新を監視できません：{error}"));
+            }
             egui::ScrollArea::vertical().id_salt("task-status").max_height(84.0).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
+                if self.child.is_none() && (self.booth_db_changed_at.is_some() || booth_changed) {
+                    ui.label("商品情報の変更を検知しました。更新が落ち着くと自動同期します。");
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
+                }
             });
             if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
-            ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            let counts = [
+                ("改変待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count()),
+                ("停止", self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count()),
+                ("アップロード待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count()),
+                ("アップロード済み", self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau" || r["state"] == "upload_confirmed_manual").count()),
+            ];
+            let summary = counts.into_iter().filter(|(_, n)| *n > 0)
+                .map(|(label, n)| format!("{label} {n}")).collect::<Vec<_>>().join(" ｜ ");
+            if !summary.is_empty() { ui.label(summary); }
         });
         egui::SidePanel::left("selection-tools")
             .default_width(340.0).min_width(260.0).max_width(440.0).resizable(true)
@@ -625,14 +654,13 @@ impl eframe::App for App {
                         ui.label(KEYS[i]);
                         if ui.button("Choose").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                let completing_setup = self.paths.iter().any(|p| p.is_empty());
                                 self.retry_at = None; self.watch_state = None;
                                 self.booth_watch = None; self.booth_watch_error = None;
                                 self.booth_db_state = None; self.booth_db_changed_at = None; self.booth_db_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.restore_avatar = true; self.items.clear(); self.compatible = false;
-                                if completing_setup && self.paths.iter().all(|p| !p.is_empty()) {
+                                if self.paths.iter().all(|p| !p.is_empty()) {
                                     if let Err(e) = self.refresh() { self.status = e; }
                                 }
                             }
@@ -644,18 +672,7 @@ impl eframe::App for App {
                 ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
 
                     });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(self.child.is_none() && self.retry_at.is_none() && self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
-                        if let Err(e) = self.refresh() { self.status = e; }
-                    }
-                });
             });
-            if let Some(error) = &self.booth_watch_error {
-                ui.label(format!("BOOTH auto-refresh unavailable: {error}. Use Refresh catalog."));
-            }
-            if let Some(error) = &self.booth_db_error {
-                ui.label(format!("Library Manager DB auto-refresh unavailable: {error}. Use Refresh catalog."));
-            }
 
             ui.separator();
             ui.heading("Selection");
@@ -816,12 +833,6 @@ impl eframe::App for App {
                 ui.hyperlink_to("無料衣装の自動取得ツール", "https://zenn.dev/yuhineru/articles/booth-free-collector-design")
                     .on_hover_text("Free Downloader（任意）の作者資料を開く。配布先は未確認です。");
             });
-            ui.label("Library Managerに追加された無料・有料資産を自動で取り込みます。");
-            if self.child.is_some() {
-                ui.label("処理中。追加された商品は処理後に同期します。");
-            } else if self.booth_db_changed_at.is_some() || booth_changed {
-                ui.label("商品情報の変更を検知しました。更新が落ち着くまで待機中。");
-            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("商品検索");
@@ -837,7 +848,17 @@ impl eframe::App for App {
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
                 .map(|(i, _)| i).collect();
             if rows.is_empty() {
-                ui.label("表示できる商品がありません。BOOTHで資産を追加してください。自動更新できない場合はRefresh catalogを使ってください。");
+                ui.label(if self.child.is_some() || self.retry_at.is_some() {
+                    "商品一覧を読み込み中です。"
+                } else if self.paths.iter().any(|p| p.is_empty()) {
+                    "保存先を指定すると自動で商品を読み込みます。"
+                } else if !self.ready {
+                    "商品一覧を更新できていません。上部の状態を確認してください。"
+                } else if !self.search.trim().is_empty() {
+                    "検索条件に一致する商品がありません。"
+                } else {
+                    "BOOTH Library Managerに商品を追加してください。"
+                });
             }
             let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {
