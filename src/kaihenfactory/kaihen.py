@@ -130,7 +130,7 @@ def job_for(row):
             "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
 
 
-def run(unity, data):
+def run(booth, unity, data):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     def problem(attempt, kind, message):
@@ -185,6 +185,21 @@ def run(unity, data):
                 deployed = True
             attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": job["request_hash"]}
             save(active, attempt)
+            from unitypackage import import_prefab
+            refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
+            refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
+            for key, guid, package in refs:
+                if package is None:
+                    continue
+                source = package.get("source")
+                expected = package.get("sha256")
+                if (not isinstance(source, str) or not isinstance(expected, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                    or not re.fullmatch(r"local:b[0-9]+", key)
+                    or not source.startswith(key.removeprefix("local:") + "/")
+                    or Path(source).is_absolute() or ".." in Path(source).parts):
+                    raise ValueError("Selected package does not belong to its product")
+                import_prefab(booth, unity, data, source, guid, expected)
             response = safe(data, "batch-result.json")
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
@@ -260,7 +275,7 @@ if __name__ == "__main__":
                 raise SystemExit(0)
             if args not in ([], ["sync"], ["vault"]):
                 raise ValueError("Unknown command")
-            ok = run(unity, data) if not args else True
+            ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data)
             if args != ["sync"] or (target / ".kaihenfactory-vault.json").is_file():
                 vault(unity, target, data)

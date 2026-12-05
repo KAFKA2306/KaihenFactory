@@ -104,7 +104,50 @@ def read_member(tf, member, limit=16 * 1024 * 1024):
         return f.read()
 
 
-def import_prefab(booth, unity, data, filename, selected=None):
+def inspect_archive(tf):
+    members = {}
+    for member in tf:
+        name = member.name.rstrip("/")
+        if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
+            continue
+        if not member.isfile() or not re.fullmatch(r"[0-9a-fA-F]{32}/(?:asset|asset\.meta|pathname|preview\.png)", name):
+            raise ValueError("Unsafe or unsupported archive member")
+        name = name.lower()
+        if name in members:
+            raise ValueError("Duplicate archive member")
+        members[name] = member
+    entries, archive_paths = {}, {}
+    for name, member in members.items():
+        if not name.endswith("/pathname"):
+            continue
+        guid = name.split("/")[0]
+        path = pathname(read_member(tf, member, 65536))
+        if path.casefold() in archive_paths:
+            raise ValueError("Duplicate package path")
+        meta_member = members.get(guid + "/asset.meta")
+        if meta_member is None:
+            raise ValueError("Missing archive meta")
+        meta = read_member(tf, meta_member)
+        if meta_guid(meta) != guid:
+            raise ValueError("Archive GUID mismatch")
+        asset = members.get(guid + "/asset")
+        if asset is None and not re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M):
+            raise ValueError("Missing archive asset")
+        entries[guid] = (path, meta, asset)
+        archive_paths[path.casefold()] = guid
+    if any(name.split("/")[0] not in entries for name in members):
+        raise ValueError("Archive member without pathname")
+    prefabs = {g: p for g, (p, _, a) in entries.items() if a and p.lower().endswith(".prefab")}
+    return entries, archive_paths, prefabs
+
+
+def list_prefabs(package):
+    with tarfile.open(package, "r:gz") as tf:
+        _, _, prefabs = inspect_archive(tf)
+    return [{"guid": guid, "path": path} for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
+
+
+def import_prefab(booth, unity, data, filename, selected=None, expected_sha256=None):
     package = Path(filename)
     if not package.is_absolute():
         package = booth / package
@@ -113,40 +156,18 @@ def import_prefab(booth, unity, data, filename, selected=None):
     if (len(relative.parts) < 2 or not re.fullmatch(r"b[0-9]+", relative.parts[0])
             or package.suffix.lower() != ".unitypackage" or not package.is_file()):
         raise ValueError("Choose a saved .unitypackage beneath BOOTH_ROOT/b<number>")
-    with tarfile.open(package, "r:gz") as tf:
-        members = {}
-        for member in tf:
-            name = member.name.rstrip("/")
-            if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
-                continue
-            if not member.isfile() or not re.fullmatch(r"[0-9a-fA-F]{32}/(?:asset|asset\.meta|pathname|preview\.png)", name):
-                raise ValueError("Unsafe or unsupported archive member")
-            name = name.lower()
-            if name in members:
-                raise ValueError("Duplicate archive member")
-            members[name] = member
-        entries, archive_paths = {}, {}
-        for name, member in members.items():
-            if not name.endswith("/pathname"):
-                continue
-            guid = name.split("/")[0]
-            path = pathname(read_member(tf, member, 65536))
-            if path.casefold() in archive_paths:
-                raise ValueError("Duplicate package path")
-            meta_member = members.get(guid + "/asset.meta")
-            if meta_member is None:
-                raise ValueError("Missing archive meta")
-            meta = read_member(tf, meta_member)
-            if meta_guid(meta) != guid:
-                raise ValueError("Archive GUID mismatch")
-            asset = members.get(guid + "/asset")
-            if asset is None and not re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M):
-                raise ValueError("Missing archive asset")
-            entries[guid] = (path, meta, asset)
-            archive_paths[path.casefold()] = guid
-        if any(name.split("/")[0] not in entries for name in members):
-            raise ValueError("Archive member without pathname")
-        prefabs = {g: p for g, (p, _, a) in entries.items() if a and p.lower().endswith(".prefab")}
+    with package.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if expected_sha256 is not None:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+                raise ValueError("Selected BOOTH package changed; refresh and reselect")
+            stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:gz") as tf:
+            return import_archive(tf, unity, data, selected, stream, before)
+
+
+def import_archive(tf, unity, data, selected, stream, before):
+        entries, archive_paths, prefabs = inspect_archive(tf)
         if not selected:
             for guid, path in sorted(prefabs.items(), key=lambda x: x[1]):
                 print(guid, path)
@@ -222,6 +243,9 @@ def import_prefab(booth, unity, data, filename, selected=None):
                 plan.append((dest, dest_meta, source, meta))
             if (unity / "Temp/UnityLockfile").exists():
                 raise ValueError("Close Unity Editor first")
+            after = os.fstat(stream.fileno())
+            if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                raise ValueError("Package changed during import")
             # Preflight is complete. No replacement, deletion, or automatic script import.
             for dest, dest_meta, source, meta in plan:
                 if source is None:

@@ -13,9 +13,22 @@ struct Product {
     package_count: u64,
 }
 
+#[derive(Clone, Deserialize)]
+struct PrefabCandidate { guid: String, path: String }
+
+#[derive(Clone, Deserialize)]
+struct PackageCandidate {
+    product_key: String,
+    source: String,
+    sha256: String,
+    #[serde(default)] prefabs: Vec<PrefabCandidate>,
+    inspection_error: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Catalog {
     products: Vec<Product>,
+    #[serde(default)] packages: Vec<PackageCandidate>,
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
 }
@@ -38,6 +51,8 @@ struct App {
     config_error: bool,
     paths: [String; 3],
     products: Vec<Product>,
+    packages: Vec<PackageCandidate>,
+    selected_packages: std::collections::BTreeMap<String, Value>,
     uploads: Vec<Value>,
     issues: Vec<Value>,
     issue_note: String,
@@ -76,7 +91,7 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
+        let mut app = Self { root, config, config_error, paths, products: vec![], packages: vec![], selected_packages: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
@@ -92,6 +107,7 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.products = c.products;
+        self.packages = c.packages;
         self.uploads = c.uploads;
         self.issues = c.issues;
         if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
@@ -99,6 +115,7 @@ impl App {
         }
         self.items.retain(|k| self.products.iter().any(|p| &p.product_key == k));
         self.item_guids.retain(|k, _| self.items.contains(k));
+        self.selected_packages.retain(|k, _| self.avatar.as_ref() == Some(k) || self.items.contains(k));
         Ok(())
     }
 
@@ -115,6 +132,28 @@ impl App {
             .spawn().map_err(|e| format!("Cannot start mise: {e}"))?);
         self.status = "Refreshing local catalog...".into();
         Ok(())
+    }
+
+    fn choose_package_prefab(&mut self, ui: &mut egui::Ui, key: &str, avatar: bool) {
+        let mut selected = None;
+        egui::CollapsingHeader::new(format!("Package prefabs: {key}")).id_salt((key, avatar)).show(ui, |ui| {
+            for package in self.packages.iter().filter(|p| p.product_key == key) {
+                ui.label(&package.source);
+                if let Some(error) = &package.inspection_error {
+                    ui.label(format!("Inspection stopped: {error}"));
+                }
+                for prefab in &package.prefabs {
+                    if ui.button(&prefab.path).clicked() {
+                        selected = Some((prefab.guid.clone(), json!({"source": package.source, "sha256": package.sha256})));
+                    }
+                }
+            }
+        });
+        if let Some((guid, package)) = selected {
+            self.selected_packages.insert(key.to_owned(), package);
+            if avatar { self.avatar_guid = guid; } else { self.item_guids.insert(key.to_owned(), guid); }
+            self.compatible = false;
+        }
     }
 
     fn save_issue_event(&self, mut event: Value) -> Result<(), String> {
@@ -138,10 +177,10 @@ impl App {
         let id = uuid::Uuid::new_v4().to_string();
         if accepted && (!self.compatible || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) { return Err("Choose imported prefabs and confirm compatibility".into()); }
         let items: Vec<Value> = self.items.iter().map(|key|
-            json!({"product_key": key, "prefab_guid": self.item_guids.get(key), "remove_objects": []})).collect();
+            json!({"product_key": key, "prefab_guid": self.item_guids.get(key), "package": self.selected_packages.get(key), "remove_objects": []})).collect();
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
-            "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "items": items, "avatar_name": self.name.trim(),
+            "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "avatar_package": self.selected_packages.get(avatar), "items": items, "avatar_name": self.name.trim(),
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
             "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted
@@ -282,7 +321,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
+                                self.products.clear(); self.packages.clear(); self.selected_packages.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
                             }
                         }
@@ -306,21 +345,23 @@ impl eframe::App for App {
             if self.ready && self.avatar.is_some() {
                 if ui.button(format!("Avatar prefab: {}", if self.avatar_guid.is_empty() { "Choose" } else { &self.avatar_guid })).clicked() {
                     match pick_prefab(&self.paths[1]) {
-                        Ok(Some(g)) => { self.avatar_guid = g; self.compatible = false; }
+                        Ok(Some(g)) => { self.avatar_guid = g; self.compatible = false; if let Some(key) = &self.avatar { self.selected_packages.remove(key); } }
                         Ok(None) => {}
                         Err(e) => self.status = e,
                     }
                 }
+                if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
                 for key in self.items.clone() {
                     if ui.button(format!("{} prefab: {key}", if self.item_guids.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
                         match pick_prefab(&self.paths[1]) {
-                            Ok(Some(g)) => { self.item_guids.insert(key, g); self.compatible = false; }
+                            Ok(Some(g)) => { self.item_guids.insert(key.clone(), g); self.selected_packages.remove(&key); self.compatible = false; }
                             Ok(None) => {}
                             Err(e) => self.status = e,
                         }
                     }
+                    self.choose_package_prefab(ui, &key, false);
                 }
-                ui.checkbox(&mut self.compatible, "Imported outfits are configured for this avatar");
+                ui.checkbox(&mut self.compatible, "Selected outfits are configured for this avatar");
                 if ui.add_enabled(self.compatible && self.child.is_none(), egui::Button::new("Save accepted selection")).clicked() {
                     self.status = match self.save(true) { Ok(s) => s, Err(e) => e };
                 }
@@ -352,14 +393,14 @@ impl eframe::App for App {
                             ui.label(format!("{} packages", p.package_count));
                             ui.add_enabled_ui(self.ready, |ui| {
                                 if ui.selectable_label(self.avatar.as_ref() == Some(&p.product_key), "Avatar").clicked() {
-                                    if self.avatar.as_ref() != Some(&p.product_key) { self.avatar_guid.clear(); self.compatible = false; }
+                                    if self.avatar.as_ref() != Some(&p.product_key) { if let Some(old) = &self.avatar { self.selected_packages.remove(old); } self.selected_packages.remove(&p.product_key); self.avatar_guid.clear(); self.compatible = false; }
                                     self.avatar = Some(p.product_key.clone());
                                     self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key);
                                 }
                                 let chosen = self.items.contains(&p.product_key);
                                 if ui.add_enabled(self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
                                     self.compatible = false;
-                                    if chosen { self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key); }
+                                    if chosen { self.items.retain(|k| k != &p.product_key); self.item_guids.remove(&p.product_key); self.selected_packages.remove(&p.product_key); }
                                     else { self.items.push(p.product_key.clone()); }
                                 }
                             });
