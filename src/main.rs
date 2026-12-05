@@ -57,7 +57,7 @@ impl Product {
     fn can_avatar(&self) -> bool { matches!(self.role(), "avatar" | "unknown") }
     fn can_item(&self) -> bool { matches!(self.role(), "clothing" | "hair" | "accessory" | "item" | "unknown") }
     fn in_filter(&self, filter: &str) -> bool {
-        if filter == "candidates" { matches!(self.role(), "avatar" | "clothing" | "hair" | "accessory" | "item") }
+        if filter == "candidates" { self.role() != "unknown" && (self.can_avatar() || self.can_item()) }
         else { self.role() == filter }
     }
 }
@@ -223,7 +223,7 @@ impl App {
         self.restore_avatar = false;
         if self.avatar.is_some() || !self.items.is_empty() { return; }
         if let Some((key, prefab)) = self.catalog.products.iter()
-            .filter(|p| p.selection_role.as_deref() != Some("excluded"))
+            .filter(|p| p.can_avatar())
             .find_map(|p| p.last_avatar.as_ref().map(|f| (p.product_key.clone(), SelectedPrefab::from(f)))) {
             self.selections.insert(key.clone(), prefab);
             self.avatar = Some(key);
@@ -361,7 +361,8 @@ impl App {
 
     fn apply_known_combination(&mut self, row: &Value) -> Result<(), String> {
         if !self.ready { return Err("Refresh first".into()); }
-        let avatar = self.avatar.clone().ok_or("アバターを選択してください")?;
+        let avatar = self.avatar.clone().filter(|key| self.catalog.products.iter()
+            .any(|p| &p.product_key == key && p.can_avatar())).ok_or("アバターを選択してください")?;
         let binding = |guid: &Value, package: &Value| -> Result<SelectedPrefab, String> {
             let guid = guid.as_str().ok_or("Missing prefab GUID")?;
             if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit())
@@ -375,7 +376,7 @@ impl App {
         let mut items = Vec::new();
         for item in row["items"].as_array().ok_or("Missing outfit list")? {
             let key = item["product_key"].as_str().ok_or("Missing product key")?.to_owned();
-            if !self.catalog.products.iter().any(|p| p.product_key == key && p.selection_role.as_deref() != Some("excluded"))
+            if !self.catalog.products.iter().any(|p| p.product_key == key && p.can_item())
                 || selections.contains_key(&key) {
                 return Err("過去のコーデに現在選択できない商品があります。".into());
             }
@@ -403,7 +404,7 @@ impl App {
         // Only offer a whole-outfit replacement when no outfit is being edited.
         if !self.ready || !self.items.is_empty() { return; }
         let Some(product) = self.avatar.as_ref()
-            .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key)) else { return; };
+            .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key && p.can_avatar())) else { return; };
         let Some(rows) = product.known_combinations.as_ref() else { return; };
         if rows.is_empty() { return; }
         let mut selected = None;
@@ -413,7 +414,7 @@ impl App {
                     let Some(items) = row["items"].as_array() else { continue; };
                     let names: Option<Vec<&str>> = items.iter().map(|item| {
                         let key = item["product_key"].as_str()?;
-                        self.catalog.products.iter().find(|p| p.product_key == key && p.selection_role.as_deref() != Some("excluded"))
+                        self.catalog.products.iter().find(|p| p.product_key == key && p.can_item())
                             .map(|p| p.name.as_str())
                     }).collect();
                     let Some(names) = names else { continue; };
