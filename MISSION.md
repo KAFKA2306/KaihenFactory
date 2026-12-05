@@ -69,11 +69,24 @@ Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>
 
 到達状態：ModifiedBaseAvatar、Clothing、Avatar Prefab、AvatarUploadSetting、Blueprint ID、Upload成功結果が同一の選択IDに結び付く。
 
-### 6. 組み合わせの選定・提案
+### 6. 要望による組み合わせの選定
 
-Obsidian Vaultに登録された要望、参考画像、採用・却下・修正と、dbtの所有資産・対応Character、[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)の商品情報からModifiedBaseAvatar、Clothing、色、Togglesの組み合わせを提示する。必要な追加購入品と費用を添える。利用者の要望入力時、および指定された頻度・探索範囲・予算内で提案し、採用された組み合わせを工程2へ渡す。選択結果をVaultに保存する。
+利用者は `mise run kaihen` の要望入力から、Avatarの見た目、着用したいClothing、色、用途などを自然言語で指定し、必要に応じて参考画像のパスを指定する。指定内容と参考画像への参照を `OBSIDIAN_VAULT_PATH/KaihenFactory/requests/<request_id>.md` に保存する。
 
-到達状態：要望または自律提案から選んだAvatarがCAUのUploadを経てVRChatで利用でき、選択結果が次の提案に反映される。
+1. AIが要望を、Character、ModifiedBaseAvatar、Clothing、Material・Texture・BlendShapes・Togglesの変更値、Platform、購入予算の指定条件と希望条件に変換する。
+2. dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations` を検索し、指定条件を満たす所有資産の組み合わせを取得する。商品説明・対応Character・Prefab・Material等の実データに基づき、AIが希望条件に合う候補を選ぶ。候補が不足する場合は未充足の条件と必要な追加購入品を表示する。
+3. 候補ごとにModifiedBaseAvatar GUID、Clothing候補ID、商品画像または利用可能なPreview、具体的な変更値、適用方法、追加購入品と費用を表示する。
+4. 利用者が候補を採用または修正すると、工程2と同じ選択ID・入力項目を確定し、工程3〜5を実行する。要望と選択結果を同じVaultノートに保存する。
+
+例：利用者が「ミルティナで、手持ちの黒いワンピースに着せ替えて、髪色を白にしたい」と入力すると、MilltinaのModifiedBaseAvatarと対応Clothingの候補、変更対象のMaterialまたはTexture、髪色の変更値を提示する。採用後にPrefab Variantを生成し、CAUで対象AvatarのUploadまで進める。
+
+到達状態：要望、選択されたModifiedBaseAvatar GUID、Clothing候補ID、変更値、出力Prefab GUID、CAU Upload成功結果を一つの選択IDから参照できる。
+
+### 7. 定期的な組み合わせの提案
+
+Vaultの要望、採用・却下・修正と、dbtの所有資産・互換性、[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)の商品情報を入力とする。利用者が指定した頻度、探索範囲、予算で工程6の候補選定と表示を実行し、採用された候補を工程2へ渡す。
+
+到達状態：利用者の要望入力を起点とする選定と、定期実行を起点とする提案の双方から、同じPrefab生成・CAU Upload経路でAvatarを利用できる。
 
 ## 設計契約
 
