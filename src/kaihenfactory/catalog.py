@@ -222,6 +222,54 @@ def current_results(unity, directory):
         yield {**row, "current_prefab_sha256": sha}
 
 
+def current_events(unity, directory):
+    # Share content reads between uploads that depend on the same assets. Do not
+    # trust the old prefab hash to represent changed materials or base prefabs.
+    hashes = {}
+
+    def current_hash(relative):
+        if (not isinstance(relative, str) or "\\" in relative
+            or any(part in ("", ".", "..") for part in relative.split("/"))
+            or not (relative.startswith(("Assets/", "Packages/", "Library/PackageCache/"))
+                    or relative == "ProjectSettings/ProjectVersion.txt")):
+            raise ValueError("Invalid dependency path")
+        if relative not in hashes:
+            path = safe(unity, relative)
+            if not path.exists():
+                hashes[relative] = ""
+            else:
+                with path.open("rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    value = hashlib.file_digest(stream, "sha256").hexdigest()
+                    after = path.stat()
+                if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                    raise ValueError("Dependency changed during refresh")
+                hashes[relative] = value
+        return hashes[relative]
+
+    for row in history_rows(directory):
+        if row.get("event_type") != "upload" or row.get("upload_result") != "success":
+            yield row
+            continue
+        snapshot = row.get("dependencies")
+        state = "unknown"
+        if isinstance(snapshot, list) and snapshot:
+            try:
+                recorded = {entry["path"]: entry["sha256"] for entry in snapshot}
+                required = {"Packages/manifest.json", "Packages/packages-lock.json",
+                            "Packages/vpm-manifest.json", "ProjectSettings/ProjectVersion.txt",
+                            f"Assets/KaihenFactory/Prefabs/{row['selection_id']}.prefab.meta",
+                            row["upload_setting_id"], row["upload_setting_id"] + ".meta"}
+                if (len(recorded) != len(snapshot) or not required <= recorded.keys()
+                    or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
+                           for v in recorded.values())):
+                    raise ValueError("Incomplete dependency snapshot")
+                state = "match" if all(current_hash(p) == h for p, h in recorded.items()) else "changed"
+            except (OSError, ValueError, TypeError, KeyError):
+                state = "unknown"
+        yield {**row, "dependency_state": state}
+
+
 def refresh_locked(booth, unity, data):
         sources = data / "sources"
         extract(booth, sources)
@@ -233,7 +281,7 @@ def refresh_locked(booth, unity, data):
             {**row, "request_hash": request_hash(row)} for row in requests
         ])
         ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
-        ndjson(sources / "events.ndjson", history_rows(local / "events"))
+        ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(data / "target")

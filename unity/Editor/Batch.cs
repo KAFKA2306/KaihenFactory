@@ -40,7 +40,11 @@ namespace KaihenFactory {
             if (string.IsNullOrEmpty(AssetDatabase.CreateFolder(parent, Path.GetFileName(path))))
                 throw new IOException("Cannot create output folder");
         }
+        [Serializable] sealed class DependencyFile {
+            public string path, sha256;
+        }
         [Serializable] sealed class UploadEvent {
+            public DependencyFile[] dependencies;
             public int schema_version = 1;
             public string event_id, event_type = "upload", selection_id, request_hash,
                 output_prefab_guid, prefab_sha256, upload_setting_id, platform = "windows",
@@ -52,6 +56,7 @@ namespace KaihenFactory {
             public object progress;
             public int index, errors;
             public string settingPath, requestHash, prefabGuid, fingerprint;
+            public DependencyFile[] dependencies;
         }
         static ObservedUpload observed;
         const string CauSource = "cau_0_3_12";
@@ -150,6 +155,66 @@ namespace KaihenFactory {
             using (var sha = System.Security.Cryptography.SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString())));
         }
+        // AssetDatabase supplies the reference graph; record physical project-local
+        // files, not Unity instance IDs. The root prefab is hashed separately after
+        // CAU assigns its Blueprint ID.
+        static DependencyFile[] Dependencies(string root, string prefabPath, string settingPath) {
+            var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var comparison = Application.platform == RuntimePlatform.WindowsEditor
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var files = new System.Collections.Generic.SortedDictionary<string, string>(StringComparer.Ordinal);
+            void Add(string physical, bool required) {
+                var full = Path.GetFullPath(physical);
+                if (!full.StartsWith(prefix, comparison))
+                    throw new InvalidOperationException("Dependency outside project");
+                for (var part = full; part.StartsWith(prefix, comparison); part = Path.GetDirectoryName(part)) {
+                    if ((File.Exists(part) || Directory.Exists(part)) &&
+                        (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("Linked dependency");
+                }
+                var relative = full.Substring(prefix.Length).Replace('\\', '/');
+                if (!(relative.StartsWith("Assets/", StringComparison.Ordinal) ||
+                    relative.StartsWith("Packages/", StringComparison.Ordinal) ||
+                    relative.StartsWith("Library/PackageCache/", StringComparison.Ordinal) ||
+                    relative == "ProjectSettings/ProjectVersion.txt"))
+                    throw new InvalidOperationException("Unsupported dependency location");
+                if (Directory.Exists(full) || (required && !File.Exists(full)))
+                    throw new InvalidOperationException("Missing dependency file");
+                files[relative] = File.Exists(full) ? FileSha256(full) : "";
+            }
+            foreach (var path in AssetDatabase.GetDependencies(new[] { prefabPath, settingPath }, true)
+                .Concat(new[] { prefabPath, settingPath }).Distinct(StringComparer.Ordinal)) {
+                if (path == "Resources/unity_builtin_extra" || path == "Library/unity default resources") continue;
+                string physical;
+                if (path.StartsWith("Assets/", StringComparison.Ordinal)) {
+                    physical = Path.Combine(root, path);
+                } else if (path.StartsWith("Packages/", StringComparison.Ordinal)) {
+                    var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+                    if (package == null || !path.StartsWith(package.assetPath + "/", StringComparison.Ordinal))
+                        throw new InvalidOperationException("Unresolved package dependency");
+                    physical = Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length + 1));
+                } else {
+                    throw new InvalidOperationException("Unknown dependency location");
+                }
+                if (path != prefabPath) {
+                    if (AssetDatabase.LoadAllAssetsAtPath(path).Any(obj => obj != null && EditorUtility.IsDirty(obj)))
+                        throw new InvalidOperationException("Unsaved dependency");
+                    Add(physical, true);
+                }
+                Add(physical + ".meta", path.StartsWith("Assets/", StringComparison.Ordinal));
+            }
+            Add(Path.Combine(root, "Packages/manifest.json"), true);
+            Add(Path.Combine(root, "Packages/packages-lock.json"), false);
+            Add(Path.Combine(root, "Packages/vpm-manifest.json"), true);
+            Add(Path.Combine(root, "ProjectSettings/ProjectVersion.txt"), true);
+            return files.Select(p => new DependencyFile { path = p.Key, sha256 = p.Value }).ToArray();
+        }
+
+        static bool SameDependencies(DependencyFile[] left, DependencyFile[] right) =>
+            left != null && right != null && left.Length == right.Length &&
+            left.Zip(right, (a, b) => a.path == b.path && a.sha256 == b.sha256).All(equal => equal);
+
         static void OnCauStart(object progress, AvatarUploadSetting setting) {
             observed = null;
             if (!IsGeneratedSetting(setting)) return;
@@ -160,7 +225,8 @@ namespace KaihenFactory {
                     progress = progress, index = (int)ProgressField(progress, "uploadingAvatarIndex"),
                     errors = ErrorCount(progress), settingPath = input.result.upload_setting_id,
                     requestHash = input.result.request_hash, prefabGuid = input.result.output_prefab_guid,
-                    fingerprint = Fingerprint(setting, input.prefab, input.pipeline, false)
+                    fingerprint = Fingerprint(setting, input.prefab, input.pipeline, false),
+                    dependencies = Dependencies(input.root, input.path, input.result.upload_setting_id)
                 };
             } catch (Exception ex) {
                 Debug.LogWarning("KaihenFactory: upload observation not started. Manual confirmation required. " + ex.GetType().Name);
@@ -182,7 +248,7 @@ namespace KaihenFactory {
                 // CAU assigns the Blueprint ID to the prefab during its upload.
                 // Only save the matching asset after checking that other serialized values did not change.
                 AssetDatabase.SaveAssetIfDirty(new GUID(input.result.output_prefab_guid));
-                WriteUploadEvent(setting, CauSource, false);
+                WriteUploadEvent(setting, CauSource, false, start.dependencies);
             } catch (Exception ex) {
                 Debug.LogWarning("KaihenFactory: CAU result not recorded. Manual confirmation required. " + ex.GetType().Name);
             }
@@ -247,7 +313,7 @@ namespace KaihenFactory {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
         }
-        static void WriteUploadEvent(AvatarUploadSetting setting, string source, bool manual) {
+        static void WriteUploadEvent(AvatarUploadSetting setting, string source, bool manual, DependencyFile[] before = null) {
             var input = ResolveUpload(setting);
             var result = input.result;
             if (EditorUtility.IsDirty(input.prefab) || EditorUtility.IsDirty(input.pipeline) || EditorUtility.IsDirty(setting))
@@ -263,7 +329,19 @@ namespace KaihenFactory {
             if (manual && !EditorUtility.DisplayDialog("Record confirmed upload",
                 "Have you verified this exact avatar and current Windows upload in VRChat Content Manager? This records your confirmation, not a CAU notification.",
                 "Record confirmation", "Cancel")) return;
+            DependencyFile[] dependencies = null;
+            if (manual) {
+                try { dependencies = Dependencies(input.root, input.path, result.upload_setting_id); }
+                catch (Exception ex) {
+                    Debug.LogWarning("KaihenFactory: dependency snapshot unavailable; recording historical confirmation only. " + ex.GetType().Name);
+                }
+            } else {
+                dependencies = Dependencies(input.root, input.path, result.upload_setting_id);
+                if (!SameDependencies(before, dependencies))
+                    throw new InvalidOperationException("Upload dependencies changed");
+            }
             var evt = new UploadEvent {
+                dependencies = dependencies,
                 event_id = Guid.NewGuid().ToString(), selection_id = result.selection_id, request_hash = result.request_hash,
                 output_prefab_guid = result.output_prefab_guid, prefab_sha256 = hash,
                 upload_setting_id = result.upload_setting_id, blueprint_id = blueprint,
