@@ -185,7 +185,8 @@ def run(booth, unity, data):
                 deployed = True
             attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": job["request_hash"]}
             save(active, attempt)
-            from unitypackage import import_prefab
+            from unitypackage import import_prefabs
+            imports = []
             refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
             refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
             for key, guid, package in refs:
@@ -199,7 +200,8 @@ def run(booth, unity, data):
                     or not source.startswith(key.removeprefix("local:") + "/")
                     or Path(source).is_absolute() or ".." in Path(source).parts):
                     raise ValueError("Selected package does not belong to its product")
-                import_prefab(booth, unity, data, source, guid, expected)
+                imports.append((source, guid, expected))
+            import_prefabs(booth, unity, data, imports)
             response = safe(data, "batch-result.json")
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
