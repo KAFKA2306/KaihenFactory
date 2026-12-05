@@ -93,7 +93,7 @@ if ($LASTEXITCODE -eq 0) { mise run }
 
 ## 3. 衣装を追加する
 
-BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」から取得画面に移動できます。
+BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。
 
 任意の一括取得ツールも使えます：[Auto DL V1](https://booth.pm/ja/items/7858580)（[導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)）、[Free Downloader](https://zenn.dev/yuhineru/articles/booth-free-collector-design)。後者の配布先・実機互換性は未確認です。無料DL履歴は2026年6月15日以降の記録に限られます。
 

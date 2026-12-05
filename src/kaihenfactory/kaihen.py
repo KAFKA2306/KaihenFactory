@@ -1050,47 +1050,36 @@ def check_setup():
     return not failed
 
 
-def open_booth():
-    import webbrowser
-    if not webbrowser.open("https://booth.pm/library", new=2):
-        raise RuntimeError("Open https://booth.pm/library in your browser")
-    print("Add products with BOOTH Library Manager. Optional Auto DL: https://note.com/emq_vrc/n/ne6870e4adcb1 (Chrome)")
-    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run refresh-catalog")
-
-
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["check-setup"]:
             raise SystemExit(0 if check_setup() else 1)
-        if sys.argv[1:] == ["booth"]:
-            open_booth()
-            raise SystemExit(0)
         args = sys.argv[1:]
-        review = args == ["--review"]
+        review = args == ["create-avatar", "--review"]
         if review:
-            args = []
-        if args == ["sync"]:
+            args = ["create-avatar"]
+        if args == ["refresh-catalog"]:
             print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
-        booth, unity, db_dir, target = paths(create=args == ["sync"])
+        booth, unity, db_dir, target = paths(create=args == ["refresh-catalog"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
-            if args and args[0] == "import":
+            if args and args[0] == "import-unitypackage":
                 if len(args) not in (2, 3):
                     raise ValueError("Usage: mise run import-unitypackage -- PACKAGE [PREFAB_GUID]")
                 import_prefab(booth, unity, data, *args[1:])
                 raise SystemExit(0)
-            if args == ["install"]:
+            if args == ["update-kaihenfactory-package"]:
                 if (unity / "Temp/UnityLockfile").exists():
                     raise ValueError("Close Unity Editor first")
                 deploy(unity, data)
                 print("done: local Unity extension installed")
                 raise SystemExit(0)
-            if len(args) == 2 and args[0] == "cancel":
+            if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancel_pending(unity, data, args[1])
-            elif args not in ([], ["sync"]):
+            elif args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
-            ok = run(booth, unity, data) if not args else True
+            ok = run(booth, unity, data) if args == ["create-avatar"] else True
             refresh_locked(booth, unity, data, db_dir, target)
             if review and ok:
                 try:

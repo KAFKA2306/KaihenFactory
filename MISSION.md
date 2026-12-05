@@ -28,7 +28,7 @@ Git管理外の `config.json` を設定の正本とする。入力は `paths.BOO
 workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存は登録済みVPMリポジトリからvrc-getで復元する。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
 
 
-BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。無料・有料を問わず公式Managerが保存・登録した資産を同じ経路で扱う。[取得手順・任意ツール・制限](README.md#3-衣装を追加する)を参照する。Free Downloader v3.0.6の作者説明では公式Managerへ登録する。無料取得専用のDB・認証・HTTPクライアント・中間メニューは設けない。GUIの公式ライブラリ・[無料DL履歴](https://accounts.booth.pm/library/free_downloads)・任意ツールへの直接リンクと `mise run open-booth-library` は同期や設定に依存しない。導入・起動・DL開始は本人が行う。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先を監視し、登録DBとWALのサイズ・更新日時も既存の監視周期で読み取る。変更が3秒以上落ち着いてから既存syncを実行し、実行中に生じた変更も後続同期へ渡す。これはDL成功の証明ではない。初回設定・保存先変更・通常の資産更新は自動同期し、GUIの常設更新ボタンを設けない。同期失敗や監視不能時だけ理由と再同期の入口を表示する。CLIの手動同期は維持する。状態表示は画面上部に集約し、0件の集計や重複した処理説明を表示しない。拡張の配置先探索・再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
+BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。無料・有料を問わず公式Managerが保存・登録した資産を同じ経路で扱う。[取得手順・任意ツール・制限](README.md#3-衣装を追加する)を参照する。Free Downloader v3.0.6の作者説明では公式Managerへ登録する。無料取得専用のDB・認証・HTTPクライアント・中間メニューは設けない。GUIの公式ライブラリ・[無料DL履歴](https://accounts.booth.pm/library/free_downloads)・任意ツールへの直接リンクは同期や設定に依存しない。導入・起動・DL開始は本人が行う。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先を監視し、登録DBとWALのサイズ・更新日時も既存の監視周期で読み取る。変更が3秒以上落ち着いてから既存syncを実行し、実行中に生じた変更も後続同期へ渡す。これはDL成功の証明ではない。初回設定・保存先変更・通常の資産更新は自動同期し、GUIの常設更新ボタンを設けない。同期失敗や監視不能時だけ理由と再同期の入口を表示する。CLIの手動同期は維持する。状態表示は画面上部に集約し、0件の集計や重複した処理説明を表示しない。拡張の配置先探索・再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
 
 ## dbt / DuckDB
 
@@ -131,7 +131,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 ## 実行契約
 
-Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` には互換実行契約としてcatalog.json・upload-request.json・active-attempt.json・batch-result.json・unity.log・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
+Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` にはcatalog.json・upload-request.json・active-attempt.json・batch-result.json・unity.log・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
 [mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`create-avatar` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 
@@ -144,12 +144,6 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 ### 保守操作
 
 通常の操作はREADMEとGUIを入口とし、保守用コマンドと引数の正本は [mise.toml](mise.toml) と実装とする。下記はGUIで解決できない場合に使用する。UnityやKaihenFactoryの書き込みが競合しない状態で実行する。
-
-BOOTHライブラリを開く：
-
-```powershell
-mise run open-booth-library
-```
 
 保存済みの改変を実行して確認用Unityを開く（Unityを閉じて実行）：
 
@@ -181,7 +175,7 @@ mise run import-unitypackage -- "b123/example.unitypackage"
 mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID
 ```
 
-通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。旧タスク名は廃止する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
+通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。タスク名とPythonの操作名を統一する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 
 ### 現行実装の境界
 
