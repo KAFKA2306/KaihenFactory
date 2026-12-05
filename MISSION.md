@@ -16,14 +16,16 @@ BOOTHで購入したアバターと衣装から、画像を見て組み合わせ
 
 ## 入力と正本
 
-設定は一つにまとめ、次のルートを絶対パスで指定する。ローカルの値をGitへ登録しない。
+設定は一つにまとめ、ディレクトリのルートを表す設定名は `*_ROOT` に統一する。次の3つを絶対パスで指定し、ローカルの値をGitへ登録しない。
 
 | 入力 | 正本 |
 | --- | --- |
-| `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル。例：`D:\3d\booth\b7055658\`（商品ID 7055658） |
+| `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル。例：`D:\3d\booth`（配下の `b7055658/` は商品ID 7055658） |
 | `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
-| `OBSIDIAN_VAULT_PATH` | Obsidianで開くVaultのルート（生成物） |
-| Unityプロジェクト内の`.kaihenfactory/` | 利用者の設定、組み合わせ、参考画像、知見、実行元の結果 |
+| `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
+
+
+利用者の設定、組み合わせ、参考画像、知見、実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持し、追加のルート設定を設けない。Kafstylerの既存コマンドが `OBSIDIAN_VAULT_PATH` を要求する場合は、呼び出し時に `OBSIDIAN_VAULT_ROOT` の値を渡す。設定は重複保持しない。
 
 BOOTHのログイン・購入・ダウンロード・ライブラリ管理は既存ツールに委ねる。[自動DL拡張機能](https://booth.pm/ja/items/7858580)は任意。商品情報の形式と画像名は利用者環境の実ファイルから取得する。[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)は追加購入候補や商品情報の補助資料であり、所有を証明するものではない。
 
@@ -112,7 +114,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | Unity | `.kaihenfactory/preferences.json`、`.kaihenfactory/requests/`、`.kaihenfactory/knowledge/` | 利用者設定・選択・参考画像・知見の原本 |
 | Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/checkpoints/<selection_id>/` | 実行結果と復元用資産 |
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
-| Vault | `OBSIDIAN_VAULT_PATH` | dbtからの出力 |
+| Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
 
 `select`はBOOTH・既存台帳から画像付き選択を可能にする。`kaihen`は変更取得→dbt→採用済み選択の処理→Unityの実行→結果取得→dbt→Vault更新を依存順に進める。Uploadは利用者の操作後に結果を取り込む。定期提案・差分保守はOS・既存実行基盤から起動する。
 
