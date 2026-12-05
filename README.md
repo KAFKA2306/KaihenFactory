@@ -18,7 +18,7 @@ mise run select
 
 改変時はUnity 2022.3.22f1と[対応するVPMパッケージ](unity/package.json)が必要です。生成したプロジェクトでは[vrc-get](https://github.com/vrc-get/vrc-get)（Windows: `winget install anatawa12.vrc-get`）と登録済みVPMリポジトリから固定版を復元します。依存取得に失敗したら画面の理由を確認し、必要なリポジトリをVCC/ALCOMで登録してください。
 
-1. 商品画像からコーデを選びます。3Dキャラクターは改変元候補として扱い、改変用パッケージのないソフトウェアは選択一覧に表示しません。カテゴリ未確認の商品は引き続き選択できます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。
+1. 商品画像からコーデを選びます。3Dキャラクターは改変元候補として扱い、改変用パッケージのないソフトウェアは選択一覧に表示しません。カテゴリ未確認の商品は引き続き選択できます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。衣装がない場合も、アバターのPrefabを選んで「Prepare avatar only」を押すと、標準調整とCAU登録だけを行う選択を保存できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。

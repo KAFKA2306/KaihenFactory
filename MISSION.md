@@ -7,7 +7,7 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 ## 利用者の操作と完成条件
 
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
-2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。
+2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加」で保存する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。衣装等が0件の場合も、改変元Prefabだけを選んで標準調整・CAU登録を実行できる。互換性確認は不要とし、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。
 3. 「未処理をすべて実行」または `mise run kaihen` で改変をまとめて実行する。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
 4. 利用者はUnity Editorで見た目、動作、公開設定を確認し、アップロードが済んでいないCAU設定をまとめて選ぶ。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。

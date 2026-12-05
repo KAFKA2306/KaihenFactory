@@ -484,7 +484,7 @@ namespace KaihenFactory {
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
-            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null || job.item_guids.Length == 0 ||
+            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null || (job.structural_preview && job.item_guids.Length == 0) ||
                 string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
