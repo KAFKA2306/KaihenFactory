@@ -22,12 +22,13 @@ def read_json(path):
 
 
 def write_atomic(path, data):
-    """Publish bytes or a stream of byte chunks without replacing identical content."""
+    """Publish bytes or chunks and return their SHA-256 without rereading the output."""
     checksum = None
     if isinstance(data, bytes):
+        content_hash = hashlib.sha256(data).digest()
         if (path.is_file() and path.stat().st_size == len(data)
-            and hash_file(path) == hashlib.sha256(data).digest()):
-            return
+            and hash_file(path) == content_hash):
+            return content_hash.hex()
         chunks = (data,)
     else:
         chunks = data
@@ -41,18 +42,21 @@ def write_atomic(path, data):
                 if checksum is not None:
                     checksum.update(chunk)
             stream.flush()
-            if (checksum is not None and path.is_file() and path.stat().st_size == stream.tell()
-                and hash_file(path) == checksum.digest()):
-                return
+            if checksum is not None:
+                content_hash = checksum.digest()
+                if (path.is_file() and path.stat().st_size == stream.tell()
+                    and hash_file(path) == content_hash):
+                    return content_hash.hex()
             os.fsync(stream.fileno())
         os.replace(name, path)
+        return content_hash.hex()
     finally:
         Path(name).unlink(missing_ok=True)
 
 
 def ndjson(path, rows):
-    write_atomic(path, ((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
-                        for row in rows))
+    return write_atomic(path, ((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
+                               for row in rows))
 
 
 TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
@@ -451,10 +455,9 @@ def public_mochi(data):
         return str(exc)
 
 
-def sync_fingerprint(booth, unity, target, sources, dictionary_error, mochi_error):
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, mochi_error):
     from importlib.metadata import version
-    files = [safe(sources, name + ".ndjson") for name in ("products", "requests", "results", "events")]
-    files += [Path(__file__), Path(__file__).with_name("unitypackage.py"),
+    files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
     for directory in ("models", "macros"):
         files.extend(sorted(p for p in (ROOT / "dbt" / directory).rglob("*")
@@ -463,7 +466,7 @@ def sync_fingerprint(booth, unity, target, sources, dictionary_error, mochi_erro
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
         "public": [VRCATALOGUE_REV, dictionary_error, MOCHI_REV, mochi_error],
-        "inputs": [(str(p), hash_file(p).hex()) for p in files],
+        "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
 
@@ -518,18 +521,24 @@ def refresh_locked(booth, unity, data, db_dir, target):
             raise ValueError("Unsafe history root")
         print("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中", flush=True)
         # Independent inputs, distinct output paths. Join before invoking dbt.
+        def extract(name, rows):
+            path = safe(sources, name + ".ndjson")
+            return str(path), ndjson(path, rows)
+
         def extract_history():
-            ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
-            ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
-            ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
+            return [
+                extract("requests", history_rows(local / "requests", request_source=True)),
+                extract("results", current_results(unity, local / "results")),
+                extract("events", current_events(unity, local / "events")),
+            ]
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             dictionary_job = pool.submit(public_dictionary, db_dir)
             mochi_job = pool.submit(public_mochi, db_dir)
             history_job = pool.submit(extract_history)
-            ndjson(sources / "products.ndjson", product_rows(booth, sources))
+            product_hash = extract("products", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
-            history_job.result()
+            source_hashes = [product_hash, *history_job.result()]
             dictionary, dictionary_error = dictionary_job.result()
             mochi_error = mochi_job.result()
         os.environ["KAIHEN_MOCHI_READY"] = "1" if mochi_error is None else "0"
@@ -545,7 +554,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         catalog_path = safe(data, "catalog.json")
-        fingerprint = sync_fingerprint(booth, unity, target, sources, dictionary_error, mochi_error)
+        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, mochi_error)
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
