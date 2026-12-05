@@ -8,10 +8,11 @@ BOOTHで買った衣装や髪型を、アバターの商品画像と見比べな
 
 ## 使い方
 
-KaihenFactoryのフォルダでPowerShellを開き、次のコマンドを実行します。
+KaihenFactoryとUnityを閉じ、KaihenFactoryのフォルダでPowerShellを開きます。以下をまとめてコピーすると、最新版に更新してからGUIを起動します。
 
 ```powershell
-mise run
+git pull --ff-only
+if ($LASTEXITCODE -eq 0) { mise run }
 ```
 
 商品一覧・dbt・Obsidianは自動同期します。通常は他のコマンドを覚える必要はありません。初めて導入する場合は[Windowsの初回導入](#windowsの初回導入)へ進んでください。
@@ -120,12 +121,7 @@ GUIの初回設定ではUnity・Vaultの親フォルダを `%USERPROFILE%\Kaihen
 
 ## 更新
 
-GUIとUnityを閉じて、次のコマンドを実行します。
-
-```powershell
-git pull --ff-only
-if ($LASTEXITCODE -eq 0) { mise run }
-```
+[使い方](#使い方)のコマンドで、ソースの更新と起動をまとめて行います。更新が失敗した場合は起動しません。
 
 ## 保守コマンド
 
