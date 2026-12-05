@@ -1,0 +1,1 @@
+select * from read_ndjson('{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/requests.ndjson', columns = {selection_id: 'varchar', decision: 'varchar', request_hash: 'varchar', avatar_name: 'varchar', platforms: 'varchar[]', supersedes_selection_id: 'varchar'})

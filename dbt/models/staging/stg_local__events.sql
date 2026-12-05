@@ -1,0 +1,1 @@
+select * from read_ndjson('{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/events.ndjson', columns = {event_id: 'varchar', event_type: 'varchar', attempt_id: 'varchar', selection_id: 'varchar', stage: 'varchar', symptom: 'varchar', occurred_at: 'varchar'})
