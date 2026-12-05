@@ -34,7 +34,7 @@ BOOTHのログイン・購入・DLは既存ツールに委譲する（[自動DL�
 
 ## dbt / DuckDB
 
-PythonはBOOTH・Unityのファイル（.unitypackageのpathname・asset・asset.meta、.meta、YAMLを含む）・manifest・履歴を、C#はEditorでのみ確定できるPrefabの型・継承・入れ子・MonoScript型・GlobalObjectId・変更可能なプロパティを抽出する。products、packages、assets、prefabs、CAU設定、requests、results、eventsを取得元・相対パス・識別子・入力SHA-256付きNDJSONとして原子的に出力する。フィールド定義の正本はdbtのstagingとし、未実装のモデルは下記の粒度・必須情報を満たす。欠損はNULL、取得失敗は原因を返す。相対パス・サイズ・mtime・取得可能ならファイルIDで差分判定し、変更分だけハッシュ・抽出する。実行対象の内容は直前に確定する。消失ファイルは現行台帳から除外し履歴を保持する。結合・分類・差分・適用可否・文書生成はdbt SQLに集約する。
+PythonはBOOTH・Unityのファイル（.unitypackageのpathname・asset・asset.meta、.meta、YAMLを含む）・manifest・履歴を、C#はEditorでのみ確定できるPrefabの型・継承・入れ子・MonoScript型・GlobalObjectId・変更可能なプロパティを抽出する。products（packagesを含む）、assets、prefabs、CAU設定、requests、results、eventsを取得元・相対パス・識別子・入力SHA-256付きNDJSONとして原子的に出力する。フィールド定義の正本はdbtのstagingとし、未実装のモデルは下記の粒度・必須情報を満たす。欠損はNULL、取得失敗は原因を返す。相対パス・サイズ・mtime・取得可能ならファイルIDで差分判定し、変更分だけハッシュ・抽出する。実行対象の内容は直前に確定する。消失ファイルは現行台帳から除外し履歴を保持する。結合・分類・差分・適用可否・文書生成はdbt SQLに集約する。
 
 Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に限る。選択0件でも必要ならスキャンし、未解決情報はEditor終了後にスキャン→dbt再計画→実行する。結果は入力更新識別子に結ぶ。
 
@@ -43,7 +43,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 | モデル | 1行の粒度と必須情報 |
 | --- | --- |
 | `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像パス、出典、パッケージ一覧（相対パス・更新識別子・Prefab候補）、件数 |
-| `mart_assets` | Unityプロジェクト内の資産GUID。パス、型、依存参照、取得元。購入ファイル内のGUID・パスはproduct_key・.unitypackage相対パス・GUIDをキーにしたstagingから結合する |
+| `mart_assets` | Unityプロジェクト内の資産GUID。パス、型、依存参照、取得元。購入ファイル内のGUID・パスは商品staging内のパッケージ一覧からproduct_key・相対パス・GUIDをキーに結合する |
 | `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefab GUID。product_key、確認済み商品ID、PrefabAssetType、継承元GUID、配布元、改変元としての指定 |
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |
 | `mart_uploads` | 選択ID × 指定Platform。選択ID単位のPrefab生成・CAU登録結果と、Platform単位のBuild・Upload結果をstagingから結合する。入力・出力GUID、入力更新識別子、Blueprint ID、根拠を保持する |
