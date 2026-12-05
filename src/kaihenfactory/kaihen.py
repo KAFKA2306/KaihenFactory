@@ -508,6 +508,23 @@ def editor(unity):
     raise ValueError("Matching Unity executable not found; set local config.json unity_editor")
 
 
+def open_review(unity, data):
+    # The catalog is published before launching; Unity revalidates the pending settings.
+    catalog = read_json(safe(data, "catalog.json"))
+    if not any(row.get("state") == "cau_registered" for row in catalog["uploads"]):
+        return
+    if (unity / "Temp/UnityLockfile").exists():
+        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.")
+        return
+    options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+               if os.name == "nt" else {"start_new_session": True})
+    subprocess.Popen([str(editor(unity)), "-projectPath", str(unity),
+                      "-executeMethod", "KaihenFactory.Batch.OpenReview"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **options)
+    print("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.")
+
+
 def identity(row):
     id_ = row["selection_id"]
     if str(uuid.UUID(id_)) != id_:
@@ -741,6 +758,9 @@ if __name__ == "__main__":
             open_booth()
             raise SystemExit(0)
         args = sys.argv[1:]
+        review = args == ["--review"]
+        if review:
+            args = []
         booth, unity, target = paths(create=args == ["sync"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
@@ -762,6 +782,11 @@ if __name__ == "__main__":
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data, target)
+            if review and ok:
+                try:
+                    open_review(unity, data)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
         # Only the CLI can attest that both publications completed.
         print("KAIHEN_SYNC_COMPLETE", flush=True)
         raise SystemExit(0 if ok else 2)

@@ -260,6 +260,12 @@ namespace KaihenFactory {
             public int schema_version;
             public CatalogUpload[] uploads;
         }
+        // Explicit launch from the selector, never an automatic upload or a startup hook.
+        public static void OpenReview() {
+            if (Application.isBatchMode) return;
+            EditorApplication.delayCall += SelectPendingUploads;
+        }
+
         [MenuItem("Tools/KaihenFactory/Select pending CAU settings")]
         static void SelectPendingUploads() {
             try {

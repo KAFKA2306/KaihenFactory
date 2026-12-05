@@ -477,7 +477,8 @@ impl eframe::App for App {
                             Ok(()) => {
                                 self.ready = true;
                                 self.status = if status.success() {
-                                    format!("{} folders", self.catalog.products.len())
+                                    output.lines().rev().find_map(|line| line.strip_prefix("KAIHEN_REVIEW_NOTICE: "))
+                                        .map(str::to_owned).unwrap_or_else(|| format!("{} folders", self.catalog.products.len()))
                                 } else {
                                     "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
                                 };
@@ -634,10 +635,10 @@ impl eframe::App for App {
                     let label = if avatar_only { "アバターを改変する" }
                         else if preview { "試着を作成する" } else { "コーデを改変する" };
                     if ui.add_enabled(source.is_some(), egui::Button::new(label))
-                        .on_hover_text("このコーデを保存し、未処理のコーデをまとめて改変します。アップロードはUnityで本人が開始します。").clicked() {
+                        .on_hover_text("このコーデを保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。").clicked() {
                         match self.save_selection() {
                             Ok(saved) => {
-                                self.status = match self.start_task("kaihen", &[]) {
+                                self.status = match self.start_task("kaihen", &["--", "--review"]) {
                                     Ok(()) => format!("{saved}; Running Unity..."),
                                     Err(e) => format!("{saved}; 改変を開始できませんでした。Run pending selectionsで再開してください。{e}"),
                                 };
@@ -652,7 +653,7 @@ impl eframe::App for App {
                 });
             }
             if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
-                match self.start_task("kaihen", &[]) {
+                match self.start_task("kaihen", &["--", "--review"]) {
                     Ok(()) => { self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
                 }

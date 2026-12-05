@@ -9,7 +9,7 @@ BOOTHで購入したアバター、衣装、髪型、アクセサリーの画像
 1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
 2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加のみ」で保存するか、改変ボタンで保存と実行を一度に開始する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。衣装等が0件の場合も、改変元Prefabだけを選んで標準調整・CAU登録を実行できる。互換性確認は不要とし、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。
 3. 改変ボタンで現在の選択を保存し未処理分をまとめて実行する。保存済み分だけの再開には「Run pending selections」または `mise run kaihen` を使う。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
-4. 利用者はUnity Editorで見た目、動作、公開設定を確認し、アップロードが済んでいないCAU設定をまとめて選ぶ。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
+4. GUIからの改変・再開成功後は、未UploadのCAU設定があればUnity Editorを起動し、既存の選択処理でまとめて選ぶ。利用者は見た目、動作、公開設定と実対象を確認する。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
 5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
 
 完成とは、選択した資産を適用したAvatarがVRChatのAvatarsメニューで利用でき、BOOTHの商品ID、入力・出力Prefab GUID、AvatarUploadSetting、Blueprint ID、指定した全PlatformのUpload成功結果を同じ選択から参照できること。画像付きの手動選択・条件指定・定期提案は同じ実行経路を使う。
@@ -60,7 +60,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。GUIの改変・再開は `--review` を指定し、改変と同期の成功後に未Upload分があれば対話型Editorを開く。既にEditorが起動中の場合や起動不能時は手動の選択入口を案内する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
@@ -105,7 +105,7 @@ dbtで選択と資産を結合し、元Prefab・各item・依存閉包・適用�
 
 ### Upload
 
-CAUの [AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs) を `Assets/Uploader/` に登録・更新する。対象DescriptorをGlobalObjectIdとCAUの参照解決で特定し、名称・指定Platform・公開設定を反映する。Blueprint IDを空にするのは新規Variantの初回生成時のみ。更新・再開・別Platformでは確定済みIDを保持し、発行・保存が不明ならContent Managerで照合する。同一設定・出力・Blueprint IDへの競合は直列化する。個別CAU設定を唯一のUpload入力とし、グループを生成しない。既存グループは保全する。`Tools > KaihenFactory > Select pending CAU settings` は最新台帳の未完了行と実際の設定・Prefabを照合して選択する。履歴が新しければ再同期する。利用者は[CAUの複数選択Inspector](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/AvatarUploadSettingEditor.cs)から開始し、一時設定を含む実対象と結果不明のUploadを確認して再開する。
+CAUの [AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs) を `Assets/Uploader/` に登録・更新する。対象DescriptorをGlobalObjectIdとCAUの参照解決で特定し、名称・指定Platform・公開設定を反映する。Blueprint IDを空にするのは新規Variantの初回生成時のみ。更新・再開・別Platformでは確定済みIDを保持し、発行・保存が不明ならContent Managerで照合する。同一設定・出力・Blueprint IDへの競合は直列化する。個別CAU設定を唯一のUpload入力とし、グループを生成しない。既存グループは保全する。`Tools > KaihenFactory > Select pending CAU settings` は最新台帳の未完了行と実際の設定・Prefabを照合して選択する。履歴が新しければ再同期する。対話型Editorの起動時に明示された `KaihenFactory.Batch.OpenReview` も同じ選択処理を使い、通常起動やBatchmodeに自動選択を追加しない。利用者は[CAUの複数選択Inspector](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/AvatarUploadSettingEditor.cs)から開始し、一時設定を含む実対象と結果不明のUploadを確認して再開する。
 
 描画が必要な操作は対話型Unity Editorで行う。Prefabを新規Instantiateした隔離Previewで正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを確認する。SDKのValidations・Auto Fix・Build & TestおよびGesture Managerを利用する。単一出力Prefabに対するNDMF等の非破壊ビルド時変換を基本とする。導入版で単一Prefabから複数PlatformへのUploadが成立しない場合は別選択に分け、同一Avatarの更新は確定済みBlueprint IDを引き継ぐ。必要な変換は導入済みツールへ委譲する。Previewは必要なものだけ `.kaihenfactory/previews/<selection_id>/` に保存し、実際の出力GUID・Platformと対応付ける。
 
