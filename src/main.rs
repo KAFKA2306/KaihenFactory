@@ -344,7 +344,8 @@ impl App {
         let mut log = tempfile::NamedTempFile::new_in(&log_dir).map_err(|e| e.to_string())?;
         writeln!(log, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
         log.as_file_mut().flush().map_err(|e| e.to_string())?;
-        let stderr = log.reopen().map_err(|e| e.to_string())?;
+        let mut stderr = log.reopen().map_err(|e| e.to_string())?;
+        stderr.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open-app."))?;
@@ -679,6 +680,12 @@ impl eframe::App for App {
                         self.retry_at = Some((Instant::now() + Duration::from_secs(2), task, args));
                     } else { self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}"); }
                     if status.code() != Some(75) && (!status.success() || !self.ready) {
+                        if let Err(e) = log.reopen().and_then(|mut file| {
+                            file.seek(SeekFrom::End(0))?;
+                            writeln!(file, "\nTask {task} ended: {status}; catalog ready: {}", self.ready)
+                        }) {
+                            self.status.push_str(&format!("\n終了状態をログに追加できません: {e}"));
+                        }
                         let target = self.root.join("logs/last-failed-task.log");
                         if let Err(e) = log.persist(&target) {
                             self.status.push_str(&format!("\nエラーログを保存できません: {e}"));
