@@ -80,7 +80,7 @@ GUIは最後の成功カタログと予約・中断情報を読み、未取得�
 
 ## Unityでの改変
 
-[vrc-get](https://github.com/vrc-get/vrc-get)の[公式契約](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従い、Unity起動前に許可済みVPM依存を復元する。Unity版はProjectVersion.txtとSDK対応版から決める。`unity/` を唯一の実装正本とし、[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)へ変更分を一方向反映する。metaは公開ソース・パッケージID・正規化相対パス・固定UUID v5名前空間から生成し、既存参照・利用者変更を保全する。GUID・配置の衝突時は停止する。依存版と実ファイルの判定・復元は [CLI](src/kaihenfactory/kaihen.py) の共通処理に従う。配布版への移行も同じ保全条件を守る。
+[vrc-get](https://github.com/vrc-get/vrc-get)の[公式契約](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従い、Unity起動前に許可済みVPM依存を復元する。Unity版はProjectVersion.txtとSDK対応版から決める。`unity/` を唯一の実装正本とし、[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)へ変更分を一方向反映する。metaは公開ソース・パッケージID・正規化相対パス・固定UUID v5名前空間から生成し、既存参照・利用者変更を保全する。GUID・配置の衝突時は停止する。管理対象のプロジェクトは [CLI](src/kaihenfactory/kaihen.py) からvrc-getのinstall・downgrade・resolveで直接依存の指定版へ揃える。管理外のプロジェクトは変更しない。配布版への移行も同じ保全条件を守る。
 
 ### 既存機能の利用
 

@@ -61,7 +61,7 @@ PowerShellを開き、以下をまとめてコピーして実行します。必�
 
 - [BOOTH Library Manager](https://booth.pm/announcements/893)を導入し、ログインして保存先を設定します。
 - [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。
-- VPMは[vrc-get公式CLI](https://github.com/vrc-get/vrc-get#commands)で自動復元します。必要版は[unity/package.json](unity/package.json)。Unityを閉じて起動してください。既存の管理外プロジェクトは自動変更しません。
+- VPM依存は[unity/package.json](unity/package.json)を正本とし、管理対象のUnityプロジェクトで[vrc-get](https://github.com/vrc-get/vrc-get#commands)により指定版へ揃えます。Unityを閉じて起動してください。管理外のプロジェクトはVPMで準備してください。
 
 GUIでBOOTH Library Managerの保存先を指定すると自動同期します。作業データの親フォルダは自動設定されます。Unity・DB・Vaultは同じ場所に並びます（既定の作業名の場合）：
 

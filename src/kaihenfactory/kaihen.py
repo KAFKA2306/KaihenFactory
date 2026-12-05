@@ -677,32 +677,43 @@ def vrc_get(unity, *args):
 def resolve_vpm(unity):
     expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
-    manifest = read_json(manifest_path)
-    missing = vpm_missing(unity, expected, manifest)
+    missing = vpm_missing(unity, expected, read_json(manifest_path))
     if not missing:
         return
     if (unity / "Temp/UnityLockfile").exists():
         raise ValueError("Close Unity Editor first")
     marker = safe(unity, ".kaihenfactory/project.json")
-    managed = marker.is_file() and read_json(marker).get("template") == TEMPLATE_REV
-    pinned = all(manifest.get("dependencies", {}).get(k, {}).get("version") == v for k, v in expected.items())
-    locked = manifest.get("locked", {})
-    compatible = all(k not in locked or locked[k].get("version") == v for k, v in expected.items())
-    if not (managed and pinned and compatible):
-        raise ValueError("既存プロジェクトの依存を自動変更しません: " + ", ".join(missing))
+    if not marker.is_file() or not read_json(marker).get("template"):
+        raise ValueError("管理外のプロジェクトはVPMで依存を準備してください: " + ", ".join(missing))
     import shutil
     if not shutil.which("vrc-get"):
         raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal")
-    print("KAIHEN_PROGRESS: VPM依存を復元中: " + ", ".join(missing), flush=True)
+    print("KAIHEN_PROGRESS: VPM依存を準備中: " + ", ".join(missing), flush=True)
     registered = vrc_get(unity, "repo", "list")
     for url in VPM_REPOSITORIES:
         if f"(from {url})" not in registered:
             print(vrc_get(unity, "repo", "add", url), flush=True)
-    print(vrc_get(unity, "resolve"), flush=True)
+
+    # Resolve restores locked packages; it does not downgrade them.
+    # Change direct package versions through the VPM CLI, never edit locked.
+    for name, version in reversed(list(expected.items())):
+        locked = read_json(manifest_path).get("locked", {})
+        actual = locked.get(name, {}).get("version")
+        if actual == version:
+            continue
+        command = "install"
+        if actual:
+            # Required versions are stable; prereleases sort below the same stable version.
+            core = lambda v: tuple(map(int, v.split("+", 1)[0].split("-", 1)[0].split(".")))
+            if (core(actual), "-" not in actual.split("+", 1)[0]) >= (core(version), True):
+                command = "downgrade"
+        print(vrc_get(unity, command, name, version, "--yes"), flush=True)
     missing = vpm_missing(unity, expected, read_json(manifest_path))
     if missing:
-        raise ValueError("必要なVPMパッケージが不足しています: " + ", ".join(missing))
-
+        print(vrc_get(unity, "resolve"), flush=True)
+        missing = vpm_missing(unity, expected, read_json(manifest_path))
+    if missing:
+        raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
 
 def deploy(unity, data):
     resolve_vpm(unity)
