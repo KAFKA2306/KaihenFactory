@@ -200,9 +200,12 @@ impl App {
         app
     }
 
+    fn workspace_path(&self, index: usize) -> PathBuf {
+        Path::new(&self.paths[index]).join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE))
+    }
+
     fn project_root(&self) -> String {
-        Path::new(&self.paths[1]).join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE))
-            .to_string_lossy().into_owned()
+        self.workspace_path(1).to_string_lossy().into_owned()
     }
 
     fn load_catalog(&mut self) -> Result<(), String> {
@@ -307,7 +310,7 @@ impl App {
             Err(e) => self.booth_db_error = Some(e),
         }
         self.booth_db_changed_at = None;
-        self.start_task("sync", &[])?;
+        self.start_task("dbt", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -571,8 +574,9 @@ impl eframe::App for App {
                                 self.ready = true;
                                 self.restore_last_avatar();
                                 self.status = if status.success() {
-                                    output.lines().rev().find_map(|line| line.strip_prefix("KAIHEN_REVIEW_NOTICE: "))
-                                        .map(str::to_owned).unwrap_or_else(|| format!("{} folders", self.catalog.products.len()))
+                                    output.lines().filter_map(|line|
+                                        line.strip_prefix("KAIHEN_SYNC_RESULT: ").or_else(|| line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")))
+                                        .collect::<Vec<_>>().join("\n")
                                 } else {
                                     "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
                                 };
@@ -636,18 +640,28 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("KaihenFactory");
-                if !self.paths[2].is_empty() {
-                    let target = Path::new(&self.paths[2])
-                        .join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE));
-                    if ui.add_enabled(target.is_dir(), egui::Button::new("Vaultを開く"))
-                        .on_hover_text(target.display().to_string()).clicked() {
+                for (index, label, target) in [
+                    (1, "DuckDBの保存先", self.workspace_path(1).join("Library/KaihenFactory")),
+                    (2, "Vaultを開く", self.workspace_path(2)),
+                ] {
+                    if self.paths[index].is_empty() { continue; }
+                    let output = if index == 1 { target.join("kaihen.duckdb") } else { target.join("index.md") };
+                    if ui.add_enabled(output.is_file(), egui::Button::new(label))
+                        .on_hover_text(output.display().to_string()).clicked() {
                         #[cfg(target_os = "windows")]
                         let result = Command::new("explorer.exe").arg(&target).spawn();
                         #[cfg(target_os = "macos")]
                         let result = Command::new("open").arg(&target).spawn();
                         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                         let result = Command::new("xdg-open").arg(&target).spawn();
-                        if let Err(e) = result { self.status = format!("Vaultを開けません: {e}"); }
+                        if let Err(e) = result { self.status = format!("保存先を開けません: {e}"); }
+                    }
+                }
+                if self.paths.iter().all(|p| !p.is_empty()) {
+                    if ui.button("保存先をコピー").on_hover_text("共有前に個人情報を確認してください").clicked() {
+                        ctx.copy_text(format!("DuckDB: {}\nObsidian Vault: {}",
+                            self.workspace_path(1).join("Library/KaihenFactory/kaihen.duckdb").display(),
+                            self.workspace_path(2).display()));
                     }
                 }
                 if !self.config_error && self.child.is_none() && self.retry_at.is_none()

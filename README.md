@@ -80,7 +80,7 @@ git pull --ff-only
 if ($LASTEXITCODE -eq 0) { mise run }
 ```
 
-商品一覧とObsidianは自動同期します。
+商品一覧・DuckDB・Obsidianは自動同期します。画面上部に同期完了とVaultのファイル数を表示します。
 
 ## 3. 衣装を追加する
 
@@ -104,7 +104,7 @@ SDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avat
 
 ## 6. 結果を確認する
 
-GUIの「Avatar status」とObsidianで結果を確認できます。「Vaultを開く」から出力先を開き、そのフォルダをObsidianのVaultとして開いてください。
+GUIの「Avatar status」とObsidianで結果を確認できます。「Vaultを開く」から実際の出力先を開き、そのフォルダをObsidianのVaultとして開いてください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
 
 アップロード成功が記録されなければ、Content ManagerでWindows版の成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
 
