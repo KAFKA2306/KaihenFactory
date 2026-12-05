@@ -299,18 +299,16 @@ def product_rows(booth, sources, legacy=None):
 
 def history_rows(directory, *, request_source=False):
     if not directory.exists():
-        return []
+        return
     if not no_links(directory) or not directory.is_dir():
         raise ValueError("Unsafe history directory")
-    rows = []
     for path in sorted(directory.glob("*.json")):
         if not no_links(path) or not path.is_file():
             raise ValueError("Unsafe history file")
         row = read_json(path)
         if request_source:
             row = {**row, "request_hash": request_hash(row), "saved_at_ns": path.stat().st_mtime_ns}
-        rows.append(row)
-    return rows
+        yield row
 
 
 def output_paths(id_):
@@ -776,7 +774,7 @@ def completed_batch(unity, response, attempt):
 def cancel_pending(unity, data, selection_id):
     id_ = identity({"selection_id": selection_id})
     requests = safe(unity, ".kaihenfactory/requests")
-    rows = history_rows(requests)
+    rows = list(history_rows(requests))
     originals = [row for row in rows if row.get("selection_id") == id_]
     if len(originals) != 1 or originals[0].get("decision") != "accepted":
         raise ValueError("Choose an accepted selection")
@@ -829,7 +827,7 @@ def run(booth, unity, data):
         elif read_json(result).get("request_hash") != old["request_hash"]:
             problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
         active.unlink()
-    requests = history_rows(safe(unity, ".kaihenfactory/requests"))
+    requests = list(history_rows(safe(unity, ".kaihenfactory/requests")))
     accepted = [r for r in requests if r.get("decision") == "accepted"]
     superseded = {r.get("supersedes_selection_id") for r in requests
                   if r.get("decision") in ("accepted", "cancelled")}
@@ -953,7 +951,7 @@ def vault(unity, target, documents):
         path = safe(target, relative)
         current_hash = None
         if path.exists():
-            current_hash = digest(path.read_bytes())
+            current_hash = hash_file(path).hex()
             if relative not in old or current_hash != old[relative]:
                 raise ValueError(f"未管理または編集されたVaultファイルを保護して停止しました: {path}")
         if relative in payloads and current_hash != hashes[relative]:
