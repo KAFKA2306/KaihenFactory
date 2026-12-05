@@ -14,7 +14,7 @@ cd KaihenFactory
 mise run select
 ```
 
-事前に[mise](https://mise.jdx.dev/installing-mise.html)と[対応するVPMパッケージ](unity/package.json)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。
+事前に[mise](https://mise.jdx.dev/installing-mise.html)と[対応するVPMパッケージ](unity/package.json)を導入してください。WindowsではPowerShellで `winget install jdx.mise` を実行し、新しいターミナルで `mise install` と `mise run select` を実行します。初回はBOOTHの保存フォルダ、既存のVRChat用Unityプロジェクト、空のObsidian Vaultを指定します。「Refresh catalog」で同期し、失敗した場合は画面上部に表示される実行結果から原因を確認してください。
 
 1. 商品画像からコーデを選びます。Prefabの候補が一つなら自動で選ばれます。以前アップロードしたコーデと衣装の順序・パッケージの版が一致し、候補が一つなら、その設定を再利用できます。初めての組み合わせは、対応するPrefabを選んで保存してください。購入パッケージのPrefabが確定していれば「Prepare preview」も使えます。Avatar Nameは省略できます。
 2. Unityを閉じ、「Run pending selections」を押すか、`mise run kaihen` を実行します。

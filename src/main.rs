@@ -1,7 +1,7 @@
 use eframe::egui;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::{Path, PathBuf}, process::{Child, Command}, time::{Duration, Instant}};
+use std::{fs, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
 
@@ -78,6 +78,7 @@ struct App {
     issue_fix: String,
     issue_evidence: String,
     child: Option<Child>,
+    child_log: Option<tempfile::NamedTempFile>,
     ready: bool,
     retry_at: Option<Instant>,
     watch_at: Instant,
@@ -107,7 +108,7 @@ impl App {
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, products: vec![], selections: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
-            issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
+            issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None, child_log: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
@@ -153,6 +154,32 @@ impl App {
         command
     }
 
+    fn start_task(&mut self, task: &str) -> Result<(), String> {
+        let log = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        let stderr = log.reopen().map_err(|e| e.to_string())?;
+        let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
+        let child = self.mise(task).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
+            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
+        self.child_log = Some(log);
+        self.child = Some(child);
+        Ok(())
+    }
+
+    fn task_output(&mut self) -> String {
+        let Some(log) = self.child_log.take() else { return String::new(); };
+        let mut file = match log.reopen() {
+            Ok(file) => file,
+            Err(_) => return String::new(),
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if file.seek(SeekFrom::Start(len.saturating_sub(8192))).is_err() {
+            return String::new();
+        }
+        let mut bytes = Vec::new();
+        if file.take(8192).read_to_end(&mut bytes).is_err() { return String::new(); }
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         if self.config_error || self.child.is_some() { return Err("Cannot refresh now".into()); }
         self.ready = false;
@@ -162,8 +189,7 @@ impl App {
         });
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
         self.watch_state = Some(history_stamp(&self.paths[1])?);
-        self.child = Some(self.mise("sync")
-            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?);
+        self.start_task("sync")?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -328,6 +354,7 @@ impl eframe::App for App {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.child = None;
+                    let output = self.task_output();
                     self.ready = false;
                     if status.success() || status.code() == Some(2) {
                         match self.load_catalog() {
@@ -340,12 +367,12 @@ impl eframe::App for App {
                                 };
                                 self.watch_state = history_stamp(&self.paths[1]).ok();
                             }
-                            Err(e) => self.status = e,
+                            Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
                         }
                     } else if status.code() == Some(75) {
                         self.status = "Another local process is writing; retrying...".into();
                         self.retry_at = Some(Instant::now() + Duration::from_secs(2));
-                    } else { self.status = format!("Refresh stopped ({status}); see local terminal."); }
+                    } else { self.status = format!("Task stopped ({status})\n{output}"); }
                 }
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(300)),
                 Err(e) => { self.status = e.to_string(); }
@@ -371,7 +398,9 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_secs(2));
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("KaihenFactory");
-            ui.label(&self.status);
+            egui::ScrollArea::vertical().id_salt("task-status").max_height(160.0).show(ui, |ui| {
+                ui.label(egui::RichText::new(&self.status));
+            });
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "pending").count(), self.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
@@ -488,8 +517,8 @@ impl eframe::App for App {
                 }
             }
             if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {
-                match self.mise("kaihen").spawn() {
-                    Ok(child) => { self.child = Some(child); self.ready = false; self.status = "Running Unity; see local terminal".into(); }
+                match self.start_task("kaihen") {
+                    Ok(()) => { self.ready = false; self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
                 }
             }
