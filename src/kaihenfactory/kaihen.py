@@ -211,11 +211,13 @@ def booth_metadata():
     return result
 
 
-def extract(booth, sources):
+def extract(booth, sources, legacy=None):
     import tarfile
     products = []
     metadata = booth_metadata()
-    previous = sources / "products.ndjson"
+    previous = safe(sources, "products.ndjson")
+    if not previous.exists() and legacy is not None and legacy.is_file():
+        previous = legacy
     old = {}
     if previous.exists():
         for line in previous.read_text(encoding="utf-8").splitlines():
@@ -249,6 +251,7 @@ def extract(booth, sources):
             identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
             digest = old_row.get("sha256") if old_row.get("identity") == identity else None
             if not digest:
+                print(f"KAIHEN_PROGRESS: 新規・変更パッケージの解析: {file.name}", flush=True)
                 digest = hash_file(file).hex()
                 after = file.stat()
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
@@ -375,25 +378,34 @@ VRCATALOGUE_FILES = {
 }
 
 
-def public_dictionary(data):
+def public_dictionary(data, legacy):
     import urllib.request
-    import urllib.error
+    from concurrent.futures import ThreadPoolExecutor
     cache = safe(data, "vrcatalogue")
     cache.mkdir(exist_ok=True)
+
+    def fetch(entry):
+        name, expected = entry
+        path = safe(cache, name)
+        if path.is_file() and hash_file(path).hex() == expected:
+            return
+        old = safe(legacy, "vrcatalogue/" + name)
+        if old.is_file() and hash_file(old).hex() == expected:
+            write_atomic(path, old.read_bytes())
+            return
+        url = f"https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data/resolve/{VRCATALOGUE_REV}/data/{name}"
+        request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
+        with urllib.request.urlopen(request, timeout=4) as response:
+            payload = response.read(2_000_001)
+        if len(payload) > 2_000_000 or hashlib.sha256(payload).hexdigest() != expected:
+            raise ValueError("Public dictionary checksum or size mismatch: " + name)
+        write_atomic(path, payload)
+
     try:
-        for name, expected in VRCATALOGUE_FILES.items():
-            path = safe(cache, name)
-            if path.is_file() and hash_file(path).hex() == expected:
-                continue
-            url = f"https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data/resolve/{VRCATALOGUE_REV}/data/{name}"
-            request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
-            with urllib.request.urlopen(request, timeout=8) as response:
-                payload = response.read(2_000_001)
-            if len(payload) > 2_000_000 or hashlib.sha256(payload).hexdigest() != expected:
-                raise ValueError("Public dictionary checksum or size mismatch: " + name)
-            write_atomic(path, payload)
+        with ThreadPoolExecutor(max_workers=len(VRCATALOGUE_FILES)) as pool:
+            list(pool.map(fetch, VRCATALOGUE_FILES.items()))
         return cache, None
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+    except (OSError, ValueError) as exc:
         return cache, str(exc)
 
 
@@ -414,7 +426,7 @@ def public_mochi(data):
             return None
         url = f"https://raw.githubusercontent.com/eringiriri/mochifitter_list/{MOCHI_REV}/data/profiles.json"
         request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
-        with urllib.request.urlopen(request, timeout=8) as response:
+        with urllib.request.urlopen(request, timeout=4) as response:
             payload = response.read(2_000_001)
         if not valid(payload):
             raise ValueError("MochiFitter profile directory checksum or size mismatch")
@@ -447,9 +459,9 @@ def refresh_locked(booth, unity, data, db_dir, target):
         print("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中", flush=True)
         # Independent inputs, distinct output paths. Join before invoking dbt.
         with ThreadPoolExecutor(max_workers=3) as pool:
-            dictionary_job = pool.submit(public_dictionary, db_dir)
+            dictionary_job = pool.submit(public_dictionary, db_dir, data)
             mochi_job = pool.submit(public_mochi, db_dir)
-            extract(booth, sources)
+            extract(booth, sources, safe(data, "sources/products.ndjson"))
             print("KAIHEN_PROGRESS: 改変・アップロード履歴を読み込み中", flush=True)
             ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
             ndjson(sources / "results.ndjson", current_results(unity, local / "results"))

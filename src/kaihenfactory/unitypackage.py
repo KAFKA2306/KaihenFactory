@@ -113,7 +113,7 @@ def read_member(tf, member, limit=16 * 1024 * 1024):
 
 
 def inspect_archive(tf):
-    members = {}
+    members, paths, metas = {}, {}, {}
     for member in tf:
         name = member.name.rstrip("/")
         if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
@@ -124,18 +124,24 @@ def inspect_archive(tf):
         if name in members:
             raise ValueError("Duplicate archive member")
         members[name] = member
+        # Read small records while the gzip stream is already at their offset.
+        # Seeking backward for every pathname/meta repeatedly decompresses the archive.
+        if name.endswith("/pathname"):
+            paths[name] = pathname(read_member(tf, member, 65536))
+        elif name.endswith("/asset.meta"):
+            metas[name] = read_member(tf, member)
     entries, archive_paths = {}, {}
     for name, member in members.items():
         if not name.endswith("/pathname"):
             continue
         guid = name.split("/")[0]
-        path = pathname(read_member(tf, member, 65536))
+        path = paths[name]
         if path.casefold() in archive_paths:
             raise ValueError("Duplicate package path")
         meta_member = members.get(guid + "/asset.meta")
         if meta_member is None:
             raise ValueError("Missing archive meta")
-        meta = read_member(tf, meta_member)
+        meta = metas[guid + "/asset.meta"]
         if meta_guid(meta) != guid:
             raise ValueError("Archive GUID mismatch")
         asset = members.get(guid + "/asset")
