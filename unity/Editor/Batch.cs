@@ -14,7 +14,6 @@ namespace KaihenFactory {
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id;
             public string[] item_guids;
-            public bool structural_preview;
         }
         [Serializable] public class Result {
             public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
@@ -429,7 +428,7 @@ namespace KaihenFactory {
 
         // Preserve supplied MA/VRCFury configuration. For explicitly compatible
         // humanoid outfits with no author-supplied setup, invoke MA's official tool.
-        static void ApplyOutfit(GameObject root, GameObject outfit, bool structuralPreview) {
+        static void ApplyOutfit(GameObject root, GameObject outfit) {
             var mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true);
             var configured = outfit.GetComponentsInChildren<Component>(true).Any(c => c != null &&
                 (c.GetType().Namespace?.StartsWith("nadena.dev.modular_avatar", StringComparison.Ordinal) == true ||
@@ -437,7 +436,7 @@ namespace KaihenFactory {
                  c.GetType().FullName == "VRCFury"));
             var animator = outfit.GetComponent<Animator>();
             var baseAnimator = root.GetComponent<Animator>();
-            if (!structuralPreview && !configured && animator != null && animator.isHuman &&
+            if (!configured && animator != null && animator.isHuman &&
                 outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0) {
                 var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
                 if (hips == null || hips.parent == outfit.transform || !hips.IsChildOf(outfit.transform) ||
@@ -448,9 +447,6 @@ namespace KaihenFactory {
                 if (mergers.Length == 0)
                     throw new InvalidOperationException("Modular Avatar did not configure the outfit");
             }
-            var mapped = new System.Collections.Generic.HashSet<Transform>();
-            var baseHips = baseAnimator != null && baseAnimator.isHuman
-                ? baseAnimator.GetBoneTransform(HumanBodyBones.Hips) : null;
             foreach (var merger in mergers) {
                 var target = merger.mergeTargetObject;
                 if (target == null || !target.transform.IsChildOf(root.transform) ||
@@ -459,25 +455,6 @@ namespace KaihenFactory {
                 var mapping = merger.GetBonesMapping();
                 if (mapping == null || mapping.Count == 0)
                     throw new InvalidOperationException("Outfit armature mapping is empty");
-                if (structuralPreview) {
-                    if (baseHips == null || baseHips.parent == null ||
-                        (target.transform != baseHips.parent && !target.transform.IsChildOf(baseHips.parent)))
-                        throw new InvalidOperationException("Preview requires a merge target on the base avatar skeleton");
-                    foreach (var pair in mapping) {
-                        if (pair.Item1 == null || pair.Item2 == null ||
-                            !pair.Item1.IsChildOf(baseHips.parent) || !pair.Item2.IsChildOf(outfit.transform))
-                            throw new InvalidOperationException("Preview bone mapping leaves the selected skeletons");
-                        mapped.Add(pair.Item2);
-                    }
-                    mapped.Add(merger.transform);
-                }
-            }
-            if (structuralPreview) {
-                var meshes = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true);
-                if (mergers.Length == 0 || meshes.Length == 0 ||
-                    meshes.Any(mesh => mesh.sharedMesh == null || mesh.bones.Length == 0 ||
-                        mesh.bones.Any(bone => bone == null || !mapped.Contains(bone))))
-                    throw new InvalidOperationException("Preview requires supplied Modular Avatar mappings for all clothing bones; confirm compatibility manually if needed");
             }
         }
 
@@ -490,7 +467,7 @@ namespace KaihenFactory {
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
-            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null || (job.structural_preview && job.item_guids.Length == 0) ||
+            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null ||
                 string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
@@ -526,7 +503,7 @@ namespace KaihenFactory {
                     outfit.transform.localPosition = item.transform.localPosition;
                     outfit.transform.localRotation = item.transform.localRotation;
                     outfit.transform.localScale = item.transform.localScale;
-                    ApplyOutfit(instance, outfit, job.structural_preview);
+                    ApplyOutfit(instance, outfit);
                 }
                 ApplyStandardAdjustments(instance);
                 Folder("Assets/KaihenFactory/Prefabs"); Folder("Assets/Uploader/KaihenFactory");

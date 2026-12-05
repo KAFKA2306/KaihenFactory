@@ -222,6 +222,7 @@ fn upload_state_label(state: Option<&str>) -> &str {
     match state.unwrap_or_default() {
         "pending" => "改変待ち",
         "stopped" => "改変停止",
+        "compatibility_unconfirmed" => "対応未確認・取消が必要",
         "output_missing" => "出力を要確認",
         "cau_registered" => "アップロード待ち",
         "upload_review_required" => "Unityで確認",
@@ -542,17 +543,14 @@ impl App {
     }
 
     fn selection_source(&self) -> Option<&'static str> {
-        let avatar = self.selections.get(self.avatar.as_ref()?)?;
+        self.selections.get(self.avatar.as_ref()?)?;
         if !self.ready || self.items.iter().any(|key| !self.selections.contains_key(key)) {
             return None;
         }
         if self.items.is_empty() { Some("avatar_only") }
         else if self.matching_history() { Some("previous_upload") }
         else if self.compatible { Some("manual") }
-        else if avatar.package.is_some() && self.items.iter().all(|key|
-            self.selections.get(key).is_some_and(|s| s.package.is_some())) {
-            Some("structural_preview")
-        } else { None }
+        else { None }
     }
 
     fn save_selection(&mut self) -> Result<String, String> {
@@ -563,7 +561,7 @@ impl App {
                 self.catalog.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
                 .collect::<Vec<_>>().join(" + ")
         } else { self.name.trim().to_owned() };
-        let source = self.selection_source().ok_or("Choose prefabs; confirm compatibility or use package preview")?;
+        let source = self.selection_source().ok_or("衣装と選択したPrefabの対応を確認してください")?;
         let id = uuid::Uuid::new_v4().to_string();
         let items: Vec<Value> = self.items.iter().map(|key|
             json!({"product_key": key, "prefab_guid": self.selections.get(key).map(|s| &s.guid),
@@ -795,7 +793,7 @@ impl eframe::App for App {
                     if let Err(e) = result { self.status = format!("エラーログを開けません: {e}"); }
                 }
                 if !self.status.is_empty() && self.child.is_none() && self.retry_at.is_none()
-                    && (!self.ready || self.catalog.uploads.iter().any(|r| r["state"] == "stopped" || r["state"] == "output_missing")
+                    && (!self.ready || self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("stopped" | "output_missing" | "upload_review_required" | "compatibility_unconfirmed")))
                         || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
                     if ui.button("エラーをコピー").on_hover_text("共有前に個人情報が含まれないか確認してください。").clicked() {
                         ctx.copy_text(self.status.clone());
@@ -822,13 +820,15 @@ impl eframe::App for App {
             if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unityの処理中、または中断状態です。状況を確認してください。"); }
             let counts = [
                 ("改変待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count()),
-                ("要確認", self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count()),
+                ("要確認の改変", self.catalog.uploads.iter().filter(|r| matches!(r["state"].as_str(), Some("stopped" | "output_missing" | "upload_review_required" | "compatibility_unconfirmed"))).count()),
                 ("アップロード待ち", self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count()),
                 ("アップロード済み", self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau" || r["state"] == "upload_confirmed_manual").count()),
             ];
             let summary = counts.into_iter().filter(|(_, n)| *n > 0)
                 .map(|(label, n)| format!("{label} {n}件")).collect::<Vec<_>>().join(" ｜ ");
             if !summary.is_empty() { ui.label(summary); }
+            let issues = self.catalog.issues.iter().filter(|r| r["state"] == "open").count();
+            if issues > 0 { ui.label(format!("未解決の問題 {issues}件（改変予約とは別）")); }
         });
         egui::SidePanel::left("selection-tools")
             .default_width(340.0).min_width(260.0).max_width(440.0).resizable(true)
@@ -948,28 +948,25 @@ impl eframe::App for App {
                 } else if self.matching_history() {
                     ui.label("以前アップロードした組み合わせです。Unityで見た目を確認してください。");
                 } else {
-                    ui.checkbox(&mut self.compatible, "選んだ衣装はこのアバターに対応している");
+                    ui.checkbox(&mut self.compatible, "すべての衣装と選んだPrefabがこのアバター用だと確認した");
                 }
                 let source = self.selection_source();
-                let preview = source == Some("structural_preview");
-                if preview {
-                    ui.colored_label(egui::Color32::from_rgb(153, 75, 0), "対応未確認：この衣装は選択したアバター向けと確認されていません。試着が失敗する場合や、見た目が崩れる場合があります。");
-                } else if source.is_none() {
+                if source.is_none() {
                     let missing = usize::from(!avatar_selected)
                         + self.items.iter().filter(|key| !self.selections.contains_key(*key)).count();
                     if missing > 0 {
                         ui.label(format!("未選択のPrefabが{missing}件あります。上の候補から選んでください。"));
                     } else {
-                        ui.label("対応衣装か確認してください。未確認の組み合わせは、パッケージ内Prefabを選ぶと試着できます。");
+                        ui.label("対応未確認の衣装は予約できません。");
                     }
                 }
-                if self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped"))) {
+                if self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed"))) {
                     ui.label("未生成の予約が残っています。置き換える場合は下の「改変・アップロード状況」で不要な予約を取り消してください。");
                 }
                 ui.horizontal_wrapped(|ui| {
                     let label = if avatar_only { "アバターを改変する" }
-                        else if preview { "対応未確認の試着を作成する" } else { "コーデを改変する" };
-                    if ui.add_enabled(source.is_some(), egui::Button::new(label))
+                        else { "コーデを改変する" };
+                    if ui.add_enabled(source.is_some() && !self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed"))), egui::Button::new(label))
                         .on_hover_text("このコーデを保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。").clicked() {
                         match self.save_selection() {
                             Ok(saved) => {
@@ -981,7 +978,7 @@ impl eframe::App for App {
                             Err(e) => self.status = e,
                         }
                     }
-                    if ui.add_enabled(self.selection_source().is_some(), egui::Button::new(if preview { "対応未確認の試着を予約する" } else { "追加のみ" }))
+                    if ui.add_enabled(self.selection_source().is_some(), egui::Button::new("改変予約を追加する"))
                         .on_hover_text("続けて別のコーデを選ぶ場合に使います。").clicked() {
                         self.status = match self.save_selection() { Ok(saved) => saved, Err(e) => e };
                     }
@@ -998,7 +995,7 @@ impl eframe::App for App {
             ui.separator();
             let mut cancel_requested = None;
             let needs_attention = self.catalog.uploads.iter()
-                .any(|r| r["state"] == "stopped" || r["state"] == "output_missing");
+                .any(|r| matches!(r["state"].as_str(), Some("stopped" | "output_missing" | "upload_review_required" | "compatibility_unconfirmed")));
             egui::CollapsingHeader::new("改変・アップロード状況").id_salt("Avatar status").default_open(needs_attention).show(ui, |ui| {
                 if self.catalog.uploads.is_empty() {
                     ui.label("まだ改変履歴がありません。");
@@ -1006,7 +1003,7 @@ impl eframe::App for App {
                 for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), upload_state_label(row["state"].as_str())));
-                        if self.ready && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
+                        if self.ready && matches!(row["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed")) {
                             if let Some(id) = row["selection_id"].as_str() {
                                 if ui.button("未生成の選択を取り消す").clicked() {
                                     cancel_requested = Some(id.to_owned());
