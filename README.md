@@ -10,7 +10,7 @@ BOOTHで買った衣装や髪型を、アバターの商品画像と見比べな
 
 ### Windowsの初回導入
 
-Windows 11のPowerShellに、以下をまとめて貼り付けます。WinGetでGit・mise・MSVC Build Tools・Unity Hub・Obsidian・vrc-getを必要に応じて導入し、ソースを取得してGUIを起動します。インストール時の利用規約、UAC、miseの信頼確認には本人が対応してください。既存の設定・購入資産は変更しません。
+Windows 11のPowerShellに、以下をまとめて貼り付けます。Git・mise・MSVC Build Toolsを導入し、ソースを取得します。以降は `mise run setup` がUnity Hub・Obsidian・vrc-getの不足分の導入とGUI起動を担当します。Rust・uvはmiseが自動導入します。インストール時の利用規約、UAC、miseの信頼確認には本人が対応してください。既存の設定・購入資産は変更しません。
 
 ```powershell
 & {
@@ -35,9 +35,6 @@ Windows 11のPowerShellに、以下をまとめて貼り付けます。WinGetで
             '--override', '--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
         )
     }
-    foreach ($id in @('Unity.UnityHub', 'Obsidian.Obsidian', 'anatawa12.vrc-get')) {
-        Install-Package $id
-    }
     $env:Path = @(
         $env:Path
         [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -56,9 +53,7 @@ Windows 11のPowerShellに、以下をまとめて貼り付けます。WinGetで
         }
     }
     Set-Location -LiteralPath $src
-    mise install
-    if ($LASTEXITCODE -ne 0) { throw 'mise install failed' }
-    mise run select
+    mise run setup
 }
 ```
 
@@ -72,7 +67,9 @@ GUIの初回設定ではUnity・Vaultの親フォルダを `%USERPROFILE%\Kaihen
 
 初回のMSVC構成や再起動を求められた場合は、[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)に従ってから同じ手順を再実行してください。上記はソースからビルドする導入方式で、実機のクリーンインストールは未確認です。
 
-根拠：[WinGet](https://learn.microsoft.com/ja-jp/windows/package-manager/winget/install)、[mise](https://mise.jdx.dev/installing-mise.html)、[RustのWindows要件](https://rust-lang.org/install)、[vrc-get](https://github.com/vrc-get/vrc-get)。
+2回目以降はcheckout内で `mise run` だけを実行します。既存の `mise run select` も同じ入口です。通常起動ではWinGetの検索・インストールを繰り返しません。
+
+根拠：[miseタスクと自動導入](https://mise.jdx.dev/tasks/running-tasks.html)、[WinGet](https://learn.microsoft.com/ja-jp/windows/package-manager/winget/install)、[mise](https://mise.jdx.dev/installing-mise.html)、[RustのWindows要件](https://rust-lang.org/install)、[vrc-get](https://github.com/vrc-get/vrc-get)。
 
 
 1. 商品画像からアバターと衣装を選びます。候補Prefabが一つなら自動選択し、前回のアバターや「以前のコーデ」も再利用できます。Avatar Nameは省略可能です。衣装なしでも改変できます。分類には[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（CC BY 4.0）を使います。補助ツール・対象外・要確認は別タブに残り、辞書取得失敗時もBOOTHカテゴリで分類します。分類は購入・適合の証明ではありません。
@@ -109,7 +106,7 @@ GUID省略時は候補を表示し、指定時はPrefabと依存だけを取り�
 
 ## 更新
 
-- `git pull`：ソースを更新
+- `git pull --ff-only`：ソースを更新。その後 `mise run` で起動
 - `mise run install`：Unityを閉じて導入済みの拡張を更新
 - `mise run sync`：資産一覧とObsidian Vaultをまとめて更新
 
