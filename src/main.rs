@@ -226,7 +226,7 @@ impl eframe::App for App {
             ui.heading("KaihenFactory");
             ui.label(&self.status);
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
-            ui.label(format!("CAU waiting: {} | User-confirmed uploads: {}", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            ui.label(format!("CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             egui::CollapsingHeader::new("Avatar status").show(ui, |ui| {
                 for row in &self.uploads {
                     ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));

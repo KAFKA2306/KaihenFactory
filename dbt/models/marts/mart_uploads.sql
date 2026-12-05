@@ -3,15 +3,17 @@ with requests as (
     from {{ ref('stg_local__requests') }} r
 ), confirmed as (
     select selection_id, request_hash, output_prefab_guid, prefab_sha256, upload_setting_id, platform,
-        case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id
+        case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id,
+        bool_or(source = 'cau_0_3_12') as cau_confirmed
     from {{ ref('stg_local__events') }}
-    where event_type = 'upload' and source = 'manual_content_manager' and upload_result = 'success'
+    where event_type = 'upload' and source in ('manual_content_manager', 'cau_0_3_12') and upload_result = 'success'
       and regexp_full_match(blueprint_id, 'avtr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
     group by all
 )
 select r.selection_id, r.platform, r.avatar_name,
        case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null then 'output_missing'
-            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null then 'upload_confirmed_manual'
+            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null
+                then case when c.cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
             when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
             when r.decision = 'accepted' then 'pending'
             else r.decision end as state,
