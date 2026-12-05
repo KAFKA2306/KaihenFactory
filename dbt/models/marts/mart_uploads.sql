@@ -25,27 +25,16 @@ with requests as (
     qualify row_number() over (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
-)
-select r.selection_id, r.platform, r.avatar_name,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' and (result.current_prefab_sha256 is null or result.current_cau_present is not true) then 'output_missing'
-            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null
-                then case when c.cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
-            when r.decision = 'accepted' and result.state = 'cau_registered' and h.selection_id is not null
-                then 'upload_review_required'
-            when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
-            when r.decision = 'accepted' and s.issue_id is not null then 'stopped'
-            when r.decision = 'accepted' then 'pending'
-            else r.decision end as state,
-       result.output_prefab_guid, result.upload_setting_id,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null
-                then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
-            when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_cau_present is not true
-                then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
-            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is null and h.selection_id is not null
-                then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
-            when r.decision = 'accepted' and result.state is distinct from 'cau_registered' then s.symptom end as stop_reason,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' then coalesce(c.blueprint_id, h.blueprint_id) end as blueprint_id
-from requests r
+), joined as (
+    select r.selection_id, r.platform, r.avatar_name, r.decision,
+        r.decision = 'accepted' and result.state = 'cau_registered' as registered,
+        result.current_prefab_sha256 is null as prefab_missing,
+        result.current_cau_present is not true as cau_missing,
+        result.output_prefab_guid, result.upload_setting_id,
+        c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
+        h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
+        s.issue_id, s.symptom
+    from requests r
 left join {{ ref('stg_local__results') }} result
   on r.selection_id = result.selection_id and r.request_hash = result.request_hash
 left join confirmed c on c.selection_id = r.selection_id and c.request_hash = r.request_hash
@@ -56,3 +45,26 @@ left join historical h on h.selection_id = r.selection_id and h.request_hash = r
     and h.upload_setting_id = result.upload_setting_id
 left join stopped s on s.selection_id = r.selection_id and s.request_hash = r.request_hash
 where r.is_current
+), classified as (
+    select *, case
+        when registered and (prefab_missing or cau_missing) then 'output_missing'
+        when registered and confirmed_blueprint is not null
+            then case when cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
+        when registered and historical_upload then 'upload_review_required'
+        when registered then 'cau_registered'
+        when decision = 'accepted' and issue_id is not null then 'stopped'
+        when decision = 'accepted' then 'pending'
+        else decision end as state
+    from joined
+)
+select selection_id, platform, avatar_name, state, output_prefab_guid, upload_setting_id,
+    case when registered and prefab_missing
+            then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
+         when registered and cau_missing
+            then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
+         when state = 'upload_review_required' and registered
+            then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
+         when decision = 'accepted' and not coalesce(registered, false) then symptom
+    end as stop_reason,
+    case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id
+from classified
