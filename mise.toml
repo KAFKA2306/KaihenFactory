@@ -1,0 +1,6 @@
+[tools]
+uv = "latest"
+
+[tasks.dbt]
+description = "Build DuckDB marts from extracted NDJSON"
+run = "uv run --no-project --with dbt-duckdb dbt run --project-dir dbt --profiles-dir dbt"

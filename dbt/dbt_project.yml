@@ -1,0 +1,11 @@
+name: kaihenfactory
+version: "0.1.0"
+config-version: 2
+profile: kaihenfactory
+model-paths: ["models"]
+models:
+  kaihenfactory:
+    staging:
+      +materialized: ephemeral
+    marts:
+      +materialized: table

@@ -1,0 +1,7 @@
+kaihenfactory:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('UNITY_PROJECT_ROOT') | replace('\\\\', '/') }}/Library/KaihenFactory/kaihen.duckdb"
+      threads: 1
