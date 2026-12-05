@@ -12,12 +12,13 @@ using Anatawa12.ContinuousAvatarUploader.Editor;
 namespace KaihenFactory {
     public static class Batch {
         [Serializable] public class Job {
-            public string selection_id, request_hash, avatar_name, avatar_prefab_guid;
+            public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id;
             public string[] item_guids;
             public bool structural_preview;
         }
         [Serializable] public class Result {
-            public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state;
+            public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
+            public string output_sha256, output_meta_sha256, setting_sha256, setting_meta_sha256;
         }
         static GameObject Prefab(string guid) {
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -396,10 +397,16 @@ namespace KaihenFactory {
             }
         }
 
+        static string FileSha256(string path) {
+            using (var stream = File.OpenRead(path))
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
-            if (!Guid.TryParseExact(job.selection_id, "D", out _) || job.item_guids == null || job.item_guids.Length == 0 ||
+            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null || job.item_guids.Length == 0 ||
                 string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
@@ -450,8 +457,11 @@ namespace KaihenFactory {
                 AssetDatabase.CreateAsset(setting, cau);
                 AssetDatabase.SaveAssets();
                 var result = new Result { selection_id = job.selection_id, request_hash = job.request_hash,
+                    attempt_id = job.attempt_id,
                     output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
-                    upload_setting_id = cau, state = "cau_registered" };
+                    upload_setting_id = cau, state = "cau_registered",
+                    output_sha256 = FileSha256(output), output_meta_sha256 = FileSha256(output + ".meta"),
+                    setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta") };
                 var target = Path.Combine(data, "batch-result.json");
                 File.WriteAllText(target + ".tmp", JsonUtility.ToJson(result, true));
                 File.Move(target + ".tmp", target);
