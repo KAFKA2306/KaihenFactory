@@ -311,12 +311,12 @@ impl App {
                 self.catalog.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
                 .collect::<Vec<_>>().join(" + ")
         } else { self.name.trim().to_owned() };
-        if self.items.is_empty() { return Err("Choose at least one item".into()); }
+        let avatar_only = self.items.is_empty();
         let id = uuid::Uuid::new_v4().to_string();
-        let known = self.matching_history();
-        let confirmed = self.compatible || known;
-        let preview = !confirmed && self.preview_candidate();
-        if !(confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k)) {
+        let known = !avatar_only && self.matching_history();
+        let confirmed = !avatar_only && (self.compatible || known);
+        let preview = !avatar_only && !confirmed && self.preview_candidate();
+        if !(avatar_only || confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k)) {
             return Err("Choose prefabs; confirm compatibility or use package preview".into());
         }
         let items: Vec<Value> = self.items.iter().map(|key|
@@ -328,7 +328,7 @@ impl App {
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
             "decision": "accepted", "supersedes_selection_id": null, "compatibility_confirmed": confirmed,
-            "compatibility_source": if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
+            "compatibility_source": if avatar_only { "avatar_only" } else if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
         });
         let path = Path::new(&self.project_root()).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
@@ -539,18 +539,22 @@ impl eframe::App for App {
                     }
                     self.choose_package_prefab(ui, &key, false);
                 }
-                if self.matching_history() {
+                let avatar_only = self.items.is_empty();
+                if avatar_only {
+                    ui.label("Avatar only: standard adjustments and CAU preparation, without outfits.");
+                } else if self.matching_history() {
                     ui.label("Previously uploaded exact combination; preview before uploading.");
                 } else {
                     ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
                 }
-                let confirmed = self.compatible || self.matching_history();
-                let preview = !confirmed && self.preview_candidate();
+                let confirmed = !avatar_only && (self.compatible || self.matching_history());
+                let preview = !avatar_only && !confirmed && self.preview_candidate();
                 if preview {
                     ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
                 }
-                if ui.add_enabled(confirmed || preview,
-                    egui::Button::new(if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
+                let avatar_ready = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
+                if ui.add_enabled(avatar_ready && (avatar_only || confirmed || preview),
+                    egui::Button::new(if avatar_only { "Prepare avatar only" } else if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
                     self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
                 }
             }

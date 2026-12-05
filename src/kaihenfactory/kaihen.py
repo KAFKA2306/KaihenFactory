@@ -505,18 +505,23 @@ def identity(row):
 
 def job_for(row):
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
-    items = row.get("items") or []
+    items = row.get("items")
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise ValueError("Invalid item list")
+    avatar_only = (not items and row.get("compatibility_source") == "avatar_only"
+                   and row.get("compatibility_confirmed") is False)
     structural_preview = (row.get("compatibility_source") == "structural_preview"
                           and row.get("compatibility_confirmed") is False)
-    if structural_preview and (not isinstance(row.get("avatar_package"), dict)
+    if structural_preview and (not items or not isinstance(row.get("avatar_package"), dict)
                                or any(not isinstance(i.get("package"), dict) for i in items)):
         raise ValueError("Preview requires exact saved package references")
     if (row.get("platforms") != ["windows"] or row.get("visibility") != "private" or row.get("upload_mode") != "new"
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
-        or (row.get("compatibility_confirmed") is not True and not structural_preview) or not guid(row.get("avatar_prefab_guid"))
+        or (not avatar_only and row.get("compatibility_confirmed") is not True and not structural_preview) or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
-        or not items or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
-        raise ValueError("Only confirmed imported outfits, new private Windows avatar and no overrides supported")
+        or (not items and not avatar_only) or (items and row.get("compatibility_source") == "avatar_only")
+        or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
+        raise ValueError("Only avatar-only or supported outfits, new private Windows avatar and no overrides supported")
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
