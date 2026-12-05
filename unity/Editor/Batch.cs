@@ -12,11 +12,11 @@ using Anatawa12.ContinuousAvatarUploader.Editor;
 namespace KaihenFactory {
     public static class Batch {
         [Serializable] public class Job {
-            public string selection_id, request_hash, avatar_name, avatar_prefab_guid, batch_id;
+            public string selection_id, request_hash, avatar_name, avatar_prefab_guid;
             public string[] item_guids;
         }
         [Serializable] public class Result {
-            public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, upload_group_path, state;
+            public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state;
         }
         static GameObject Prefab(string guid) {
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -185,6 +185,55 @@ namespace KaihenFactory {
                 Debug.LogWarning("KaihenFactory: CAU result not recorded. Manual confirmation required. " + ex.GetType().Name);
             }
         }
+        [Serializable] sealed class CatalogUpload {
+            public string selection_id, state, platform, upload_setting_id, output_prefab_guid;
+        }
+        [Serializable] sealed class UploadCatalog {
+            public int schema_version;
+            public CatalogUpload[] uploads;
+        }
+        [MenuItem("Tools/KaihenFactory/Select pending CAU settings")]
+        static void SelectPendingUploads() {
+            try {
+                var root = Directory.GetParent(Application.dataPath).FullName;
+                var path = Path.Combine(root, "Library/KaihenFactory/catalog.json");
+                if (!File.Exists(path))
+                    throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+                var catalogTime = File.GetLastWriteTimeUtc(path);
+                foreach (var name in new[] { "requests", "results", "events" }) {
+                    var dir = Path.Combine(root, ".kaihenfactory", name);
+                    if (Directory.Exists(dir) &&
+                        (Directory.GetLastWriteTimeUtc(dir) > catalogTime ||
+                         Directory.EnumerateFiles(dir, "*.json").Any(f => File.GetLastWriteTimeUtc(f) > catalogTime)))
+                        throw new InvalidOperationException("History has changed. Refresh the KaihenFactory catalog first.");
+                }
+                var catalog = JsonUtility.FromJson<UploadCatalog>(File.ReadAllText(path));
+                if (catalog == null || catalog.schema_version != 1 || catalog.uploads == null)
+                    throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+                var settings = catalog.uploads
+                    .Where(row => row.platform == "windows" && row.state == "cau_registered")
+                    .Select(row => {
+                        if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
+                            row.upload_setting_id != "Assets/Uploader/KaihenFactory/" + row.selection_id + ".asset")
+                            throw new InvalidOperationException("Invalid pending setting; refresh the catalog");
+                        var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
+                        var input = ResolveUpload(setting);
+                        if (input.result.output_prefab_guid != row.output_prefab_guid)
+                            throw new InvalidOperationException("Pending output changed; refresh the catalog");
+                        return (UnityEngine.Object)setting;
+                    }).Distinct().ToArray();
+                if (settings.Length == 0) {
+                    Selection.objects = Array.Empty<UnityEngine.Object>();
+                    EditorUtility.DisplayDialog("KaihenFactory", "No pending CAU settings in the last synchronized catalog.", "OK");
+                    return;
+                }
+                Selection.objects = settings;
+                EditorUtility.FocusProjectWindow();
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
         [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload", true)]
         static bool CanRecordUpload() => IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
 
@@ -228,7 +277,7 @@ namespace KaihenFactory {
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
-            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.batch_id, "D", out _) || job.item_guids == null || job.item_guids.Length == 0 ||
+            if (!Guid.TryParseExact(job.selection_id, "D", out _) || job.item_guids == null || job.item_guids.Length == 0 ||
                 string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
@@ -244,10 +293,6 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
             var output = "Assets/KaihenFactory/Prefabs/" + job.selection_id + ".prefab";
             var cau = "Assets/Uploader/KaihenFactory/" + job.selection_id + ".asset";
-            var groupPath = "Assets/Uploader/KaihenFactory/Batches/" + job.batch_id + ".asset";
-            var group = AssetDatabase.LoadAssetAtPath<AvatarUploadSettingGroup>(groupPath);
-            if (group == null && (File.Exists(groupPath) || File.Exists(groupPath + ".meta") || AssetDatabase.LoadMainAssetAtPath(groupPath) != null))
-                throw new InvalidOperationException("CAU group path conflict");
             foreach (var path in new[] { output, cau })
                 if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
                     throw new InvalidOperationException("Existing output; never overwrite");
@@ -279,19 +324,10 @@ namespace KaihenFactory {
                 setting.windows.enabled = true; setting.quest.enabled = false; setting.ios.enabled = false;
                 foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
                 AssetDatabase.CreateAsset(setting, cau);
-                Folder("Assets/Uploader/KaihenFactory/Batches");
-                if (group == null) {
-                    group = ScriptableObject.CreateInstance<AvatarUploadSettingGroup>();
-                    group.avatars = new[] { setting };
-                    AssetDatabase.CreateAsset(group, groupPath);
-                } else {
-                    group.avatars = group.avatars.Append(setting).ToArray();
-                    EditorUtility.SetDirty(group);
-                }
                 AssetDatabase.SaveAssets();
                 var result = new Result { selection_id = job.selection_id, request_hash = job.request_hash,
                     output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
-                    upload_setting_id = cau, upload_group_path = groupPath, state = "cau_registered" };
+                    upload_setting_id = cau, state = "cau_registered" };
                 var target = Path.Combine(data, "batch-result.json");
                 File.WriteAllText(target + ".tmp", JsonUtility.ToJson(result, true));
                 File.Move(target + ".tmp", target);

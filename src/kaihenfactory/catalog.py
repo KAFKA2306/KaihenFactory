@@ -209,17 +209,7 @@ def current_results(unity, directory):
             if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
                 with path.open("rb") as stream:
                     sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        group = row.get("upload_group_path")
-        if isinstance(group, str) and re.fullmatch(r"Assets/Uploader/KaihenFactory/Batches/[0-9a-f-]{36}\.asset", group):
-            group_path = unity / group
-            if (not group_path.resolve().is_relative_to(unity)
-                or any(not no_links(part) for part in (group_path, *group_path.parents) if part.is_relative_to(unity) and part != unity)):
-                raise ValueError("Unsafe CAU group path")
-            if not group_path.is_file():
-                group = None
-        else:
-            group = None
-        yield {**row, "current_prefab_sha256": sha, "upload_group_path": group}
+        yield {**row, "current_prefab_sha256": sha}
 
 
 def refresh_locked(booth, unity, data):
