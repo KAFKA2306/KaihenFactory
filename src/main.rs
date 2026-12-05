@@ -79,6 +79,8 @@ struct Catalog {
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
     #[serde(default)] dictionary_error: Option<String>,
+    #[serde(default)] duckdb_path: Option<PathBuf>,
+    #[serde(default)] vault_path: Option<PathBuf>,
 }
 
 fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> {
@@ -201,7 +203,11 @@ impl App {
     }
 
     fn workspace_path(&self, index: usize) -> PathBuf {
-        Path::new(&self.paths[index]).join(workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE))
+        let mut path = PathBuf::from(&self.paths[index]);
+        for part in workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE).split('/') {
+            path.push(part);
+        }
+        path
     }
 
     fn project_root(&self) -> String {
@@ -643,28 +649,29 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("KaihenFactory");
-                for (index, label, target) in [
-                    (1, "DuckDBの保存先", self.workspace_path(1).join("Library/KaihenFactory")),
-                    (2, "Vaultを開く", self.workspace_path(2)),
-                ] {
-                    if self.paths[index].is_empty() { continue; }
-                    let output = if index == 1 { target.join("kaihen.duckdb") } else { target.join("index.md") };
-                    if ui.add_enabled(output.is_file(), egui::Button::new(label))
-                        .on_hover_text(output.display().to_string()).clicked() {
-                        #[cfg(target_os = "windows")]
-                        let result = Command::new("explorer.exe").arg(&target).spawn();
-                        #[cfg(target_os = "macos")]
-                        let result = Command::new("open").arg(&target).spawn();
-                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                        let result = Command::new("xdg-open").arg(&target).spawn();
-                        if let Err(e) = result { self.status = format!("保存先を開けません: {e}"); }
-                    }
-                }
-                if self.paths.iter().all(|p| !p.is_empty()) {
-                    if ui.button("保存先をコピー").on_hover_text("共有前に個人情報を確認してください").clicked() {
-                        ctx.copy_text(format!("DuckDB: {}\nObsidian Vault: {}",
-                            self.workspace_path(1).join("Library/KaihenFactory/kaihen.duckdb").display(),
-                            self.workspace_path(2).display()));
+                // The publisher supplies the actual, resolved output locations.
+                // Do not reconstruct a Vault path from an editable parent setting.
+                if self.ready {
+                    if let (Some(db), Some(vault)) = (&self.catalog.duckdb_path, &self.catalog.vault_path) {
+                        for (label, target, output) in [
+                            ("DuckDBの保存先", db.parent().map(Path::to_path_buf), db.clone()),
+                            ("Vaultを開く", Some(vault.clone()), vault.join("index.md")),
+                        ] {
+                            let Some(target) = target else { continue; };
+                            if ui.add_enabled(output.is_file(), egui::Button::new(label))
+                                .on_hover_text(target.display().to_string()).clicked() {
+                                #[cfg(target_os = "windows")]
+                                let result = Command::new("explorer.exe").arg(&target).spawn();
+                                #[cfg(target_os = "macos")]
+                                let result = Command::new("open").arg(&target).spawn();
+                                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                                let result = Command::new("xdg-open").arg(&target).spawn();
+                                if let Err(e) = result { self.status = format!("保存先を開けません: {e}"); }
+                            }
+                        }
+                        if ui.button("保存先をコピー").on_hover_text("共有前に個人情報を確認してください").clicked() {
+                            ctx.copy_text(format!("DuckDB: {}\nObsidian Vault: {}", db.display(), vault.display()));
+                        }
                     }
                 }
                 if !self.config_error && self.child.is_none() && self.retry_at.is_none()
