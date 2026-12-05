@@ -1,10 +1,5 @@
 {{ config(materialized='view') }}
 
-{% macro issue_summary(column) -%}
-    left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
-        '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
-        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'), 600)
-{%- endmacro %}
 select 'index.md' as path, '# KaihenFactory' || chr(10) || chr(10) ||
     'Saved folders: ' || (select count(*) from {{ ref('mart_products') }})::varchar || chr(10) ||
     'Packages: ' || (select coalesce(sum(package_count), 0) from {{ ref('mart_products') }})::varchar || chr(10) ||
@@ -36,10 +31,10 @@ select 'wiki/issues.md', '# Local issues' || chr(10) || chr(10) ||
         chr(10) order by (state = 'open') desc, occurrences desc, issue_id)
         from (
             select * exclude (stage, symptom, cause, resolution, evidence),
-                {{ issue_summary('stage') }} as stage,
-                {{ issue_summary('symptom') }} as symptom,
-                {{ issue_summary('cause') }} as cause,
-                {{ issue_summary('resolution') }} as resolution,
-                {{ issue_summary('evidence') }} as evidence
+                {% for column in ['stage', 'symptom', 'cause', 'resolution', 'evidence'] %}
+                left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
+        '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
+        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'), 600) as {{ column }}{% if not loop.last %},{% endif %}
+                {% endfor %}
             from {{ ref('mart_issues') }}
         )), 'No recorded issues') || chr(10)
