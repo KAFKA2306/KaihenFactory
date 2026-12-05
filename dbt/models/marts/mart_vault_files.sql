@@ -5,7 +5,7 @@
 {%- endmacro %}
 select 'index.md' as path, '# KaihenFactory' || chr(10) || chr(10) ||
     'Saved folders: ' || (select count(*) from {{ ref('mart_products') }})::varchar || chr(10) ||
-    'Packages: ' || (select count(*) from {{ ref('mart_unitypackages') }})::varchar || chr(10) ||
+    'Packages: ' || (select coalesce(sum(package_count), 0) from {{ ref('mart_products') }})::varchar || chr(10) ||
     chr(10) || '[[wiki/avatars]]' || chr(10) || '[[wiki/issues]]' || chr(10) as content
 union all
 select 'wiki/avatars.md', '# Avatar status' || chr(10) || chr(10) ||

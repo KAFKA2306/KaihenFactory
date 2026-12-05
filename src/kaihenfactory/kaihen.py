@@ -7,7 +7,8 @@ import re
 import subprocess
 import sys
 import uuid
-from catalog import ROOT, WriterBusy, no_links, paths, read_json, write_atomic, writer_lock
+from catalog import (ROOT, WriterBusy, no_links, paths, read_json, write_atomic,
+                     writer_lock, safe, request_hash, history_rows, refresh_locked)
 
 PACKAGE = "com.kaihenfactory.avatar"
 NAMESPACE = uuid.UUID("57093f0a-11d4-4f99-b680-af85d243326e")
@@ -19,18 +20,6 @@ def save(path, value):
 
 def digest(value):
     return hashlib.sha256(value).hexdigest()
-
-
-def safe(root, relative):
-    path = root / relative
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError("Output outside local root")
-    for p in (path, *path.parents):
-        if p == root:
-            break
-        if not no_links(p):
-            raise ValueError("Link in managed path")
-    return path
 
 
 def meta(relative, folder=False):
@@ -100,12 +89,6 @@ def editor(unity):
     raise ValueError("Matching Unity executable not found; set local config.json unity_editor")
 
 
-def rows(directory):
-    if not directory.exists():
-        return []
-    return [read_json(safe(directory, p.name)) for p in sorted(directory.glob("*.json"))]
-
-
 def identity(row):
     id_ = row["selection_id"]
     if str(uuid.UUID(id_)) != id_:
@@ -131,7 +114,7 @@ def job_for(row):
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
     return {"selection_id": identity(row),
-            "request_hash": digest(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()),
+            "request_hash": request_hash(row),
             "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "structural_preview": structural_preview}
 
@@ -152,7 +135,7 @@ def run(booth, unity, data):
         if not result.exists() or read_json(result).get("request_hash") != old["request_hash"]:
             problem(old, "crash", "Interrupted operation; preserve any partial output")
         active.unlink()
-    accepted = [r for r in rows(safe(unity, ".kaihenfactory/requests")) if r.get("decision") == "accepted"]
+    accepted = [r for r in history_rows(safe(unity, ".kaihenfactory/requests")) if r.get("decision") == "accepted"]
     superseded = {r.get("supersedes_selection_id") for r in accepted}
     failed = False
     deployed = False
@@ -256,7 +239,6 @@ def vault(unity, target, data):
 
 if __name__ == "__main__":
     try:
-        from catalog import refresh_locked
         booth, unity, target = paths()
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
