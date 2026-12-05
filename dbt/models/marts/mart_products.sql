@@ -5,30 +5,37 @@ with successful as (
     where r.decision = 'accepted' and u.platform = 'windows'
       and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
 ), packages as (
-    select p.product_key, pkg.*
+    select p.product_key, pkg.source as source, pkg.sha256 as sha256,
+        pkg.prefabs as prefabs, pkg.inspection_error as inspection_error
     from {{ ref('stg_booth__products') }} p, unnest(p.packages) as t(pkg)
 ), current_prefabs as (
-    select p.product_key, p.source, p.sha256, prefab.guid
+    select distinct p.product_key, p.source, p.sha256, prefab.guid
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
 ), unique_prefabs as (
     select candidate.product_key,
         first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256)) as binding
-    from (select distinct * from current_prefabs) as candidate
+    from current_prefabs as candidate
     where not exists (select 1 from packages bad
         where bad.product_key = candidate.product_key and bad.inspection_error is not null)
     group by candidate.product_key having count(*) = 1
+), requested_items as (
+    select r.selection_id, unnest(r.items) as item
+    from successful r
+), matched_selections as (
+    select i.selection_id
+    from requested_items i
+    left join current_prefabs p on p.product_key = i.item.product_key
+        and p.guid = i.item.prefab_guid
+        and p.source = i.item.package.source and p.sha256 = i.item.package.sha256
+    group by i.selection_id
+    having count(*) = count(p.guid)
 ), current_combinations as (
     select distinct r.avatar_product_key, r.avatar_prefab_guid, r.avatar_package, r.items
     from successful r
+    join matched_selections m on m.selection_id = r.selection_id
     join current_prefabs a on a.product_key = r.avatar_product_key and a.guid = r.avatar_prefab_guid
         and a.source = r.avatar_package.source and a.sha256 = r.avatar_package.sha256
-    where len(r.items) > 0 and not exists (
-        select 1 from unnest(r.items) as t(item)
-        where not exists (select 1 from current_prefabs p
-            where p.product_key = item.product_key and p.guid = item.prefab_guid
-              and p.source = item.package.source and p.sha256 = item.package.sha256)
-    )
 ), combinations as (
     select avatar_product_key,
         list(struct_pack(avatar_prefab_guid := avatar_prefab_guid, avatar_package := avatar_package, items := items)) as bindings
