@@ -27,7 +27,7 @@ with requests as (
     ) = 1
 )
 select r.selection_id, r.platform, r.avatar_name,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null then 'output_missing'
+       case when r.decision = 'accepted' and result.state = 'cau_registered' and (result.current_prefab_sha256 is null or result.current_cau_present is not true) then 'output_missing'
             when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null
                 then case when c.cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
             when r.decision = 'accepted' and result.state = 'cau_registered' and h.selection_id is not null
@@ -37,7 +37,11 @@ select r.selection_id, r.platform, r.avatar_name,
             when r.decision = 'accepted' then 'pending'
             else r.decision end as state,
        result.output_prefab_guid, result.upload_setting_id,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is null and h.selection_id is not null
+       case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null
+                then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
+            when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_cau_present is not true
+                then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
+            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is null and h.selection_id is not null
                 then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
             when r.decision = 'accepted' and result.state is distinct from 'cau_registered' then s.symptom end as stop_reason,
        case when r.decision = 'accepted' and result.state = 'cau_registered' then coalesce(c.blueprint_id, h.blueprint_id) end as blueprint_id
