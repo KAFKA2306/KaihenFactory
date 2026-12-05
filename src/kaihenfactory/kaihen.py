@@ -223,12 +223,10 @@ def booth_metadata():
     return result
 
 
-def product_rows(booth, sources, legacy=None):
+def product_rows(booth, sources):
     import tarfile
     metadata = booth_metadata()
     previous = safe(sources, "products.ndjson")
-    if not previous.exists() and legacy is not None and legacy.is_file():
-        previous = legacy
     old, by_hash = {}, {}
     if previous.exists():
         with previous.open(encoding="utf-8") as stream:
@@ -399,7 +397,7 @@ VRCATALOGUE_FILES = {
 }
 
 
-def public_dictionary(data, legacy):
+def public_dictionary(data):
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor
     cache = safe(data, "vrcatalogue")
@@ -409,10 +407,6 @@ def public_dictionary(data, legacy):
         name, expected = entry
         path = safe(cache, name)
         if path.is_file() and hash_file(path).hex() == expected:
-            return
-        old = safe(legacy, "vrcatalogue/" + name)
-        if old.is_file() and hash_file(old).hex() == expected:
-            write_atomic(path, old.read_bytes())
             return
         url = f"https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data/resolve/{VRCATALOGUE_REV}/data/{name}"
         request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
@@ -530,10 +524,10 @@ def refresh_locked(booth, unity, data, db_dir, target):
             ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            dictionary_job = pool.submit(public_dictionary, db_dir, data)
+            dictionary_job = pool.submit(public_dictionary, db_dir)
             mochi_job = pool.submit(public_mochi, db_dir)
             history_job = pool.submit(extract_history)
-            ndjson(sources / "products.ndjson", product_rows(booth, sources, safe(data, "sources/products.ndjson")))
+            ndjson(sources / "products.ndjson", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             history_job.result()
             dictionary, dictionary_error = dictionary_job.result()
