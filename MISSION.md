@@ -65,7 +65,22 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 ## Unityでの改変
 
-VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（avatars2509の実績は2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。
+VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存環境の実績：`D:\3d\unity\project\avatars2509`、2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。
+
+### 既存パッケージ
+
+[avatars2509のVPM manifest](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json) の dependencies と locked を実績のある構成として参照する。利用者のプロジェクトの manifest から実際の導入版・依存関係を取得し、選択した資産の構成に応じて次の既存機能を利用する。
+
+| 用途 | パッケージ |
+| --- | --- |
+| SDK・依存解決 | VRChat SDK - Base、VRChat SDK - Avatars、VRChat Package Resolver Tool |
+| 衣装・非破壊改変 | Modular Avatar、Non-Destructive Modular Framework（NDMF）、VRCFury |
+| 表情・動作・表示 | FaceEmo、Gesture Manager、lilToon、LightLimitChanger、Floor Adjuster |
+| 最適化 | AAO: Avatar Optimizer、d4rkAvatarOptimizer、RuruneOptimizer、Meshia Mesh Simplification、lilNDMFMeshSimplifier、Avatar Compressor |
+| Editor拡張・その他の既存依存 | lilAvatarUtils、anatawa12's gists pack、CustomLocalization4EditorExtension、UnityAgent SDK、MD3 SDK |
+| Upload | Continuous Avatar Uploader |
+
+既存Prefabに設定されたコンポーネントと依存を優先する。最適化は各ツールの対応条件・処理順序に従い、同一処理には適切な一つを選ぶ。追加パッケージは対象資産・Platform・必要な操作に応じて選定する（例：[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) はAndroid向け変換が必要な場合）。版は manifest と VPM の依存解決に従う。
 
 ### 資産特定と衣装適用
 
