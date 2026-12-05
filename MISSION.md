@@ -4,11 +4,13 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変
 
 ## 改変フロー
 
+購入資産の取得・整理・更新は[BOOTH Library Manager](https://booth.pm/announcements/893)を利用する。[自動ダウンロード拡張機能](https://booth.pm/ja/items/7858580)は利用者が必要に応じて導入する。KaihenFactoryは保存済み資産を読み取り、アバターと衣装の組み合わせ選択・Prefab改変・CAU Uploadへの接続に集中する。BOOTHへのログイン、ダウンロード、購入履歴の取得、ライブラリ管理を独自実装しない。
+
 ### 1. dbt台帳生成
 
 利用者は `BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` にそれぞれのルートの絶対パスを設定する。VPMの標準CLIは `vrc-get` とし、Avatarsプロジェクトの `Packages/vpm-manifest.json` を依存関係の正本とする。`UNITY_PROJECT_ROOT` で `vrc-get install com.kaihenfactory.avatar` によりKaihenFactoryを導入する（配布時にVPM repositoryを登録）。`vrc-get resolve` で依存関係を解決し、`mise run kaihen` から以下の資産を取得してdbt + DuckDBで台帳を更新する。
 
-- `BOOTH_ROOT/`：購入商品、商品説明、.unitypackage、pathname、GUID、依存参照。
+- `BOOTH_ROOT/`：BOOTH Library Managerで管理された購入資産。例：`D:\3d\booth\b7055658\`（商品ID 7055658）。商品情報、既存画像、購入ファイル、.unitypackageのpathname・GUID・依存参照を読み取る。利用者の実際の保存先とファイル構成を使用する。
 - `UNITY_PROJECT_ROOT/Assets/`：.meta、Prefab、Scene、Material、Texture、VRC Avatar Descriptor、Prefabの継承元とserialized reference。
 - `UNITY_PROJECT_ROOT/Packages/vpm-manifest.json`：VRChat SDKとVPMパッケージの依存関係。
 - `UNITY_PROJECT_ROOT/ProjectSettings/ProjectVersion.txt`：Unity Editorのバージョン。
@@ -39,7 +41,7 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変
 3. Avatar Name、Platform、Visibility、新規Uploadまたは既存Avatarの更新先を選択する。必要に応じてColor、BlendShapes、Togglesの変更値を指定する。
 4. 採用した組み合わせを `UNITY_PROJECT_ROOT/.kaihenfactory/requests/<request_id>.json` に保存し、選択IDを付与する。複数選択を保存できる。利用者が実行を指定した時点で工程3へ渡す。
 
-`mart_avatar_prefabs` から利用者が改変元として指定したPrefab GUIDを `UNITY_PROJECT_ROOT/.kaihenfactory/preferences.json` の `source_avatar_prefab_guids` に保存する。Rustは `mart_avatars`、`mart_clothing`、`mart_source_avatar_prefabs`、`mart_combinations` の既存データを読み取る。BOOTHの商品画像はdbtが特定したBOOTH_ROOT相対パスから直接読み取る。例：BOOTH_ROOTが `D:\3d\booth` のとき、商品フォルダ `b7055658/` 内の実在する商品画像を取得する。ファイル名と拡張子は実ファイルから取得する。画像の複製・WebP変換・永続サムネイルは作らない。画像未取得は商品名で表示する。Prefab GUIDが未確定の組み合わせは候補として保存し、工程3で対象を特定してからUnityに渡す。
+`mart_avatar_prefabs` から利用者が改変元として指定したPrefab GUIDを `UNITY_PROJECT_ROOT/.kaihenfactory/preferences.json` の `source_avatar_prefab_guids` に保存する。Rustは `mart_avatars`、`mart_clothing`、`mart_source_avatar_prefabs`、`mart_combinations` の既存データを読み取る。BOOTHの商品画像はdbtが特定したBOOTH_ROOT相対パスから直接読み取る。ファイル名と拡張子は実ファイルから取得する。画像の複製・WebP変換・永続サムネイルは作らない。画像未取得は商品名で表示する。Prefab GUIDが未確定の組み合わせは候補として保存し、工程3で対象を特定してからUnityに渡す。
 
 到達状態：Unity Editorを起動せず、BOOTHの商品画像からアバターと衣装を選択し、改変元のAvatar Prefab GUID、衣装の商品・Prefab識別子、指定内容を一つの選択IDに結び付けられる。画面は商品画像を使用し、実際の改変後の外見はUnityで確認する。
 
@@ -150,6 +152,8 @@ VPMパッケージの導入・更新とUnityの書き込みを直列化し、認
 到達状態：入力と実行結果からVaultの全生成物をLLM呼び出し0回で再生成できる。生成対象の差分のみ更新し、既存の利用者ファイルと `.obsidian/` を保持する。取得・dbt実行の失敗時は既存Vaultを保持する。
 
 ## 原典
+
+- BOOTH：[BOOTH Library Manager](https://booth.pm/announcements/893)、[ライブラリ](https://accounts.booth.pm/library)。既存の補助ツール：[自動ダウンロード拡張機能](https://booth.pm/ja/items/7858580)、[VRChat Library Assist](https://booth.pm/ja/items/7515507)、[SanText](https://booth.pm/ja/items/8480596)。既存機能との責務重複を避けるため参照する。
 
 - VRChat：[Avatars](https://creators.vrchat.com/avatars/)、[Avatar Quality Guidelines](https://creators.vrchat.com/avatars/avatar-quality-guidelines/)、[VRC Avatar Descriptor・Build & Test・Build & Publish](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[VRCPipelineManager](https://creators.vrchat.com/sdk/vrcpipelinemanager/)、[Expressions Menu and Controls](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[Creator Guidelines](https://hello.vrchat.com/creator-guidelines)。
 - Unity：[Prefab Variants](https://docs.unity3d.com/2022.3/Documentation/Manual/PrefabVariants.html)、[AssetDatabase](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.html)、[PrefabUtility](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/PrefabUtility.html)。
