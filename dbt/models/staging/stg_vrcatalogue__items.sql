@@ -12,8 +12,8 @@ with roles as (
     join read_parquet('{{ root }}/categories.parquet') c using (category_id)
     where i.is_primary and c.slug in ('clothing', 'hair')
 )
-select product_id, case when count(distinct role) = 1 then min(role) end as role
-from roles group by product_id
+select distinct product_id, role
+from roles
 {% else %}
 select cast(null as varchar) as product_id, cast(null as varchar) as role where false
 {% endif %}

@@ -11,6 +11,7 @@ select 'wiki/assets.md', '# 商品一覧' || chr(10) || chr(10) ||
         case when image_uri is not null then '![](<' || image_uri || '>)' || chr(10) || chr(10) else '' end ||
         '- 商品ID: ' || {{ markdown_label("coalesce(product_id, '未確認')") }} || chr(10) ||
         '- 種別: ' || {{ markdown_label("coalesce(product_type, '未分類')") }} || chr(10) ||
+        case when len(dictionary_roles) > 0 then '- 公開辞書の分類候補: ' || array_to_string(dictionary_roles, ', ') || chr(10) else '' end ||
         '- 購入: ' || case when purchased is true then '確認済み' when purchased is false then '未購入' else '未確認' end || chr(10) ||
         '- 保存: ' || case when saved is true then 'あり' when saved is false then 'なし' else '未確認' end || chr(10) ||
         '- Unityパッケージ: ' || package_count::varchar,
