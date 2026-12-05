@@ -988,7 +988,7 @@ def open_booth():
     if not webbrowser.open("https://booth.pm/library", new=2):
         raise RuntimeError("Open https://booth.pm/library in your browser")
     print("Add products with BOOTH Library Manager. Optional Auto DL: https://note.com/emq_vrc/n/ne6870e4adcb1 (Chrome)")
-    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run dbt")
+    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run sync")
 
 
 if __name__ == "__main__":
@@ -1008,7 +1008,7 @@ if __name__ == "__main__":
         with writer_lock(safe(data, "writer.lock")):
             if args and args[0] == "import":
                 if len(args) not in (2, 3):
-                    raise ValueError("Usage: mise run import -- PACKAGE [PREFAB_GUID]")
+                    raise ValueError("Usage: mise run import-package -- PACKAGE [PREFAB_GUID]")
                 import_prefab(booth, unity, data, *args[1:])
                 raise SystemExit(0)
             if args == ["install"]:

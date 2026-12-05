@@ -343,7 +343,7 @@ impl App {
         let stderr = log.reopen().map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
-            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
+            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open."))?;
         self.watch_state = Some(history_before_task);
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.ready = false;
@@ -396,7 +396,7 @@ impl App {
             Err(e) => self.booth_db_error = Some(e),
         }
         self.booth_db_changed_at = None;
-        self.start_task("dbt", &[])?;
+        self.start_task("sync", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -942,7 +942,7 @@ impl eframe::App for App {
                         .on_hover_text("このコーデを保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。").clicked() {
                         match self.save_selection() {
                             Ok(saved) => {
-                                self.status = match self.start_task("kaihen", &["--", "--review"]) {
+                                self.status = match self.start_task("create-avatar", &["--", "--review"]) {
                                     Ok(()) => format!("{saved}; Running Unity..."),
                                     Err(e) => format!("{saved}; 改変を開始できませんでした。「保存済みの改変を再開」で再開してください。{e}"),
                                 };
@@ -958,7 +958,7 @@ impl eframe::App for App {
             }
             if ui.add_enabled(self.ready, egui::Button::new("保存済みの改変を再開"))
                 .on_hover_text("未処理のコーデを改変し、未アップロードの設定があればUnityを開きます。").clicked() {
-                match self.start_task("kaihen", &["--", "--review"]) {
+                match self.start_task("create-avatar", &["--", "--review"]) {
                     Ok(()) => { self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
                 }
@@ -989,7 +989,7 @@ impl eframe::App for App {
                 }
             });
             if let Some(id) = cancel_requested {
-                match self.start_task("cancel", &["--", id.as_str()]) {
+                match self.start_task("cancel-avatar-request", &["--", id.as_str()]) {
                     Ok(()) => { self.status = "Cancelling selection...".into(); }
                     Err(e) => self.status = e,
                 }
