@@ -322,9 +322,17 @@ impl eframe::App for App {
                 Ok(Some(status)) => {
                     self.child = None;
                     self.ready = false;
-                    if status.success() {
+                    if status.success() || status.code() == Some(2) {
                         match self.load_catalog() {
-                            Ok(()) => { self.ready = true; self.status = format!("{} folders", self.products.len()); }
+                            Ok(()) => {
+                                self.ready = true;
+                                self.status = if status.success() {
+                                    format!("{} folders", self.products.len())
+                                } else {
+                                    "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
+                                };
+                                self.watch_state = history_stamp(&self.paths[1]).ok();
+                            }
                             Err(e) => self.status = e,
                         }
                     } else if status.code() == Some(75) {
@@ -358,13 +366,16 @@ impl eframe::App for App {
             ui.heading("KaihenFactory");
             ui.label(&self.status);
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
-            ui.label(format!("CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "pending").count(), self.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
                 ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
                 for row in &self.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
                     });
+                    if let Some(reason) = row["stop_reason"].as_str() {
+                        ui.label(reason);
+                    }
                 }
             });
             egui::CollapsingHeader::new("Issues and resolutions").show(ui, |ui| {

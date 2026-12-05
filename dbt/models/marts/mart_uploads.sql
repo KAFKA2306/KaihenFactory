@@ -9,15 +9,25 @@ with requests as (
     where event_type = 'upload' and source in ('manual_content_manager', 'cau_0_3_12') and upload_result = 'success'
       and regexp_full_match(blueprint_id, 'avtr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
     group by all
+), stopped as (
+    select i.selection_id, e.request_hash, i.symptom, i.issue_id
+    from {{ ref('mart_issues') }} i
+    join {{ ref('stg_local__events') }} e on e.event_id = i.last_event_id
+    where i.state = 'open' and i.stage = 'kaihen' and i.event_type in ('error', 'crash')
+    qualify row_number() over (
+        partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
+    ) = 1
 )
 select r.selection_id, r.platform, r.avatar_name,
        case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null then 'output_missing'
             when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null
                 then case when c.cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
             when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
+            when r.decision = 'accepted' and s.issue_id is not null then 'stopped'
             when r.decision = 'accepted' then 'pending'
             else r.decision end as state,
        result.output_prefab_guid, result.upload_setting_id,
+       case when r.decision = 'accepted' and result.state is distinct from 'cau_registered' then s.symptom end as stop_reason,
        case when r.decision = 'accepted' and result.state = 'cau_registered' then c.blueprint_id end as blueprint_id
 from requests r
 left join {{ ref('stg_local__results') }} result
@@ -25,6 +35,7 @@ left join {{ ref('stg_local__results') }} result
 left join confirmed c on c.selection_id = r.selection_id and c.request_hash = r.request_hash
     and c.platform = r.platform and c.output_prefab_guid = result.output_prefab_guid
     and c.upload_setting_id = result.upload_setting_id and c.prefab_sha256 = result.current_prefab_sha256
+left join stopped s on s.selection_id = r.selection_id and s.request_hash = r.request_hash
 where not exists (
     select 1 from {{ ref('stg_local__requests') }} s
     where s.decision = 'accepted' and s.supersedes_selection_id = r.selection_id
