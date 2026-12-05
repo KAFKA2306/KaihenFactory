@@ -16,7 +16,7 @@ BOOTHで購入したアバターと衣装から、画像を見て組み合わせ
 
 ## 入力と正本
 
-設定は一つにまとめ、ディレクトリのルートを表す設定名は `*_ROOT` に統一する。次の3つを利用者環境の設定ファイルで絶対パスとして指定する。
+利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ディレクトリのルートを表す設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -24,13 +24,13 @@ BOOTHで購入したアバターと衣装から、画像を見て組み合わせ
 | `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
 | `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
 
-利用者の設定、組み合わせ、参考画像、知見、実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持する。Kafstylerの既存コマンドが `OBSIDIAN_VAULT_PATH` を要求する場合は、呼び出し時に `OBSIDIAN_VAULT_ROOT` の値を渡す。
+組み合わせ、参考画像、知見、実行結果は `UNITY_PROJECT_ROOT/.kaihenfactory/` に保持する。Kafstylerの既存コマンドが `OBSIDIAN_VAULT_PATH` を要求する場合は、呼び出し時に `OBSIDIAN_VAULT_ROOT` の値を渡す。
 
 BOOTHのログイン・購入・ダウンロード・ライブラリ管理は既存ツールに委ねる。[自動DL拡張機能](https://booth.pm/ja/items/7858580)は任意。商品情報の形式と画像名は利用者環境の実ファイルから取得する。[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)は追加購入候補や商品情報の補助資料とし、所有状況はBOOTH Library Managerから取得する。
 
 ## dbt / DuckDB
 
-BOOTHの商品情報・購入ファイル、.unitypackage内のpathname・asset・asset.meta、Unityの.meta・Prefab・Scene・Material・Texture・serialized reference、VPM依存、CAU設定、利用者入力と実行結果を取得する。取得は読み取りと形式変換に限り、結合・分類・差分・適用可否・派生文書の内容をdbt SQLで決める。画像による選択と閲覧はRustと既存のdbt出力で完結する。
+BOOTHの商品情報・購入ファイル、.unitypackage内のpathname・asset・asset.meta、Unityの.meta・Prefab・Scene・Material・Texture・serialized reference、VPM依存、CAU設定、config.json、選択と実行結果を取得する。取得は読み取りと形式変換に限り、結合・分類・差分・適用可否・派生文書の内容をdbt SQLで決める。画像による選択と閲覧はRustと既存のdbt出力で完結する。
 
 [dbt公式構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)に従い、`staging/stg_<source>__<entity>`、`intermediate/int_<entity>_<operation>`、`marts/mart_<purpose>` に置く。必要な利用目的ごとに次のモデルを提供し、同じデータはviewと参照で共有する。
 
@@ -61,7 +61,7 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 - `upload_mode`（new / update）、`upload_setting_id`（CAU設定パスとavatarName）、更新時の`blueprint_id`、`overrides`（対象GUID・fileID・serialized property path・値）、`decision`（proposed / accepted / rejected）。参考画像の参照、必要時の自由記述。
 - 未特定のGUIDは候補保存時にはNULLを許す。採用後の実行には改変元・衣装Prefab・適用方法・依存・更新先の一意な特定が必要。新規登録時のBlueprint IDは空とする。実行済み選択の内容を変える場合は新しい選択IDを付ける。
 
-`.kaihenfactory/preferences.json` に改変元Prefab GUID、好み、予算、提案頻度・探索範囲を保持する。指定された頻度・予算で所有資産と商品情報から提案し、採用・却下・修正を次の提案に利用する。追加購入が必要な場合は不足条件・商品・費用を示す。購入とUploadは利用者が行う。
+改変元Prefabの選択履歴、衣装や配色の好みは既存の選択・採用・却下・修正からdbtで取得する。明示的に指定した好み、購入予算、提案頻度・探索範囲は `config.json` に設定する。所有資産と商品情報から提案し、選択結果を次の提案に利用する。追加購入が必要な場合は不足条件・商品・費用を示す。購入とUploadは利用者が行う。
 
 ## Unityでの改変
 
@@ -95,9 +95,9 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | --- | --- |
 | `index.md`、`log.md` | 目次、更新履歴 |
 | `wiki/assets.md` | Avatar Prefabと衣装の画像一覧 |
-| `wiki/combinations.md` | 組み合わせ候補、適用可否、費用 |
+| `wiki/combinations.md` | 組み合わせ候補、適用可否、費用、提案に使用した条件 |
 | `wiki/avatars.md` | 改変後のAvatar、Preview、Upload結果 |
-| `wiki/preferences.md`、`wiki/requests/<selection_id>.md` | 設定、選択 |
+| `wiki/requests/<selection_id>.md` | 選択 |
 | `wiki/knowledge/<topic-slug>.md` | 再利用できる知見と出典 |
 
 画像はBOOTH_ROOTや実際のPreviewの既存パスをURIエンコードした`file:///`で直接参照する。外部画像の表示形式はObsidianの対応範囲に従い、原本へのリンクを保持する。商品画像と実際のPreviewを区別する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)と[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)の構成に従う。生成対象は全消去後も再生成可能とし、.obsidianと利用者ファイルを保持する。取得失敗時は既存Vaultを保持する。
@@ -107,12 +107,13 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 | 基準 | パス | 責務 |
 | --- | --- | --- |
 | リポジトリ | `mise.toml` | 依存、select・kaihen・vaultの共通入口。Python環境はuv、主にdbt用 |
+| リポジトリ | `config.json` | 利用者設定（ルート、明示的な好み、提案条件）。Rustが読み、実行時に必要な設定値をdbt・mise・Unityに渡す |
 | リポジトリ | `Cargo.toml`、`src/main.rs` | Rust GUI、入出力。dbtの結果を表示・出力する |
 | リポジトリ | `dbt/dbt_project.yml`、`dbt/profiles.yml`、`dbt/models/` | SQLモデルとDuckDB接続 |
 | リポジトリ | `unity/package.json`、`unity/Editor/` | C# Editor拡張、VPMパッケージ`com.kaihenfactory.avatar` |
 | Unity | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/kaihen.duckdb` | 取得結果・再生成可能なdbt DB |
 | Unity | `Library/KaihenFactory/upload-request.json` | C#実行入力（dbtから生成） |
-| Unity | `.kaihenfactory/preferences.json`、`.kaihenfactory/requests/`、`.kaihenfactory/knowledge/` | 利用者設定・選択・参考画像・知見の原本 |
+| Unity | `.kaihenfactory/requests/`、`.kaihenfactory/knowledge/` | 選択・参考画像・知見の原本 |
 | Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/checkpoints/<selection_id>/` | 実行結果と復元用資産 |
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
 | Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
