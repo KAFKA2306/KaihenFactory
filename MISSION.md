@@ -42,8 +42,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 | モデル | 1行の粒度と必須情報 |
 | --- | --- |
-| `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像パス、出典 |
-| `mart_unitypackages` | product_key × .unitypackage相対パス。更新識別子 |
+| `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像パス、出典、パッケージ一覧（相対パス・更新識別子・Prefab候補）、件数 |
 | `mart_assets` | Unityプロジェクト内の資産GUID。パス、型、依存参照、取得元。購入ファイル内のGUID・パスはproduct_key・.unitypackage相対パス・GUIDをキーにしたstagingから結合する |
 | `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefab GUID。product_key、確認済み商品ID、PrefabAssetType、継承元GUID、配布元、改変元としての指定 |
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |

@@ -42,13 +42,21 @@ with successful as (
       on p.product_key = b.product_key and p.source = b.package.source and p.sha256 = b.package.sha256
     cross join unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null and prefab.guid = b.guid
+), package_lists as (
+    select product_key, count(*) as package_count,
+        list(struct_pack(package_path := package_path, source := source, sha256 := sha256,
+            prefabs := prefabs, inspection_error := inspection_error) order by source) as packages
+    from {{ ref('stg_booth__packages') }}
+    group by product_key
 ), preferred as (
     select product_key, role, case when count(*) = 1 then first(struct_pack(guid := guid, source := source, sha256 := sha256)) end as binding
     from current_bindings group by product_key, role
 )
 select p.*, a.binding as previous_avatar, i.binding as previous_item,
-       u.binding as single_prefab, c.bindings as known_combinations
+       u.binding as single_prefab, c.bindings as known_combinations,
+       coalesce(pl.package_count, 0) as package_count, pl.packages
 from {{ ref('stg_booth__products') }} p
+left join package_lists pl on pl.product_key = p.product_key
 left join unique_prefabs u on u.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key
 left join preferred a on a.product_key = p.product_key and a.role = 'avatar'

@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 from contextlib import ExitStack
 
-from catalog import fail_walk, no_links
+from catalog import fail_walk, no_links, safe
 
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
 META = re.compile(rb"^guid:\s*([0-9a-fA-F]{32})\s*$", re.M)
@@ -18,17 +18,6 @@ YAML = {".prefab", ".mat", ".asset", ".anim", ".controller", ".overridecontrolle
         ".mask", ".playable", ".physicmaterial", ".physicsmaterial2d"}
 MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif",
          ".tiff", ".fbx", ".obj", ".wav", ".ogg", ".mp3"}
-
-
-def confined(root, path):
-    if not path.resolve().is_relative_to(root):
-        raise ValueError("Path escapes local root")
-    for p in (path, *path.parents):
-        if p == root:
-            break
-        if not no_links(p):
-            raise ValueError("Linked path is unsupported")
-    return path
 
 
 def pathname(raw):
@@ -152,7 +141,7 @@ def package_path(booth, filename):
     package = Path(filename)
     if not package.is_absolute():
         package = booth / package
-    package = confined(booth, package)
+    package = safe(booth, package)
     relative = package.relative_to(booth)
     if (len(relative.parts) < 2 or not re.fullmatch(r"b[0-9]+", relative.parts[0])
             or package.suffix.lower() != ".unitypackage" or not package.is_file()):
@@ -254,10 +243,10 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
         plan = []
         for guid in sorted(closure, key=lambda g: (entries[g][0].count("/"), entries[g][0])):
             path, meta, asset, tf = entries[guid]
-            dest = confined(unity, unity / path)
+            dest = safe(unity, unity / path)
             if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
                 continue
-            dest_meta = confined(unity, Path(str(dest) + ".meta"))
+            dest_meta = safe(unity, Path(str(dest) + ".meta"))
             existing = guids.get(guid)
             if existing is not None and existing != dest:
                 raise ValueError("GUID already exists at a different path: " + path)

@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import tempfile
 from contextlib import contextmanager
 import errno
@@ -102,6 +101,23 @@ def no_links(path):
     return not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
 
 
+def safe(root, relative):
+    path = root / relative
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("Path outside local root")
+    for part in (path, *path.parents):
+        if not no_links(part):
+            raise ValueError("Link in managed path")
+        if part == root:
+            break
+    return path
+
+
+def request_hash(row):
+    return hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode()).hexdigest()
+
+
 def fail_walk(error):
     raise error
 
@@ -178,14 +194,6 @@ def history_rows(directory):
     return rows
 
 
-def refresh():
-    booth, unity, _vault = paths()
-    data = unity / "Library/KaihenFactory"
-    data.mkdir(parents=True, exist_ok=True)
-    with writer_lock(data / "writer.lock"):
-        refresh_locked(booth, unity, data)
-
-
 def current_results(unity, directory):
     import uuid
     for row in history_rows(directory):
@@ -197,13 +205,7 @@ def current_results(unity, directory):
         meta = Path(str(path) + ".meta")
         sha = None
         for candidate in (path, meta):
-            if not candidate.resolve().is_relative_to(unity):
-                raise ValueError("Unsafe result path")
-            for part in (candidate, *candidate.parents):
-                if part == unity:
-                    break
-                if not no_links(part):
-                    raise ValueError("Link in result path")
+            safe(unity, candidate)
         if row.get("output_prefab_path") == relative and path.is_file() and meta.is_file():
             match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta.read_text(encoding="utf-8"), re.M)
             if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
@@ -220,8 +222,7 @@ def refresh_locked(booth, unity, data):
             raise ValueError("Unsafe history root")
         requests = history_rows(local / "requests")
         ndjson(sources / "requests.ndjson", [
-            {**row, "request_hash": hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True,
-              separators=(",", ":")).encode()).hexdigest()} for row in requests
+            {**row, "request_hash": request_hash(row)} for row in requests
         ])
         ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
         ndjson(sources / "events.ndjson", history_rows(local / "events"))
@@ -238,17 +239,19 @@ def refresh_locked(booth, unity, data):
         if not result.success:
             raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
         import duckdb
-        with duckdb.connect(str(data / "kaihen.duckdb"), read_only=True) as db:
-            cursor = db.execute("""
-                select p.*, coalesce(n.package_count, 0) as package_count
-                from main.mart_products p
-                left join (select product_key, count(*) as package_count
-                           from main.mart_unitypackages group by product_key) n using (product_key)
-                order by p.product_key
-            """)
+        with duckdb.connect(str(data / "kaihen.duckdb")) as db:
+            # The retired table was a derived dbt projection of the same inputs.
+            # Drop only after the replacement models have completed successfully.
+            db.execute("drop table if exists main.mart_unitypackages")
+            cursor = db.execute("select * exclude (packages) from main.mart_products order by product_key")
             names = [column[0] for column in cursor.description]
             products = [dict(zip(names, row)) for row in cursor.fetchall()]
-            cursor = db.execute("select product_key, source, sha256, prefabs, inspection_error from main.mart_unitypackages order by product_key, source")
+            cursor = db.execute("""
+                select p.product_key, pkg.source as source, pkg.sha256 as sha256,
+                    pkg.prefabs as prefabs, pkg.inspection_error as inspection_error
+                from main.mart_products p, unnest(p.packages) as t(pkg)
+                order by p.product_key, pkg.source
+            """)
             names = [column[0] for column in cursor.description]
             packages = [dict(zip(names, row)) for row in cursor.fetchall()]
             cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
@@ -263,13 +266,3 @@ def refresh_locked(booth, unity, data):
         ).encode())
         print(f"done: {len(products)} saved folders")
 
-
-if __name__ == "__main__":
-    try:
-        refresh()
-    except WriterBusy:
-        print("blocked: another local writer holds the lock", file=sys.stderr)
-        raise SystemExit(75)
-    except Exception as exc:
-        print(f"stopped: {exc}", file=sys.stderr)
-        raise SystemExit(1)
