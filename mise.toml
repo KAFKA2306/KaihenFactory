@@ -24,29 +24,25 @@ description = "KaihenFactoryの衣装選択画面を開く"
 run = "cargo run --release"
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
-[tasks.open-booth-library]
-description = "ブラウザでBOOTHの購入済み商品一覧を開く"
-run = "{{ vars.uv_run }} {{ vars.cli }} booth"
-
 [tasks.refresh-catalog]
 description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} sync"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} refresh-catalog"
 
 [tasks.create-avatar]
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }}"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
 
 [tasks.cancel-avatar-request]
 description = "まだ作っていないAvatarの改変予約を取り消す"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"
 
 [tasks.import-unitypackage]
 description = "unitypackageのPrefab一覧を見る。GUID指定時はそのPrefabと依存資産を取り込む"
-run = "{{ vars.uv_run }} {{ vars.cli }} import"
+run = "{{ vars.uv_run }} {{ vars.cli }} import-unitypackage"
 
 [tasks.update-kaihenfactory-package]
 description = "Unityを閉じた状態でKaihenFactoryのUnity拡張と必要なVPMパッケージを更新する"
-run = "{{ vars.uv_run }} {{ vars.cli }} install"
+run = "{{ vars.uv_run }} {{ vars.cli }} update-kaihenfactory-package"
 
 [tasks.check-setup]
 description = "設定・Unity Editor・VPMパッケージの不足を調べる（変更なし）"
