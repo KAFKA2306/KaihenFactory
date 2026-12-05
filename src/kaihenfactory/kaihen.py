@@ -1028,57 +1028,8 @@ def vault(unity, target, documents):
     save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
-def check_setup():
-    """Read local prerequisites without starting Unity, resolving packages or writing a database."""
-    import shutil
-    failed = False
-    for name in ("git", "mise", "uv", "cargo", "vrc-get"):
-        available = shutil.which(name) is not None
-        print(f"{name}: {'OK' if available else '未検出（PATHを確認）'}")
-        failed |= not available
-    try:
-        booth, unity, db_dir, target = paths(create=False)
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"保存先・Unityプロジェクト: {type(exc).__name__}: {exc}")
-        print("初回はアプリで保存先を指定してください。未生成なら mise run refresh-catalog")
-        return False
-    print("BOOTH保存先・Unityプロジェクト: OK")
-    try:
-        editor(unity)
-        print("Unity Editor: OK")
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"Unity Editor: {exc}")
-        failed = True
-    if (unity / "Temp/UnityLockfile").exists():
-        print("UnityLockfile: あり（Unityが開いているか確認）")
-    try:
-        expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
-        missing = vpm_missing(unity, expected, read_json(safe(unity, "Packages/vpm-manifest.json")))
-        for package in missing:
-            print("VPM 要確認: " + package)
-        if not missing:
-            print("VPM: OK")
-        failed |= bool(missing)
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        print(f"VPM manifest: {exc}")
-        failed = True
-    for label, path in (
-        ("処理中断記録", unity / "Library/KaihenFactory/active-attempt.json"),
-        ("Unity Batchmodeログ", unity / "Library/KaihenFactory/unity.log"),
-        ("dbtログ", db_dir / "logs/dbt.log"),
-        ("DuckDB", db_dir / "kaihen.duckdb"),
-        ("Vault目次", target / "index.md"),
-        ("前回のCLI失敗ログ", ROOT / "logs/last-failed-task.log"),
-    ):
-        print(f"{label}: {'あり' if path.is_file() else 'なし'}")
-    print("要確認あり" if failed else "基本設定・依存: OK（改変やUploadの成功は未確認）")
-    return not failed
-
-
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["check-setup"]:
-            raise SystemExit(0 if check_setup() else 1)
         args = sys.argv[1:]
         review = args == ["create-avatar", "--review"]
         if review:
@@ -1094,12 +1045,6 @@ if __name__ == "__main__":
                     raise ValueError("Usage: mise run import-unitypackage -- PACKAGE [PREFAB_GUID]")
                 import_prefab(booth, unity, data, *args[1:])
                 raise SystemExit(0)
-            if args == ["update-kaihenfactory-package"]:
-                if (unity / "Temp/UnityLockfile").exists():
-                    raise ValueError("Close Unity Editor first")
-                deploy(unity, data)
-                print("done: local Unity extension installed")
-                raise SystemExit(0)
             if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancel_pending(unity, data, args[1])
             elif args not in (["create-avatar"], ["refresh-catalog"]):
@@ -1108,10 +1053,11 @@ if __name__ == "__main__":
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
-                    resolve_vpm(unity)
+                    editor(unity)
+                    deploy(unity, data)
                 except (OSError, ValueError, RuntimeError) as exc:
                     # The published catalog remains usable even if Unity preparation fails.
-                    print(f"stopped: VPM依存の復元: {exc}", file=sys.stderr, flush=True)
+                    print(f"stopped: Unity・VPMの準備: {exc}", file=sys.stderr, flush=True)
                     ok = False
             if review and ok:
                 try:
