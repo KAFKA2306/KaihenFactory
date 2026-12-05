@@ -22,13 +22,12 @@ def read_json(path):
 
 
 def write_atomic(path, data):
-    """Publish bytes or chunks and return their SHA-256 without rereading the output."""
+    """Publish bytes or chunks; return the streamed content's SHA-256."""
     checksum = None
     if isinstance(data, bytes):
-        content_hash = hashlib.sha256(data).digest()
         if (path.is_file() and path.stat().st_size == len(data)
-            and hash_file(path) == content_hash):
-            return content_hash.hex()
+            and hash_file(path) == hashlib.sha256(data).digest()):
+            return
         chunks = (data,)
     else:
         chunks = data
@@ -49,7 +48,7 @@ def write_atomic(path, data):
                     return content_hash.hex()
             os.fsync(stream.fileno())
         os.replace(name, path)
-        return content_hash.hex()
+        return content_hash.hex() if checksum is not None else None
     finally:
         Path(name).unlink(missing_ok=True)
 
