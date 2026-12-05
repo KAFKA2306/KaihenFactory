@@ -1,5 +1,7 @@
 # KaihenFactory
 
+![KaihenFactory：Unityを開かずにコーデを選び、まとめて改変する](docs/key-visual.webp)
+
 **Unityを開かずに、次のコーデを選ぶ。**
 
 BOOTHで買ったアバターや衣装、髪型、アクセサリーを画像で選び、まとめて改変するVRChat向けのツールです。選んだコーデのPrefab生成とアップロード設定を一括で行います。購入資産や改変履歴は端末内に保存します。
