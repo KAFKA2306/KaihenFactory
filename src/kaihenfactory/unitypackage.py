@@ -8,8 +8,6 @@ import tarfile
 import tempfile
 from contextlib import ExitStack
 
-from catalog import fail_walk, no_links, safe
-
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
 META = re.compile(rb"^guid:\s*([0-9a-fA-F]{32})\s*$", re.M)
 BUILTIN = {"0" * 32, "0000000000000000e000000000000000",
@@ -18,6 +16,26 @@ YAML = {".prefab", ".mat", ".asset", ".anim", ".controller", ".overridecontrolle
         ".mask", ".playable", ".physicmaterial", ".physicsmaterial2d"}
 MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif",
          ".tiff", ".fbx", ".obj", ".wav", ".ogg", ".mp3"}
+
+
+def no_links(path):
+    return not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
+
+
+def safe(root, relative):
+    path = root / relative
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("Path outside local root")
+    for part in (path, *path.parents):
+        if not no_links(part):
+            raise ValueError("Link in managed path")
+        if part == root:
+            break
+    return path
+
+
+def fail_walk(error):
+    raise error
 
 
 def pathname(raw):
