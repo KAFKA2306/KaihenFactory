@@ -21,13 +21,13 @@ mise run select
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
-改変履歴やアップロード状況はObsidianで見られます。改変に失敗した選択は「Avatar status」に停止理由を表示します。原因を解消して「Run pending selections」で再実行できます。中断後も、Unityが保存した完了記録とPrefab・CAU設定・各metaが一致すれば既存成果を再利用します。一致しない部分出力は上書きせず停止します。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
+改変履歴やアップロード状況はObsidianで見られます。同期時に、Upload記録とUnityが取得したプロジェクト内の参照ファイル・meta・パッケージmanifestを照合します。変更や旧記録・外部依存による根拠不足は「upload_review_required」と表示し、自動選択対象から除外します。依存資産の変更後はsyncで更新し、実際のUpload内容を確認してください。Build時だけ生成される依存やプロジェクト外の資産は追跡対象外です。改変に失敗した選択は「Avatar status」に停止理由を表示します。原因を解消して「Run pending selections」で再実行できます。中断後も、Unityが保存した完了記録とPrefab・CAU設定・各metaが一致すれば既存成果を再利用します。一致しない部分出力は上書きせず停止します。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
 
 ## 対応範囲
 
 開発中です。現在の実装は、対応衣装を使ったWindows向けの新規非公開アバターが対象です。Prefab Variantの作成、CAU設定の作成と未完了分の一括選択、アップロード結果の記録（自動記録はCAU 0.3.12のみ）を実装しています。Unityでの実動作はまだ確認できていません。
 
-選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、依存資産の変更追跡、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
+選択していないパッケージからの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバターの更新、他プラットフォーム、他のCAU版での自動記録、コーデ提案、VPM配布は未実装です。BOOTHの購入記録・商品IDは未確認です。ZIPは展開しません。
 
 標準調整は既存設定を優先し、不足時だけLight Limit ChangerのPrefab、Floor Adjusterの高さ0の初期マーカー、AAO Trace and Optimize、LAC Texture Compressorの既定コンポーネントを派生Prefabに追加します。足元の高さ・圧縮後の見た目はUpload前に確認してください。対応版の根拠は[LLC](https://github.com/Azukimochi/LightLimitChangerForMA/tree/c97c7f7c7b28a873ba1b3453e341f124fb73cf39)、[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster/blob/v1.1.2/Editor/Util.cs)、[AAO](https://github.com/anatawa12/AvatarOptimizer/blob/v1.9.20/Runtime/TraceAndOptimize.cs)、[LAC](https://github.com/Limitex/avatar-compressor/blob/v0.9.0/Runtime/Components/TextureCompressor.cs)です。
 
