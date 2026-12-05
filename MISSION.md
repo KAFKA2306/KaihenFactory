@@ -6,7 +6,7 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した衣装
 
 ### 1. dbt台帳生成
 
-利用者は `BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` を設定する。VPMの標準CLIは `vrc-get` とし、Avatarsプロジェクトの `Packages/vpm-manifest.json` を依存関係の正本とする。`UNITY_PROJECT_ROOT` で `vrc-get install com.kaihenfactory.avatar` によりKaihenFactoryを導入する（配布時にVPM repositoryを登録）。`vrc-get resolve` で依存関係を解決し、`mise run kaihen` から以下の資産を取得してdbt + DuckDBで台帳を更新する。
+利用者は `BOOTH_ROOT`、`UNITY_PROJECT_ROOT`、`OBSIDIAN_VAULT_PATH` にそれぞれのルートの絶対パスを設定する。VPMの標準CLIは `vrc-get` とし、Avatarsプロジェクトの `Packages/vpm-manifest.json` を依存関係の正本とする。`UNITY_PROJECT_ROOT` で `vrc-get install com.kaihenfactory.avatar` によりKaihenFactoryを導入する（配布時にVPM repositoryを登録）。`vrc-get resolve` で依存関係を解決し、`mise run kaihen` から以下の資産を取得してdbt + DuckDBで台帳を更新する。
 
 - `BOOTH_ROOT/`：購入商品、商品説明、.unitypackage、pathname、GUID、依存参照。
 - `UNITY_PROJECT_ROOT/Assets/`：.meta、Prefab、Scene、Material、Texture、VRC Avatar Descriptor、Prefabの継承元とserialized reference。
@@ -82,7 +82,7 @@ dbtで選択と台帳を結合し、衣装適用前のPrefab Variant GUIDからP
 
 構造化された指定をdbtの `mart_avatar_prefab_variants`、`mart_clothing`、`mart_combinations` に結合し、適用可能な候補を取得する。指定条件を満たす候補が不足する場合は、不足条件と追加購入品・費用を表示する。候補ごとに衣装適用前のPrefab Variantと衣装の画像、変更値、適用方法、追加購入費を提示する。利用者が採用した候補は工程2と同じ選択のIDで工程3〜5へ渡す。
 
-指定値、参考画像への参照、必要時の自由記述、選択結果を `OBSIDIAN_VAULT_PATH/KaihenFactory/wiki/requests/<request_id>.md` に保存する。通常の選択・絞り込み・値指定・Prefab生成はLLM呼び出し0回で完結する。
+指定値、参考画像への参照、必要時の自由記述、選択結果を `OBSIDIAN_VAULT_PATH/wiki/requests/<request_id>.md` に保存する。通常の選択・絞り込み・値指定・Prefab生成はLLM呼び出し0回で完結する。
 
 例：アバター = Milltina、衣装 = 所有する黒いワンピース、髪のMaterialのColor = 白を選択し、対応Prefabと変更値を確定してCAU Uploadまで進める。
 
@@ -117,13 +117,15 @@ VRChat SDK・Unity・dbt・VPM・CAU・Obsidian・OKFの公式用語を優先す
 | Unity | `Library/KaihenFactory/upload-request.json` | Batchmode入力 |
 | Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/checkpoints/<selection_id>/` | 実行結果と復元用資産 |
 | Unity | `Assets/OutfitRetargetingSystem/Editor/`、`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/` | MochiFitter config |
-| Vault | `OBSIDIAN_VAULT_PATH/KaihenFactory/` | Obsidian / OKF v0.3のKnowledge Bundle |
+| Vault | `OBSIDIAN_VAULT_PATH` | Obsidianで開くVaultの絶対パス、OKF v0.3のbundle root |
 
 VPMパッケージの導入・更新とUnityの書き込みを直列化し、認可済みの版をvrc-getで導入する。UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版はavatars2509の2022.3.22f1とする。VaultはKafstylerのKnowledge Compiler / OKF、dbtの変換は公式のモデル構成に従う。
 
 ## Vault
 
-`OBSIDIAN_VAULT_PATH/KaihenFactory/` をKnowledge CompilerのVault rootとし、OKF v0.3に従う。
+`OBSIDIAN_VAULT_PATH` はObsidianで開くVaultそのものの絶対パスとする。Vault名の初期値は `KaihenFactory`。利用者は保存先を選び、そのフォルダをObsidianで開く。Knowledge CompilerのVault rootとOKF v0.3のbundle rootも同じパスとする。
+
+例：`D:\Vaults\KaihenFactory` を `OBSIDIAN_VAULT_PATH` に設定し、Obsidianで同じフォルダを開く。
 
 ```text
 KaihenFactory/
@@ -167,7 +169,7 @@ KaihenFactory/
 
 dbtは採用済み選択を入力として `mart_uploads` を生成する。Prefab・CAU・Uploadの結果は既存の実行結果を選択のIDで参照する。Vaultは利用者の意図と選択、BOOTH・Unityは資産、実行元の結果は実行事実の正本とする。
 
-Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_PATH/KaihenFactory"`、検索は `mise run vault-query QUERY --vault "$OBSIDIAN_VAULT_PATH/KaihenFactory" --json` を用いる。構造は[Knowledge Compiler採用版](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)と[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)に従う。
+Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_PATH"`、検索は `mise run vault-query QUERY --vault "$OBSIDIAN_VAULT_PATH" --json` を用いる。構造は[Knowledge Compiler採用版](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)と[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)に従う。
 
 ### 人間向けView
 
