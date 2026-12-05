@@ -33,6 +33,8 @@ Characterは商品が対応するAvatarの種類、BaseModelは購入元のPrefa
 
 `mart_modified_bases` と `mart_combinations` を表示し、利用者がModifiedBaseAvatarとClothingの組み合わせを選択する。対象Platform、Look、新規Avatarまたは既存のBlueprint ID、Visibilityを指定する。複数の組み合わせを順次実行できる。
 
+選択内容は `wiki/requests/<request_id>.md` に保存し、各組み合わせに選択IDを付与する。
+
 到達状態：選択したModifiedBaseAvatar GUIDとClothing候補ID、指定内容が一つの選択IDに結び付く。
 
 ### 3. Prefabと.unitypackageの特定
@@ -71,7 +73,7 @@ Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>
 
 ### 6. 要望による組み合わせの選定
 
-利用者は `mise run kaihen` の要望入力から、Avatarの見た目、着用したいClothing、色、用途などを自然言語で指定し、必要に応じて参考画像のパスを指定する。指定内容と参考画像への参照を `OBSIDIAN_VAULT_PATH/KaihenFactory/requests/<request_id>.md` に保存する。
+利用者は `mise run kaihen` の要望入力から、Avatarの見た目、着用したいClothing、色、用途などを自然言語で指定し、必要に応じて参考画像のパスを指定する。指定内容と参考画像への参照を `OBSIDIAN_VAULT_PATH/KaihenFactory/wiki/requests/<request_id>.md` に保存する。
 
 1. AIが要望を、Character、ModifiedBaseAvatar、Clothing、Material・Texture・BlendShapes・Togglesの変更値、Platform、購入予算の指定条件と希望条件に変換する。
 2. dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations` を検索し、指定条件を満たす所有資産の組み合わせを取得する。商品説明・対応Character・Prefab・Material等の実データに基づき、AIが希望条件に合う候補を選ぶ。候補が不足する場合は未充足の条件と必要な追加購入品を表示する。
@@ -108,9 +110,48 @@ Vaultの要望、採用・却下・修正と、dbtの所有資産・互換性、
 | Unity | `Library/KaihenFactory/dressup-job.json` | Batchmode入力 |
 | Unity | `.kaihenfactory/results/<job_id>.json`、`.kaihenfactory/checkpoints/<job_id>/` | 実行結果と復元用資産 |
 | Unity | `Assets/OutfitRetargetingSystem/Editor/`、`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/` | MochiFitter config |
-| Vault | `OBSIDIAN_VAULT_PATH/KaihenFactory/index.md`、`log.md`、同ディレクトリのノート | Obsidian / OKF v0.3、要望・選択・参考資料・知見 |
+| Vault | `OBSIDIAN_VAULT_PATH/KaihenFactory/` | Obsidian / OKF v0.3のKnowledge Bundle |
 
 UnityはProjectVersion.txtとVRChat SDKの対応版に従う。初期対応版はavatars2509の2022.3.22f1とする。VaultはKafstylerのKnowledge Compiler / OKF、dbtの変換は公式のモデル構成に従う。
+
+## Vault
+
+`OBSIDIAN_VAULT_PATH/KaihenFactory/` をKnowledge CompilerのVault rootとし、OKF v0.3に従う。
+
+```text
+KaihenFactory/
+├── index.md
+├── log.md
+├── raw/
+│   └── requests/
+│       └── <request_id>/
+│           └── <reference_image>
+└── wiki/
+    ├── index.md
+    ├── preferences.md
+    ├── requests/
+    │   ├── index.md
+    │   └── <request_id>.md
+    └── knowledge/
+        ├── index.md
+        └── <topic-slug>.md
+```
+
+| ファイル | 保持する内容 |
+| --- | --- |
+| `index.md` | `okf_version: "0.3"`、title、description、wikiへの相対リンク |
+| `log.md` | 知識の追加・訂正履歴 |
+| `raw/requests/<request_id>/` | 利用者が登録した参考画像の原本。登録画像がある場合に作成 |
+| `wiki/preferences.md` | 利用者が指定・承認したCharacter、Clothing、配色、用途、購入予算、提案頻度・探索範囲 |
+| `wiki/requests/<request_id>.md` | 1件の要望・手動選択・定期提案、参考画像への相対リンク、候補、採用・却下・修正、選択ID |
+| `wiki/knowledge/<topic-slug>.md` | 再利用する衣装適用・改変・修復の知見と出典。必要な知見ごとに作成 |
+| `wiki/**/index.md` | 配下のノートへの相対リンクを機械生成 |
+
+ノートはYAML frontmatterに `type` と `title` を持つ。要望ノートは `type: Avatar Customization Request` とし、`x-kaihen-request-id`、`x-kaihen-origin`（manual / request / scheduled）、`x-kaihen-selections` を保持する。選択の各要素は `selection_id`、`modified_base_guid`、`clothing_candidate_id`、`look`、`platforms`、`upload_mode`（new / update）、`upload_target_id`、`visibility`、`overrides`、`decision`（proposed / accepted / rejected）を持つ。変更値は `overrides` に対象GUID・fileID・serialized property pathと値を記録する。新規Avatarのupload_target_idは登録前までNULLとし、既存Avatar更新時は対象UploadTargetを指定する。
+
+dbtは採用済み選択を入力として `mart_jobs` を生成する。Prefab・CAU・Uploadの結果は既存の実行結果を選択IDで参照する。Vaultは利用者の意図と選択、BOOTH・Unityは資産、実行元の結果は実行事実の正本とする。
+
+Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_PATH/KaihenFactory"`、検索は `mise run vault-query QUERY --vault "$OBSIDIAN_VAULT_PATH/KaihenFactory" --json` を用いる。構造は[Knowledge Compiler採用版](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)と[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)に従う。
 
 ## 原典
 
