@@ -152,12 +152,40 @@ def extract(booth, sources):
     ndjson(sources / "packages.ndjson", packages)
 
 
+def history_rows(directory):
+    if not directory.exists():
+        return []
+    if not no_links(directory) or not directory.is_dir():
+        raise ValueError("Unsafe history directory")
+    rows = []
+    for path in sorted(directory.glob("*.json")):
+        if not no_links(path) or not path.is_file():
+            raise ValueError("Unsafe history file")
+        rows.append(read_json(path))
+    return rows
+
+
 def refresh():
     booth, unity, _vault = paths()
     data = unity / "Library/KaihenFactory"
     data.mkdir(parents=True, exist_ok=True)
     with writer_lock(data / "writer.lock"):
-        extract(booth, data / "sources")
+        refresh_locked(booth, unity, data)
+
+
+def refresh_locked(booth, unity, data):
+        sources = data / "sources"
+        extract(booth, sources)
+        local = unity / ".kaihenfactory"
+        if not no_links(local):
+            raise ValueError("Unsafe history root")
+        requests = history_rows(local / "requests")
+        ndjson(sources / "requests.ndjson", [
+            {**row, "request_hash": hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True,
+              separators=(",", ":")).encode()).hexdigest()} for row in requests
+        ])
+        ndjson(sources / "results.ndjson", history_rows(local / "results"))
+        ndjson(sources / "events.ndjson", history_rows(local / "events"))
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(data / "target")
@@ -181,8 +209,11 @@ def refresh():
             """)
             names = [column[0] for column in cursor.description]
             products = [dict(zip(names, row)) for row in cursor.fetchall()]
+            cursor = db.execute("select * from main.mart_uploads order by selection_id, platform")
+            names = [column[0] for column in cursor.description]
+            uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
         write_atomic(data / "catalog.json", json.dumps(
-            {"schema_version": 1, "products": products},
+            {"schema_version": 1, "products": products, "uploads": uploads},
             ensure_ascii=False, sort_keys=True, indent=2,
         ).encode())
         print(f"done: {len(products)} saved folders")

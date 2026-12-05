@@ -206,13 +206,39 @@ def run(unity, data):
     return not failed
 
 
+def vault(unity, target, data):
+    import duckdb
+    owner = safe(target, ".kaihenfactory-vault.json")
+    previous = read_json(owner) if owner.exists() else None
+    if previous is None and ((target / "index.md").exists() or (target / "wiki").exists()):
+        raise ValueError("Unowned Vault; choose an empty Vault")
+    if previous is not None and previous.get("unity_project_root") != str(unity):
+        raise ValueError("Vault belongs to a different Unity project")
+    old = previous.get("files", {}) if previous else {}
+    with duckdb.connect(str(data / "kaihen.duckdb"), read_only=True) as db:
+        documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
+    for relative in old.keys() | documents.keys():
+        path = safe(target, relative)
+        if path.exists() and (relative not in old or digest(path.read_bytes()) != old[relative]):
+            raise ValueError("Unowned or modified Vault file; preserve it")
+    for relative, text in documents.items():
+        write_atomic(safe(target, relative), text.encode())
+    for relative in old.keys() - documents.keys():
+        safe(target, relative).unlink(missing_ok=True)
+    save(owner, {"unity_project_root": str(unity),
+                 "files": {relative: digest(text.encode()) for relative, text in documents.items()}})
+
+
 if __name__ == "__main__":
     try:
-        _, unity, _ = paths()
+        from catalog import refresh_locked
+        booth, unity, target = paths()
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
-            ok = run(unity, data)
+            ok = True if sys.argv[1:] == ['vault'] else run(unity, data)
+            refresh_locked(booth, unity, data)
+            vault(unity, target, data)
         raise SystemExit(0 if ok else 1)
     except WriterBusy:
         print("blocked: another local writer holds the lock", file=sys.stderr)

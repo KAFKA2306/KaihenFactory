@@ -16,6 +16,7 @@ struct Product {
 #[derive(Deserialize)]
 struct Catalog {
     products: Vec<Product>,
+    #[serde(default)] uploads: Vec<Value>,
 }
 
 fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> {
@@ -36,6 +37,7 @@ struct App {
     config_error: bool,
     paths: [String; 3],
     products: Vec<Product>,
+    uploads: Vec<Value>,
     child: Option<Child>,
     ready: bool,
     retry_at: Option<Instant>,
@@ -65,7 +67,7 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], child: None,
+        let mut app = Self { root, config, config_error, paths, products: vec![], uploads: vec![], child: None,
             ready: false, retry_at: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
@@ -80,6 +82,7 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.products = c.products;
+        self.uploads = c.uploads;
         self.avatar = None;
         self.items.clear();
         self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
@@ -163,6 +166,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("KaihenFactory");
             ui.label(&self.status);
+            if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
+            ui.label(format!("CAU registered: {} | Upload not yet verified", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count()));
             ui.add_enabled_ui(self.child.is_none() && !self.config_error, |ui| {
                 for i in 0..3 {
                     ui.horizontal(|ui| {
@@ -172,7 +177,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.ready = false;
+                                self.products.clear(); self.uploads.clear(); self.ready = false;
                                 self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
                             }
                         }
