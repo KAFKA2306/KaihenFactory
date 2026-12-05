@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 from contextlib import contextmanager
+import errno
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +63,10 @@ def paths():
     return values
 
 
+class WriterBusy(Exception):
+    pass
+
+
 @contextmanager
 def writer_lock(path):
     with path.open("a+b") as stream:
@@ -71,10 +76,18 @@ def writer_lock(path):
                 stream.write(b"\0")
                 stream.flush()
             stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise WriterBusy from exc
+                raise
         else:
             import fcntl
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise WriterBusy from exc
         try:
             yield
         finally:
@@ -178,6 +191,9 @@ def refresh():
 if __name__ == "__main__":
     try:
         refresh()
+    except WriterBusy:
+        print("blocked: another local writer holds the lock", file=sys.stderr)
+        raise SystemExit(75)
     except Exception as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         raise SystemExit(1)

@@ -1,7 +1,7 @@
 use eframe::egui;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::{Path, PathBuf}, process::{Child, Command}, time::Duration};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::{Child, Command}, time::{Duration, Instant}};
 
 const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
 
@@ -38,6 +38,7 @@ struct App {
     products: Vec<Product>,
     child: Option<Child>,
     ready: bool,
+    retry_at: Option<Instant>,
     status: String,
     search: String,
     avatar: Option<String>,
@@ -55,14 +56,14 @@ impl App {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
                 json!({"paths": {}, "preferences": {"platforms": ["windows"], "visibility": "private", "budget": 0},
-                       "proposal": {"budget": 0}, "packages": {"allow_install": false}}),
+                       "proposal": {}, "packages": {"allow_install": false}, "local_ai": {"endpoint": null, "model": null, "supports_images": false, "max_calls": 0}}),
                 false, String::new()
             ),
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, products: vec![], child: None,
-            ready: false, status, search: String::new(), avatar: None, items: vec![], name: String::new() };
+            ready: false, retry_at: None, status, search: String::new(), avatar: None, items: vec![], name: String::new() };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -84,11 +85,12 @@ impl App {
     fn refresh(&mut self) -> Result<(), String> {
         if self.config_error || self.child.is_some() { return Err("Cannot refresh now".into()); }
         self.ready = false;
+        self.retry_at = None;
         self.config["paths"] = json!({
             "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1], "OBSIDIAN_VAULT_ROOT": self.paths[2]
         });
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
-        self.child = Some(Command::new("mise").args(["run", "dbt"]).current_dir(&self.root)
+        self.child = Some(Command::new("mise").args(["run", "sync"]).current_dir(&self.root)
             .spawn().map_err(|e| format!("Cannot start mise: {e}"))?);
         self.status = "Refreshing local catalog...".into();
         Ok(())
@@ -127,11 +129,19 @@ impl eframe::App for App {
                             Ok(()) => { self.ready = true; self.status = format!("{} folders", self.products.len()); }
                             Err(e) => self.status = e,
                         }
+                    } else if status.code() == Some(75) {
+                        self.status = "Another local process is writing; retrying...".into();
+                        self.retry_at = Some(Instant::now() + Duration::from_secs(2));
                     } else { self.status = format!("Refresh stopped ({status}); see local terminal."); }
                 }
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(300)),
                 Err(e) => { self.status = e.to_string(); }
             }
+        }
+        if let Some(at) = self.retry_at {
+            if self.child.is_none() && Instant::now() >= at {
+                if let Err(e) = self.refresh() { self.status = e; }
+            } else { ctx.request_repaint_after(Duration::from_millis(300)); }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("KaihenFactory");
@@ -143,6 +153,7 @@ impl eframe::App for App {
                         ui.label(if self.paths[i].is_empty() { "Not selected" } else { &self.paths[i] });
                         if ui.button("Choose").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                self.retry_at = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.products.clear(); self.ready = false;
                                 self.avatar = None; self.items.clear();
