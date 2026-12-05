@@ -584,7 +584,7 @@ impl App {
         self.items.clear();
         self.selections.retain(|key, _| key == avatar);
         self.compatible = false;
-        Ok(format!("Saved selection {id}"))
+        Ok(format!("改変予約を保存しました: {id}"))
     }
 }
 
@@ -953,7 +953,7 @@ impl eframe::App for App {
                 let source = self.selection_source();
                 let preview = source == Some("structural_preview");
                 if preview {
-                    ui.label("試着では衣装の骨格を合わせます。見た目の適合はUnityで確認してください。");
+                    ui.colored_label(egui::Color32::from_rgb(153, 75, 0), "対応未確認：この衣装は選択したアバター向けと確認されていません。試着が失敗する場合や、見た目が崩れる場合があります。");
                 } else if source.is_none() {
                     let missing = usize::from(!avatar_selected)
                         + self.items.iter().filter(|key| !self.selections.contains_key(*key)).count();
@@ -963,22 +963,25 @@ impl eframe::App for App {
                         ui.label("対応衣装か確認してください。未確認の組み合わせは、パッケージ内Prefabを選ぶと試着できます。");
                     }
                 }
+                if self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped"))) {
+                    ui.label("未生成の予約が残っています。置き換える場合は下の「改変・アップロード状況」で不要な予約を取り消してください。");
+                }
                 ui.horizontal_wrapped(|ui| {
                     let label = if avatar_only { "アバターを改変する" }
-                        else if preview { "試着を作成する" } else { "コーデを改変する" };
+                        else if preview { "対応未確認の試着を作成する" } else { "コーデを改変する" };
                     if ui.add_enabled(source.is_some(), egui::Button::new(label))
                         .on_hover_text("このコーデを保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。").clicked() {
                         match self.save_selection() {
                             Ok(saved) => {
                                 self.status = match self.start_task("create-avatar", &["--", "--review"]) {
-                                    Ok(()) => format!("{saved}; Running Unity..."),
+                                    Ok(()) => format!("{saved}。改変を実行中"),
                                     Err(e) => format!("{saved}; 改変を開始できませんでした。「保存済みの改変を再開」で再開してください。{e}"),
                                 };
                             }
                             Err(e) => self.status = e,
                         }
                     }
-                    if ui.add_enabled(self.selection_source().is_some(), egui::Button::new("追加のみ"))
+                    if ui.add_enabled(self.selection_source().is_some(), egui::Button::new(if preview { "対応未確認の試着を予約する" } else { "追加のみ" }))
                         .on_hover_text("続けて別のコーデを選ぶ場合に使います。").clicked() {
                         self.status = match self.save_selection() { Ok(saved) => saved, Err(e) => e };
                     }
@@ -987,7 +990,7 @@ impl eframe::App for App {
             if ui.add_enabled(self.ready, egui::Button::new("保存済みの改変を再開"))
                 .on_hover_text("未処理のコーデを改変し、未アップロードの設定があればUnityを開きます。").clicked() {
                 match self.start_task("create-avatar", &["--", "--review"]) {
-                    Ok(()) => { self.status = "Running Unity...".into(); }
+                    Ok(()) => { self.status = "改変を実行中".into(); }
                     Err(e) => self.status = e.to_string(),
                 }
             }
@@ -1018,7 +1021,7 @@ impl eframe::App for App {
             });
             if let Some(id) = cancel_requested {
                 match self.start_task("cancel-avatar-request", &["--", id.as_str()]) {
-                    Ok(()) => { self.status = "Cancelling selection...".into(); }
+                    Ok(()) => { self.status = "改変予約を取り消し中".into(); }
                     Err(e) => self.status = e,
                 }
             }
@@ -1227,7 +1230,23 @@ fn install_japanese_font(ctx: &egui::Context) -> bool {
 }
 
 fn main() -> eframe::Result<()> {
-    let root = std::env::current_dir().expect("Run from the source checkout with mise");
+    let root = std::env::current_dir().expect("miseから起動してください");
+    // The OS releases this lock on exit, including after a crash.
+    let lock_dir = root.join(".kaihenfactory");
+    fs::create_dir_all(&lock_dir).expect("GUIロックの保存先を作成できません");
+    let _gui_lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(lock_dir.join("gui.lock")).expect("GUIロックを開けません");
+    match _gui_lock.try_lock() {
+        Ok(()) => (),
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!("KaihenFactoryは既に起動しています。");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("GUIロックの取得に失敗しました: {e}");
+            std::process::exit(1);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
