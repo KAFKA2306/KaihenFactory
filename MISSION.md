@@ -2,7 +2,7 @@
 
 BOOTHで購入したアバター・衣装・髪型・アクセサリーから、画像を見て組み合わせを選ぶだけで、VRChatで使える改変済みアバターを増やせるようにする。所有資産・改変履歴・好みから次の組み合わせも提案する。
 
-この文書と参照先だけで、初見の実装者が空のリポジトリから全機能を実装できることを前提とする。共通規約は[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)。既存の[avatars2509](https://github.com/KAFKA2306/avatars2509)の実績を参照し、利用者ごとの資産と環境に対応し、同等の改変能力を再現する。
+[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
 
 ## 利用者の操作と完成条件
 
@@ -104,25 +104,27 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・各選択�
 
 ### Upload
 
-[Continuous Avatar Uploader](https://github.com/anatawa12/ContinuousAvatarUploader)（`com.anatawa12.continuous-avatar-uploader`）の[AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs)を`Assets/Uploader/`に登録・更新し、avatarName・avatarDescriptor・Platform別の `windows.enabled`、`quest.enabled`、`ios.enabled` を設定する。VisibilityはVRChat SDKのAvatar公開設定に従う。GlobalObjectIdとCAUの参照解決処理で対象を特定する。新規Avatarの初回Variant生成時にだけ継承したPipeline ManagerのBlueprint IDを空にする。発行済みIDをPrefab、CAUの結果、保存済みイベントから照合し、一度発行・保存されたIDを以後のPlatformと再開で保持する。矛盾やID発行後の保存失敗が疑われる場合はContent Managerで対象を確定してから再開する。updateでは選択された既存IDを保持する。同一CAU設定・出力Prefab・Blueprint IDに対する競合する選択は順序を確定する。個別のAvatarUploadSettingを唯一のUpload入力とし、実行ごとのグループは生成しない。Unityの `Tools > KaihenFactory > Select pending CAU settings` は、既存catalog.jsonのWindows・cau_registered行から、結果・Prefab・CAU設定の対応が取れるものだけをProjectで複数選択する。履歴がカタログより新しい場合は再同期を求める。利用者は[CAUの標準複数選択Inspector](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/AvatarUploadSettingEditor.cs)の `Upload N Avatars` または `Upload This Avatar` で開始する。CAUの実際の対象（既存の一時設定を含む）と結果不明のUploadを確認してから再開する。既存のグループ資産と過去の結果は削除・変更しない。
+CAUの [AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs) を `Assets/Uploader/` に登録・更新する。対象DescriptorをGlobalObjectIdとCAUの参照解決で特定し、名称・指定Platform・公開設定を反映する。Blueprint IDを空にするのは新規Variantの初回生成時のみ。更新・再開・別Platformでは確定済みIDを保持し、発行・保存が不明ならContent Managerで照合する。同一設定・出力・Blueprint IDへの競合は直列化する。個別CAU設定を唯一のUpload入力とし、グループを生成しない。既存グループは保全する。`Tools > KaihenFactory > Select pending CAU settings` は最新台帳の未完了行と実際の設定・Prefabを照合して選択する。履歴が新しければ再同期する。利用者は[CAUの複数選択Inspector](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/AvatarUploadSettingEditor.cs)から開始し、一時設定を含む実対象と結果不明のUploadを確認して再開する。
 
 描画が必要な操作は対話型Unity Editorで行う。Prefabを新規Instantiateした隔離Previewで正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを確認する。SDKのValidations・Auto Fix・Build & TestおよびGesture Managerを利用する。単一出力Prefabに対するNDMF等の非破壊ビルド時変換を基本とする。導入版で単一Prefabから複数PlatformへのUploadが成立しない場合は別選択に分け、同一Avatarの更新は確定済みBlueprint IDを引き継ぐ。必要な変換は導入済みツールへ委譲する。Previewは必要なものだけ `.kaihenfactory/previews/<selection_id>/` に保存し、実際の出力GUID・Platformと対応付ける。
 
-[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)と[CAUの標準手順](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/README.ja.md#2-アップロードする)に従い、アカウント所有者が自身のサインイン済みEditorのCAUで対象・Platform・公開設定を確認し、CAUのUploadボタンを一度押す。以後の連続Build・UploadはCAUに委ね、アバターごとの開始操作を要求しない。KaihenFactoryはUploadの代理実行、認証情報の取得、CAUの開始ボタンの自動操作を行わない。利用者が開始した一括Uploadに伴うCAU/SDKの実行結果をUnity Editor拡張で取得し、CAU設定・選択ID・対象Platform・Blueprint IDに結ぶ。[CAU UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/UploadOrchestrator.cs)と[SDK Upload処理](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/Uploader.cs)の導入版を参照し、公開されたSDKのUpload成功・エラー通知または対応する実行ログから、対象CAU設定・Prefab・Platformに結び付いた成功/失敗の根拠を取得する。CAU 0.3.12はSDKの `VRCApi.UpdateAvatarBundle` を直接awaitするため、SDK Builderの成功通知を前提としない。[導入版のUploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/UploadOrchestrator.cs)と[Uploader](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/Uploader.cs)の契約に限定して、読み取り専用のイベント購読で同一設定・Platform・実行位置の開始と終了を対応付ける。終了通知は失敗時や無効Platformでも発生するため、Windows有効・CAUのエラー件数不変・同一出力の変更なし（Blueprint IDの保存だけ許容）・保存済みBlueprint IDを条件として `source=cau_0_3_12` の成功イベントを記録する。CAU内部型をコンパイル時に直接参照せず、版や観測条件が不一致なら自動記録せず手動確認に戻す。SDK通知による記録とCAU実行結果による記録を混同しない。Blueprint IDは保存されたPrefabから再取得する。Editor拡張は通知を受け取った時点で `.kaihenfactory/events/<event_id>.json` を一意の名前で原子的に新規作成する。Uploadイベントはevent_type、selection_id、実行時の出力Prefab GUID・内容識別子、CAU設定、Platform、時刻、build/upload結果、Blueprint ID、出典を持つ。Upload結果と発行済みBlueprint IDの記録の正本はeventsのみとし、resultsはCLI改変結果に限定する。dbtはイベント原本からPlatform別の結果を導出する。成功イベントは後続の失敗で消去せず、現行成果と対応する結果を使用する。Blueprint IDはローカルの改変処理と `wiki/avatars.md` に限り表示・参照できる。公開文書、共有ログ、`wiki/issues.md` では伏せる。通知を失った場合はEditor.log・保存された設定・Blueprint ID・Content Managerを照合し、成功根拠が不足するPlatformは未確定とする。利用者による実際の確認を根拠として記録できる。[avatars2509のCAU手順](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
+[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)・[CAUの標準手順](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/README.ja.md#2-アップロードする)に従い、本人の開始後の連続Build・UploadをCAUへ委譲する。代理Upload・認証情報取得・開始ボタン自動操作は行わない。
+
+Uploadの結果は同一選択・CAU設定・出力GUID/内容識別子・Platform・実行位置に結び、保存済みBlueprint IDと成功/失敗の根拠をeventsへ記録する。CAUの終了通知だけを成功とみなさない。導入版の [UploadOrchestrator](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/UploadOrchestrator.cs)・[Uploader](https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/Editor/Uploader.cs) を参照する。0.3.12ではSDK Builder通知を前提とせず、読み取り専用の開始・終了観測、対象Platform有効、エラー増加なし、同一出力（Blueprint IDの保存以外に変更なし）を成功条件とする。版固有の実装は [Batch.cs](unity/Editor/Batch.cs) を正本とし、内部型の直接参照を避ける。観測不能時はEditor.log・保存済み設定・Content Managerによる本人確認に戻す。根拠不足は未確定。後続失敗で既存成功を消さず、現行成果に対応する成功を使う。Blueprint IDはローカル改変処理と `wiki/avatars.md` のみで参照・表示する。[既存運用](https://github.com/KAFKA2306/avatars2509/blob/main/Docs/CAU-PROCEDURE.md)を参照する。
 
 ## エラー・クラッシュ・解決
 
-CLI・Unity Batchmode・対話型Editor・利用者が観測した問題と対処結果は、Uploadと同じ `.kaihenfactory/events/<event_id>.json` に不変イベントとして記録する。共通項目はschema_version、event_id、event_type（error / crash / issue / resolution / upload）、発生時刻、attempt_id、selection_id（全体の問題はNULL）、工程、対象GUID・Platform、Unity/SDK/関連パッケージの版、入力更新識別子、症状・エラーコード、根拠。対処には対象問題、原因（未確定はNULL）、適用条件、変更内容、実際の結果と根拠を記録する。resultsはCLIのPrefab生成・CAU登録の結果のみを保持し、Upload・問題・解決の履歴はeventsから復元する。
+CLI・Editor・利用者のerror / crash / issue / resolution / uploadを `.kaihenfactory/events/<event_id>.json` に原子的に新規保存する。共通項目はschema_version、event_id、event_type、時刻、attempt_id、selection_id（全体の問題はNULL）、工程、対象GUID/Platform、Unity/SDK/関連パッケージ版、入力更新識別子、症状・コード・根拠。解決は対象問題・原因（未確定はNULL）・適用条件・変更・実際の結果を保持する。Upload成功・発行済みBlueprint IDもeventsを正本とする。
 
 dbtの `mart_issues` は問題の種類・正規化したエラーコード（なければ症状）・工程・選択・対象GUID・Platformから問題キーを導出する。原因の判明で問題キーを変えない。環境差を区別する必要がある場合はエラーコードと適用範囲に含める。同一イベントIDの重複を除き、同じ試行内の重複通知を統合する。1行にissue_id、分類（error / crash / issue）、症状、対象・適用範囲、初回・最終発生時刻、発生回数、原因、対処、再開条件、解決根拠、状態（open / resolved）、関連イベントIDを保持する。旧[既知の不具合](https://github.com/KAFKA2306/avatars2509/blob/main/KnownDefects/known-defects.json)と改変記録も出典付きで取り込む。未確認の報告は未確定として区別する。
 
 差分のある操作を開始する直前にロック下で `Library/KaihenFactory/active-attempt.json` を原子的に保存し、終了結果の永続化後に削除する。次回ロック取得時に残存する試行を照合し、終端結果がない異常終了だけをattempt_idから決定したevent_idで1件記録してから削除する。終了コード・ログ等で原因を確定できる場合だけ補完する。noopは新しいイベントも実行中ファイルも作らない。未解決の問題は再開時に参照し、適用条件が一致する既知の対処を決定論的に利用する。解決は対象・入力・工程が一致する実際の成功根拠によって成立し、同じ問題が再発すればopenに戻る。解決イベントはissue_idと対象のoccurrence_event_idを参照し、対処・実際の成功根拠を持つ。過去の発生への対処は後続の再発を閉じず、解決済みの対処は再発後も参照できる。別対象の成功や単なるエラー消失は未解決のままとする。既知の対処をコード・SQL・設定へ還元し、再発時のLLM呼び出しを減らす。
 
-mart_issuesはeventsを正本とする再生成可能な唯一の問題集計tableとする。Vaultには未解決・解決済みをまとめて表示し、頻発する問題と再利用できる対処を優先する。詳細は原本への参照とし、問題台帳のVault出力ではログ全文・認証情報・Blueprint IDを含む非公開IDを除く。
+問題一覧はmart_issuesから生成し、頻発する問題と再利用可能な対処を優先する。ログ全文・認証情報・非公開IDを出力せず原本を参照する。
 
 ## Vault
 
-Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果から `dbt run --select +mart_vault_files` を実行し、uvで動くPythonがpath・contentを原子的に書き出す。kaihenとproposeは同じ入口を呼ぶ。1 Vaultを1 Unityプロジェクトに固定する。Vault直下の `.kaihenfactory-vault.json` に正規化したUNITY_PROJECT_ROOTと前回生成ファイルの相対パス一覧を原子的に保持する。管理情報が不在で index.md または wiki/ が存在する場合、あるいはプロジェクトが異なる場合は出力・差分削除の前に停止する。管理対象が全消去済みの空Vaultは初回として再生成できる。Vaultは閲覧専用の生成物とし、全内容をdbtから機械生成する。
+Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath/contentから原子的に出力する。1 Vaultを1 Unityプロジェクトに固定する。`.kaihenfactory-vault.json` に正規化ROOT・生成ファイルと内容ハッシュを保持し、未管理のindex.md/wiki、別プロジェクト、利用者の変更があれば出力前に停止する。空Vaultは再生成できる。
 
 | パス | 内容 |
 | --- | --- |
@@ -134,29 +136,17 @@ Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果か�
 | `wiki/requests/<selection_id>.md` | 選択 |
 | `wiki/knowledge/<topic-slug>.md` | 再利用できる知見と出典 |
 
-画像はBOOTH_ROOTや実際のPreviewの既存パスをURIエンコードした`file:///`で直接参照する。外部画像の表示形式はObsidianの対応範囲に従い、原本へのリンクを保持する。商品画像と実際のPreviewを区別する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)と[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)の構成に従う。生成対象は全消去後も再生成可能とし、.obsidianと利用者ファイルを保持する。log.mdは実行結果の有意な変化から生成し、noop時は同じ内容を維持する。取得失敗時は既存Vaultを保持する。OKFのfrontmatter・相対リンク・生成pathをdbtで定義する。前回生成物の一覧と今回のmart_vault_filesの差分から管理対象だけを削除する。外部ファイルの埋め込みは導入環境のObsidianに従い、原本へのリンクを常に表示する。
+商品画像と実際のPreviewを区別し、既存のローカル `file:///` URI・原本へのリンクで参照する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)・[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)に従いfrontmatter・リンク・pathをdbtで定義する。log.mdは有意な変化のみ反映する。取得失敗時は前回出力を保持し、差分削除は管理対象のみ。.obsidianと利用者ファイルを保全する。
 
-## 実装の配置と実行契約
+## 実行契約
 
-| 基準 | パス | 責務 |
-| --- | --- | --- |
-| リポジトリ | `mise.toml` | 依存、select・sync・kaihen・vault・proposeの共通入口。Python環境はuv、主にdbt用 |
-| リポジトリ | `config.json` | 利用者設定。Pythonが解決し、必要な設定値をdbt・Rust・Unityに渡す |
-| リポジトリ | `Cargo.toml`、`src/main.rs` | Rust GUI、画像表示、初回ルート設定・選択JSON・手動イベントの保存、mise起動 |
-| リポジトリ | `pyproject.toml`、`uv.lock`、`src/kaihenfactory/` | Pythonの抽出・設定解決・dbt実行・生成物出力・Unity CLI連携 |
-| リポジトリ | `dbt/dbt_project.yml`、`dbt/profiles.yml`、`dbt/models/` | SQLモデルとDuckDB接続 |
-| リポジトリ | `unity/package.json`、`unity/Editor/` | C# Editor拡張、VPMパッケージ`com.kaihenfactory.avatar` |
-| Unity | `Library/KaihenFactory/sources/`、`Library/KaihenFactory/kaihen.duckdb`、`Library/KaihenFactory/catalog.json`、`Library/KaihenFactory/active-attempt.json` | NDJSON抽出結果、再生成可能なDB、GUI用の派生JSON、実行中の一時状態 |
-| Unity | `Library/KaihenFactory/upload-request.json` | C#実行入力（dbtから生成） |
-| Unity | `.kaihenfactory/requests/`、`.kaihenfactory/knowledge/`、`.kaihenfactory/previews/` | 選択・参考画像・知見・実際のPreview |
-| Unity | `.kaihenfactory/results/<selection_id>.json`、`.kaihenfactory/events/`、`.kaihenfactory/checkpoints/<selection_id>/` | CLIの改変結果、Upload・実行・問題・解決イベントの原本、復元用資産 |
-| Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
-| Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
-| Vault | `.kaihenfactory-vault.json` | 所属Unityプロジェクトと生成物一覧（ローカル専用） |
+Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。`Library/KaihenFactory/` のsources・kaihen.duckdb・catalog.jsonは再生成可能な派生物、upload-request.jsonとactive-attempt.jsonは実行用の一時状態とする。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
-`select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、既存のmart_uploadsから次回の対象を選ぶ。利用者がCAUで一度開始した後の連続Upload結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。boothitemmanagerの実際のmanifestスキーマと更新識別子を確認し、対応する場合は変更shardのみ取得し、所有済み未適用・対応が確定した候補・予算内の追加購入候補を優先順に提示する。順位は適用可否、利用者の選択履歴、追加費用、未使用資産をSQLで決め、同一条件はproduct_key順にする。like数は人気の補助情報として扱う。却下済み候補は条件・資産・好みの変化があった場合に再提案する。SQLで候補を絞り込み、AIはconfig.jsonのlocal_ai.max_calls（既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で認可済みのローカルAI実行基盤のみを利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。未解決問題の再開条件の変化と解決イベントも差分に含める。
+[mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。`kaihen` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 
-同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定は利用者環境に保持する。コマンドの結果は取得成功かつ差分なし=noop（終了0）、権限・利用者操作待ち=blocked（終了非0）、実行失敗=stopped（終了非0）、処理完了=done（終了0）。一括処理は独立した選択を続け、失敗が1件以上ならstopped、失敗がなくblockedがあればblocked。CAU登録まで完了した選択はコマンドdone・選択上はUpload待ちとする。選択の完了状態は全指定Platformの成功根拠から導出する。results/<selection_id>.jsonはPythonの単一書き手が更新し、Unity Batchmodeは今回の実行結果をLibraryへ返す。対話型Editorは不変イベントを出力する。resultsにはselection_id、入力内容ハッシュ・資産更新識別子、output_prefab_guid、upload_setting_id、Prefab生成・CAU登録の実行結果、該当する問題イベントへの参照を保存する。Uploadイベントと発行済みBlueprint IDはeventsから取得し、resultsに複製しない。実行時の排他はOSのプロセス終了で解放されるロックを使用し、処理中表示はロックと固定した実行対象から導出する。変更前のファイル・meta・存在有無と操作対象をcheckpoints/<selection_id>/に退避してから変更し、異常終了時は結果と実ファイルを照合して完了済みの操作を再利用する。不完全な変更だけを復元し、利用者の後続変更がある場合は対象を示して止める。ローカル処理の完了と結果の保存後に不要な退避物を削除する。Upload済みの結果とBlueprint IDは保持する。
+`propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
+
+同一Unityプロジェクト・DuckDBの書き込みは `Library/KaihenFactory/writer.lock` のOSロックで直列化する。終了契約は共通規約に従い、競合はblocked（75）、取得成功かつ差分なしはnoop（0）、完了はdone（0）、失敗はstopped（非0）。独立選択は継続し、失敗を優先する。`results/<selection_id>.json` はPythonのみが更新し、選択ID・入力ハッシュ/更新識別子・出力GUID・CAU設定・改変結果・問題参照を保持する。Unity BatchmodeはLibraryに結果を返し、対話型Editorはeventsを書く。CAU登録完了はUpload待ち、全指定Platformの成功根拠で選択完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は結果と実体を照合して不完全な操作のみ復元する。後続の利用者変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
