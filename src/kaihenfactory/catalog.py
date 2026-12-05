@@ -122,10 +122,59 @@ def fail_walk(error):
     raise error
 
 
+def booth_metadata():
+    """Read only Library Manager's known registered-product metadata."""
+    import sqlite3
+    from contextlib import closing
+    config = read_json(ROOT / "config.json")
+    explicit = config.get("booth_library_db")
+    appdata = os.environ.get("APPDATA")
+    if explicit is not None:
+        if not isinstance(explicit, str) or not Path(explicit).is_absolute():
+            raise ValueError("booth_library_db must be an absolute data.db path")
+        path = Path(explicit)
+        if not path.is_file():
+            raise ValueError("Configured BOOTH Library Manager data.db is missing")
+    elif appdata and Path(appdata).is_absolute():
+        path = Path(appdata) / "pm.booth.library-manager" / "data.db"
+        if not path.is_file():
+            return {}
+    else:
+        return {}
+    if not no_links(path):
+        raise ValueError("Linked BOOTH Library Manager database")
+    # Known schema from BLM_importer. Registration is not purchase evidence.
+    try:
+        with closing(sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("PRAGMA query_only = ON")
+            rows = db.execute("""
+                select r.id, b.id, b.name, c.name
+                from registered_items r
+                join booth_items b on b.id = r.booth_item_id
+                left join sub_categories c on c.id = b.sub_category
+            """).fetchall()
+    except sqlite3.Error as exc:
+        raise ValueError("Cannot read BOOTH Library Manager metadata; check database location or schema: " + str(exc)) from exc
+    result = {}
+    for folder, product_id, name, category in rows:
+        if not isinstance(folder, str) or not re.fullmatch(r"b[0-9]+", folder):
+            continue
+        product_id = str(product_id)
+        if not re.fullmatch(r"[0-9]+", product_id):
+            continue
+        record = {"product_id": product_id, "name": name if isinstance(name, str) and name.strip() else folder,
+                  "product_type": category if isinstance(category, str) else None}
+        if folder in result and result[folder] != record:
+            raise ValueError("Conflicting BOOTH Library Manager registration")
+        result[folder] = record
+    return result
+
+
 def extract(booth, sources):
     from unitypackage import list_prefabs
     import tarfile
     products = []
+    metadata = booth_metadata()
     previous = sources / "products.ndjson"
     old = {}
     # Reuse the former flat cache during the one-time layout migration.
@@ -155,9 +204,10 @@ def extract(booth, sources):
             "packages": packages,
             "product_key": key, "booth_folder": folder.name,
             "product_id": None, "name": folder.name, "product_type": None,
+            **metadata.get(folder.name, {}),
             "purchased": None, "saved": bool(files),
             "image_path": images[0].relative_to(booth).as_posix() if images else None,
-            "source": folder.name, "sha256": None,
+            "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name, "sha256": None,
         })
         for file in archives:
             relative = file.relative_to(folder).as_posix()
