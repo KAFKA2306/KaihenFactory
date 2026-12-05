@@ -282,10 +282,10 @@ def current_events(unity, directory):
         return hashes[relative]
 
     for row in history_rows(directory):
+        snapshot = row.pop("dependencies", None)
         if row.get("event_type") != "upload" or row.get("upload_result") != "success":
             yield row
             continue
-        snapshot = row.get("dependencies")
         state = "unknown"
         if isinstance(snapshot, list) and snapshot:
             try:
@@ -301,7 +301,8 @@ def current_events(unity, directory):
                 state = "match" if all(current_hash(p) == h for p, h in recorded.items()) else "changed"
             except (OSError, ValueError, TypeError, KeyError):
                 state = "unknown"
-        yield {**row, "dependency_state": state}
+        row["dependency_state"] = state
+        yield row
 
 
 def refresh_locked(booth, unity, data, target):
