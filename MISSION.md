@@ -43,6 +43,8 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変
 
 到達状態：Unity Editorを起動せず、BOOTHの商品画像からアバターと衣装を選択し、改変元のAvatar Prefab GUID、衣装の商品・Prefab識別子、指定内容を一つの選択IDに結び付けられる。画面は商品画像を使用し、実際の改変後の外見はUnityで確認する。
 
+入力の `requests/<request_id>.json` は `request_id`、`origin`（manual / request / scheduled）、`selections`、参考画像への参照、必要時の自由記述を保持する。selectionsの各要素は `selection_id`、`avatar_prefab_guid`、`clothing_id`、`avatar_name`、`platforms`、`upload_mode`（new / update）、`upload_setting_id`、`visibility`、`overrides`、`decision`（proposed / accepted / rejected）を持つ。変更値はoverridesに対象GUID・fileID・serialized property pathと値を記録する。新規Avatarのupload_setting_idは登録前までNULLとし、既存Avatar更新時は対象のAvatarUploadSettingのエントリを指定する。
+
 ### 3. Prefabと.unitypackageの特定
 
 dbtで選択と台帳を結合し、改変元のAvatar Prefab GUIDからPrefabのパス、衣装の商品・Prefab識別子から商品・.unitypackage・Prefab・対応アバターを特定する。
@@ -132,69 +134,20 @@ VPMパッケージの導入・更新とUnityの書き込みを直列化し、認
 
 ## Vault
 
-`OBSIDIAN_VAULT_PATH` はObsidianで開くVaultそのものの絶対パスとする。Vault名の初期値はKaihenFactory。Knowledge CompilerのVault rootとOKF v0.3のbundle rootも同じパスとする。
+`OBSIDIAN_VAULT_PATH` をObsidianとOKF v0.3の共通ルートとする。`mise run vault` で `dbt run --select +mart_vault_files` を実行し、Rustはモデルの `path` と `content` をファイルに出力する。
 
-VaultのMarkdown、目次、履歴、画像への参照はすべてdbtのモデルから機械的に出力する。画像はBOOTH_ROOT内の原本、Unityの撮影結果、利用者が登録した参考画像を直接参照する。利用者とAIは `UNITY_PROJECT_ROOT/.kaihenfactory/` の入力を更新し、Vaultは閲覧専用の生成物として扱う。Obsidian固有の設定は `.obsidian/` に保持する。
-
-### 生成
-
-- `dbt/models/marts/mart_vault_files.sql` は1行につき1ファイルを返す。列は `path`（Vault root相対パス）、`content`（MarkdownのUTF-8本文）とする。画像は原本のパスから生成した `file:///` URI（URIエンコード済み）で参照する。Obsidianで外部画像の埋め込みが利用できない環境では原本へのリンクを表示し、画像の選択はRust GUIで行う。ファイル名、本文、目次、画像の参照、出力対象の決定をdbt SQLに集約する。
-- `mise run vault` は `dbt run --select +mart_vault_files` を実行し、RustがDuckDBの `mart_vault_files` を読み、指定されたパスに本文を書き込む。Rustによる本文の再構成や独自の分類は行わず、Vaultの生成対象に限定して更新・削除する。`.obsidian/` と利用者の既存ファイルは保持する。入力取得・dbt実行に失敗した場合は既存Vaultを保持する。
-- 初回生成と以後の更新は同じ入口を使う。設定・選択・資産・Upload結果の更新後に実行する。同じ入力に対する生成結果は同じとし、差分のみ書き込む。
-- OKFの `index.md` に `okf_version: "0.3"` を記載し、各ノートのYAML frontmatterに `type` と `title` を含め、相対Markdownリンクと出典をdbtから生成する。知識の追加・訂正履歴は入力の履歴から導出する。
-- 検索はKafstylerの `mise run vault-query QUERY --vault "$OBSIDIAN_VAULT_PATH" --json` を利用する。構造は[Knowledge Compiler採用版](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)と[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)に従う。
-
-### 配置
-
-```text
-KaihenFactory/
-├── index.md
-├── log.md
-└── wiki/
-    ├── index.md
-    ├── assets.md
-    ├── combinations.md
-    ├── avatars.md
-    ├── preferences.md
-    ├── requests/
-    │   ├── index.md
-    │   └── <request_id>.md
-    └── knowledge/
-        ├── index.md
-        └── <topic-slug>.md
-```
-
-| ファイル | 保持する内容 |
+| パス | 内容 |
 | --- | --- |
-| `index.md` | `okf_version: "0.3"`、title、description、wikiへの相対リンク |
-| `log.md` | 入力履歴から生成した知識の追加・訂正履歴 |
-| `wiki/assets.md` | 所有する改変元のAvatar Prefabと衣装の画像一覧 |
-| `wiki/combinations.md` | 選択中の改変元のAvatar Prefabに対応する衣装と未決定の提案 |
-| `wiki/avatars.md` | 生成済みAvatar PrefabとCAU Upload結果 |
-| `wiki/preferences.md` | 入力ファイルから取得した改変元のAvatar Prefab GUID、アバター、衣装、配色、用途、購入予算、提案頻度・探索範囲の構造化項目 |
-| `wiki/requests/<request_id>.md` | 1件の構造化条件・手動選択・定期提案、参考画像の原本へのリンク、必要時の自由記述、候補、採用・却下・修正、選択のID |
-| `wiki/knowledge/<topic-slug>.md` | 再利用する衣装適用・改変・修復の知見と出典。必要な知見ごとに作成 |
-| `wiki/**/index.md` | 配下のノートへの相対リンクを機械生成 |
+| `index.md`、`log.md` | 目次、更新履歴 |
+| `wiki/assets.md` | Avatar Prefabと衣装の画像一覧 |
+| `wiki/combinations.md` | 組み合わせ候補、適用可否、費用 |
+| `wiki/avatars.md` | 改変後のAvatar、Preview、Upload結果 |
+| `wiki/preferences.md`、`wiki/requests/<request_id>.md` | 利用者設定、選択内容 |
+| `wiki/knowledge/<topic-slug>.md` | 知見と出典 |
 
+目次・ノート・画像参照はdbtで機械生成する。画像はBOOTH_ROOT等の既存ファイルを `file:///` URIで直接参照し、埋め込みに対応しない場合はリンクを表示する。商品画像と実際のPreviewを区別する。形式は[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)と[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)に従う。
 
-入力の `requests/<request_id>.json` は `request_id`、`origin`（manual / request / scheduled）、`selections`、参考画像への参照、必要時の自由記述を保持する。selectionsの各要素は `selection_id`、`avatar_prefab_guid`、`clothing_id`、`avatar_name`、`platforms`、`upload_mode`（new / update）、`upload_setting_id`、`visibility`、`overrides`、`decision`（proposed / accepted / rejected）を持つ。変更値はoverridesに対象GUID・fileID・serialized property pathと値を記録する。新規Avatarのupload_setting_idは登録前までNULLとし、既存Avatar更新時は対象のAvatarUploadSettingのエントリを指定する。
-
-dbtは入力の採用済み選択と実行結果からmart_uploadsを生成する。Vaultの要望ノートは同じ入力とmart_uploadsから生成する。
-
-### 人間向けView
-
-`index.md` から「組み合わせ」「資産一覧」「アバター」の3画面へ直接移動する。画像・表示名を先に配置する。
-
-| View | 表示 | 操作 |
-| --- | --- | --- |
-| 資産一覧 `wiki/assets.md` | 改変元のAvatar Prefabの全身Preview、衣装の商品画像、名称、対応アバター | 使用する改変元のAvatar Prefabと衣装を探す |
-| 組み合わせ `wiki/combinations.md` | 改変元のAvatar Prefabと衣装の画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | アバター・改変元のAvatar Prefabで絞り込み、候補の要望ノートを参照し、Rust GUIで採用・却下・修正する |
-| アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、衣装、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
-
-
-3画面の内容をdbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations`、`mart_uploads` と入力データから `mart_vault_files` に集約する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。画像は既存のファイルを直接参照する。存在しない場合は名称と未取得状態を表示する。利用者の選択・変更は `mise run select` から入力JSONに保存し、dbtを再実行してVaultへ反映する。
-
-到達状態：Vaultの生成対象を削除した状態から、BOOTH・Unity・入力ファイル・実行結果をもとに `mise run vault` で全内容を再生成できる。LLM呼び出しは0回。
+到達状態：入力と実行結果からVaultの全生成物をLLM呼び出し0回で再生成できる。生成対象の差分のみ更新し、既存の利用者ファイルと `.obsidian/` を保持する。取得・dbt実行の失敗時は既存Vaultを保持する。
 
 ## 原典
 
