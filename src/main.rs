@@ -136,6 +136,7 @@ struct Catalog {
     #[serde(default)] uploads: Vec<Value>,
     #[serde(default)] issues: Vec<Value>,
     #[serde(default)] dictionary_error: Option<String>,
+    #[serde(default)] compatibility_error: Option<String>,
     #[serde(default)] mochi_error: Option<String>,
     #[serde(default)] duckdb_path: Option<PathBuf>,
     #[serde(default)] vault_path: Option<PathBuf>,
@@ -1076,7 +1077,10 @@ impl eframe::App for App {
             let selected_avatar_id = self.avatar.as_ref()
                 .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
                 .and_then(|p| p.product_id.clone());
-            if self.ready && self.catalog.dictionary_error.is_none() && selected_avatar_id.is_some() {
+            if let Some(error) = &self.catalog.compatibility_error {
+                ui.label("公開対応表を取得できません。衣装の対応は個別に確認してください。").on_hover_text(error);
+            }
+            if self.ready && self.catalog.compatibility_error.is_none() && selected_avatar_id.is_some() {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut self.listed_only, "対応衣装のみ")
                         .on_hover_text("公開対応表で商品ページの対応が確認された衣装です。実際の適合はUnityで確認してください。");
