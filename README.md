@@ -21,7 +21,7 @@ mise run select
 3. Unityで見た目と設定を確認し、CAUからアップロードします。
 4. Content ManagerでWindows版を確認し、生成済みのCAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
 
-改変履歴とアップロードの確認結果はObsidianで閲覧できます。
+改変履歴とアップロードの確認結果はObsidianで閲覧できます。GUIのIssues and resolutionsから問題・実際に確認した解決方法を記録でき、dbtが `wiki/issues.md` に発生件数・状態・対処を反映します。
 
 ## 対応範囲
 

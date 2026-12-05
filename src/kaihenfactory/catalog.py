@@ -238,9 +238,12 @@ def refresh_locked(booth, unity, data):
             cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
             names = [column[0] for column in cursor.description]
             uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
+            cursor = db.execute("select * from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id")
+            names = [column[0] for column in cursor.description]
+            issues = [dict(zip(names, row)) for row in cursor.fetchall()]
         write_atomic(data / "catalog.json", json.dumps(
-            {"schema_version": 1, "products": products, "uploads": uploads},
-            ensure_ascii=False, sort_keys=True, indent=2,
+            {"schema_version": 1, "products": products, "uploads": uploads, "issues": issues},
+            ensure_ascii=False, sort_keys=True, indent=2, default=str,
         ).encode())
         print(f"done: {len(products)} saved folders")
 

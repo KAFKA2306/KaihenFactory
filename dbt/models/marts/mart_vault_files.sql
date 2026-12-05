@@ -1,3 +1,8 @@
+{% macro issue_summary(column) -%}
+    left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
+        '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
+        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'), 600)
+{%- endmacro %}
 select 'index.md' as path, '# KaihenFactory' || chr(10) || chr(10) ||
     'Saved folders: ' || (select count(*) from {{ ref('mart_products') }})::varchar || chr(10) ||
     'Packages: ' || (select count(*) from {{ ref('mart_unitypackages') }})::varchar || chr(10) ||
@@ -13,5 +18,22 @@ select 'wiki/avatars.md', '# Avatar status' || chr(10) || chr(10) ||
         chr(10) order by selection_id, platform) from {{ ref('mart_uploads') }}), '') || chr(10)
 union all
 select 'wiki/issues.md', '# Local issues' || chr(10) || chr(10) ||
-    coalesce((select string_agg('- ' || event_type || ': ' || occurrences::varchar || ' occurrence(s), open',
-        chr(10) order by issue_id) from {{ ref('mart_issues') }}), 'No recorded issues') || chr(10)
+    coalesce((select string_agg(
+        '- ' || event_type || ' / ' || coalesce(stage, 'unknown') || ' / ' || state ||
+        ' (' || occurrences::varchar || ' occurrence(s))' || chr(10) ||
+        '  - Issue: ' || issue_id || chr(10) ||
+        '  - Symptom: ' || coalesce(symptom, 'Unknown') ||
+        case when resolution is not null then chr(10) ||
+            '  - ' || case when state = 'open' then 'Previous resolution: ' else 'Resolution: ' end || resolution ||
+            chr(10) || '  - Cause: ' || coalesce(cause, 'Unknown') ||
+            chr(10) || '  - Evidence: ' || coalesce(evidence, 'Unknown') else '' end,
+        chr(10) order by (state = 'open') desc, occurrences desc, issue_id)
+        from (
+            select * exclude (stage, symptom, cause, resolution, evidence),
+                {{ issue_summary('stage') }} as stage,
+                {{ issue_summary('symptom') }} as symptom,
+                {{ issue_summary('cause') }} as cause,
+                {{ issue_summary('resolution') }} as resolution,
+                {{ issue_summary('evidence') }} as evidence
+            from {{ ref('mart_issues') }}
+        )), 'No recorded issues') || chr(10)

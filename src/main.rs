@@ -17,6 +17,7 @@ struct Product {
 struct Catalog {
     products: Vec<Product>,
     #[serde(default)] uploads: Vec<Value>,
+    #[serde(default)] issues: Vec<Value>,
 }
 
 fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> {
@@ -38,6 +39,12 @@ struct App {
     paths: [String; 3],
     products: Vec<Product>,
     uploads: Vec<Value>,
+    issues: Vec<Value>,
+    issue_note: String,
+    issue_target: Option<(String, String)>,
+    issue_cause: String,
+    issue_fix: String,
+    issue_evidence: String,
     child: Option<Child>,
     ready: bool,
     retry_at: Option<Instant>,
@@ -69,7 +76,8 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], uploads: vec![], child: None,
+        let mut app = Self { root, config, config_error, paths, products: vec![], uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
+            issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), avatar_guid: String::new(), item_guids: Default::default(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
@@ -85,6 +93,7 @@ impl App {
             .map_err(|e| e.to_string())?;
         self.products = c.products;
         self.uploads = c.uploads;
+        self.issues = c.issues;
         if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
             self.avatar = None; self.avatar_guid.clear(); self.compatible = false;
         }
@@ -106,6 +115,19 @@ impl App {
             .spawn().map_err(|e| format!("Cannot start mise: {e}"))?);
         self.status = "Refreshing local catalog...".into();
         Ok(())
+    }
+
+    fn save_issue_event(&self, mut event: Value) -> Result<(), String> {
+        if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
+        let id = uuid::Uuid::new_v4().to_string();
+        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?.as_millis() as u64;
+        event["schema_version"] = json!(1);
+        event["event_id"] = json!(&id);
+        event["occurred_at_epoch_ms"] = json!(millis);
+        event["source"] = json!("manual");
+        let path = Path::new(&self.paths[1]).join(".kaihenfactory/events").join(format!("{id}.json"));
+        atomic_json(&path, &event, false)
     }
 
     fn save(&self, accepted: bool) -> Result<String, String> {
@@ -210,6 +232,47 @@ impl eframe::App for App {
                     ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
                 }
             });
+            egui::CollapsingHeader::new("Issues and resolutions").show(ui, |ui| {
+                ui.label("Local notes only. Do not enter credentials or private IDs.");
+                egui::ScrollArea::vertical().id_salt("issues").max_height(180.0).show(ui, |ui| {
+                    for row in &self.issues {
+                        ui.label(format!("{} | {} | {} ({})",
+                            row["state"].as_str().unwrap_or("unknown"),
+                            row["stage"].as_str().unwrap_or("unknown"),
+                            row["symptom"].as_str().unwrap_or(""),
+                            row["occurrences"].as_u64().unwrap_or(0)));
+                        if let Some(fix) = row["resolution"].as_str() { ui.label(format!("Resolution: {fix}")); }
+                        if row["state"] == "open" && ui.button("Record resolution for this occurrence").clicked() {
+                            if let (Some(id), Some(occurrence)) = (row["issue_id"].as_str(), row["last_event_id"].as_str()) {
+                                self.issue_target = Some((id.to_owned(), occurrence.to_owned()));
+                                self.issue_cause.clear(); self.issue_fix.clear(); self.issue_evidence.clear();
+                            }
+                        }
+                    }
+                });
+                ui.text_edit_singleline(&mut self.issue_note);
+                if ui.add_enabled(self.ready && self.child.is_none() && !self.issue_note.trim().is_empty(), egui::Button::new("Report issue")).clicked() {
+                    match self.save_issue_event(json!({"event_type": "issue", "stage": "manual", "symptom": self.issue_note.trim()})) {
+                        Ok(()) => { self.issue_note.clear(); self.status = "Issue recorded; refreshing catalog.".into(); }
+                        Err(e) => self.status = e,
+                    }
+                }
+                if let Some((id, occurrence)) = self.issue_target.clone() {
+                    ui.label(format!("Issue: {id}"));
+                    ui.horizontal(|ui| { ui.label("Cause (optional)"); ui.text_edit_singleline(&mut self.issue_cause); });
+                    ui.horizontal(|ui| { ui.label("Resolution"); ui.text_edit_singleline(&mut self.issue_fix); });
+                    ui.horizontal(|ui| { ui.label("Observed successful result"); ui.text_edit_singleline(&mut self.issue_evidence); });
+                    if ui.add_enabled(self.ready && self.child.is_none() && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(), egui::Button::new("Record observed resolution")).clicked() {
+                        match self.save_issue_event(json!({"event_type": "resolution", "issue_id": id, "occurrence_event_id": occurrence,
+                            "cause": if self.issue_cause.trim().is_empty() { None } else { Some(self.issue_cause.trim()) },
+                            "resolution": self.issue_fix.trim(), "evidence": self.issue_evidence.trim(), "resolution_result": "success"})) {
+                            Ok(()) => { self.issue_target = None; self.status = "Resolution recorded; refreshing catalog.".into(); }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if ui.button("Cancel resolution").clicked() { self.issue_target = None; }
+                }
+            });
             ui.add_enabled_ui(self.child.is_none() && !self.config_error, |ui| {
                 for i in 0..3 {
                     ui.horizontal(|ui| {
@@ -219,7 +282,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.uploads.clear(); self.ready = false;
+                                self.products.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.avatar_guid.clear(); self.item_guids.clear(); self.compatible = false;
                             }
                         }
