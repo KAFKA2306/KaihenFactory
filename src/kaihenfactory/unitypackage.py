@@ -269,7 +269,13 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
         plan = []
-        for guid in sorted(closure, key=lambda g: (entries[g][0].count("/"), entries[g][0])):
+        # Read asset payloads in archive order; commit directories before children.
+        # Sorting by destination during extraction forces gzip to seek backwards.
+        archive_order = {id(tf): index for index, tf in enumerate(
+            dict.fromkeys(entries[g][3] for g in sorted(closure)))}
+        for guid in sorted(closure, key=lambda g: (
+                archive_order[id(entries[g][3])],
+                entries[g][2].offset_data if entries[g][2] is not None else -1)):
             path, meta, asset, tf = entries[guid]
             dest = safe(unity, unity / path)
             if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
@@ -281,21 +287,20 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
             if (path.casefold() in paths and paths[path.casefold()] != dest
                 or (path + ".meta").casefold() in paths and paths[(path + ".meta").casefold()] != dest_meta):
                 raise ValueError("Case-insensitive destination collision: " + path)
-            if asset:
-                source = staged / guid
-                with tf.extractfile(asset) as src, source.open("xb") as out:
-                    shutil.copyfileobj(src, out)
-            else:
-                source = None
             if existing is not None:
                 if not dest_meta.is_file() or importer(dest_meta.read_bytes()) != importer(meta):
                     raise ValueError("Existing importer mismatch: " + path)
-                if (source is None and not dest.is_dir()) or (source is not None and
-                        (not dest.is_file() or hash_file(dest) != hash_file(source))):
+                if (asset is None and not dest.is_dir()) or (asset is not None and
+                        (not dest.is_file() or hash_file(dest) != member_hash(tf, asset))):
                     raise ValueError("Existing asset content conflict: " + path)
                 continue
             if dest.exists() or dest_meta.exists():
                 raise ValueError("Unowned destination collision: " + path)
+            source = None
+            if asset is not None:
+                source = staged / guid
+                with tf.extractfile(asset) as src, source.open("xb") as out:
+                    shutil.copyfileobj(src, out)
             plan.append((dest, dest_meta, source, meta))
         if (unity / "Temp/UnityLockfile").exists():
             raise ValueError("Close Unity Editor first")
@@ -304,7 +309,8 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise ValueError("Package changed during import")
         # Preflight is complete. No replacement, deletion, or automatic script import.
-        for dest, dest_meta, source, meta in plan:
+        for dest, dest_meta, source, meta in sorted(
+                plan, key=lambda entry: (len(entry[0].parts), entry[0].as_posix())):
             if source is None:
                 dest.mkdir()
             else:
