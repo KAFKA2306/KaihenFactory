@@ -12,6 +12,22 @@ with successful as (
     select distinct p.product_key, p.source, p.sha256, prefab.guid
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
+), latest_request as (
+    select r.*
+    from {{ ref('stg_local__requests') }} r
+    where r.decision = 'accepted' and r.saved_at_ns is not null
+      and not exists (
+          select 1 from {{ ref('stg_local__requests') }} successor
+          where successor.decision in ('accepted', 'cancelled')
+            and successor.supersedes_selection_id = r.selection_id
+      )
+    qualify rank() over (order by r.saved_at_ns desc) = 1
+), last_avatar as (
+    select p.product_key, struct_pack(guid := p.guid, source := p.source, sha256 := p.sha256) as binding
+    from latest_request r
+    join current_prefabs p on p.product_key = r.avatar_product_key and p.guid = r.avatar_prefab_guid
+        and p.source = r.avatar_package.source and p.sha256 = r.avatar_package.sha256
+    where (select count(*) from latest_request) = 1
 ), unique_prefabs as (
     select candidate.product_key,
         first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256)) as binding
@@ -57,13 +73,14 @@ with successful as (
     from current_bindings group by product_key, role
 )
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
-       u.binding as single_prefab, c.bindings as known_combinations,
+       u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
        case when p.product_type = 'ソフトウェア' and coalesce(len(p.packages), 0) = 0 then 'excluded'
             when p.product_type = '3Dキャラクター' then 'avatar'
             else 'unknown' end as selection_role,
        coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
 left join unique_prefabs u on u.product_key = p.product_key
+left join last_avatar recent on recent.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key
 left join preferred a on a.product_key = p.product_key and a.role = 'avatar'
 left join preferred i on i.product_key = p.product_key and i.role = 'item'

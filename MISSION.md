@@ -60,7 +60,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。GUIの改変・再開は `--review` を指定し、改変と同期の成功後に未Upload分があれば対話型Editorを開く。既にEditorが起動中の場合や起動不能時は手動の選択入口を案内する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。GUIの改変・再開は `--review` を指定し、改変と同期の成功後に未Upload分があれば対話型Editorを開く。既にEditorが起動中の場合や起動不能時は手動の選択入口を案内する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。復元は未保存の画面選択だけに作用し、衣装の指定不足は候補一覧を開いて解消する。選択欄から衣装を直接外せる。通常操作はLLMを呼ばない。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
