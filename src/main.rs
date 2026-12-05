@@ -46,7 +46,7 @@ struct PackageCandidate {
     inspection_error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Catalog {
     products: Vec<Product>,
     #[serde(default)] uploads: Vec<Value>,
@@ -70,10 +70,8 @@ struct App {
     config: Value,
     config_error: bool,
     paths: [String; 3],
-    products: Vec<Product>,
+    catalog: Catalog,
     selections: std::collections::BTreeMap<String, SelectedPrefab>,
-    uploads: Vec<Value>,
-    issues: Vec<Value>,
     issue_note: String,
     issue_target: Option<(String, String)>,
     issue_cause: String,
@@ -109,7 +107,7 @@ impl App {
             Err(e) => (Value::Null, true, e.to_string()),
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
-        let mut app = Self { root, config, config_error, paths, products: vec![], selections: Default::default(), uploads: vec![], issues: vec![], issue_note: String::new(), issue_target: None,
+        let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None, child_log: None,
             ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
@@ -124,15 +122,13 @@ impl App {
         let p = Path::new(&self.paths[1]).join("Library/KaihenFactory/catalog.json");
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        self.products = c.products;
-        self.uploads = c.uploads;
-        self.issues = c.issues;
-        if self.avatar.as_ref().is_some_and(|k| !self.products.iter().any(|p| &p.product_key == k)) {
+        self.catalog = c;
+        if self.avatar.as_ref().is_some_and(|k| !self.catalog.products.iter().any(|p| &p.product_key == k)) {
             self.avatar = None; self.compatible = false;
         }
-        self.items.retain(|k| self.products.iter().any(|p| &p.product_key == k));
+        self.items.retain(|k| self.catalog.products.iter().any(|p| &p.product_key == k));
         let before = self.selections.len();
-        let products = &self.products;
+        let products = &self.catalog.products;
         let avatar = &self.avatar;
         let items = &self.items;
         self.selections.retain(|key, selection| {
@@ -199,7 +195,7 @@ impl App {
     fn choose_package_prefab(&mut self, ui: &mut egui::Ui, key: &str, avatar: bool) {
         let mut selected = None;
         egui::CollapsingHeader::new(format!("Package prefabs: {key}")).id_salt((key, avatar)).show(ui, |ui| {
-            for package in self.products.iter().filter(|p| p.product_key == key)
+            for package in self.catalog.products.iter().filter(|p| p.product_key == key)
                 .flat_map(|p| p.packages.iter()) {
                 ui.label(&package.source);
                 if let Some(error) = &package.inspection_error {
@@ -235,7 +231,7 @@ impl App {
     // product/Prefab/package identities, not for a new combination of familiar items.
     fn matching_product_history(&self) -> impl Iterator<Item = &Value> + '_ {
         self.avatar.as_ref()
-            .and_then(|key| self.products.iter().find(|p| &p.product_key == key))
+            .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
             .and_then(|p| p.known_combinations.as_ref())
             .into_iter().flatten()
             .filter(move |row| row["items"].as_array().is_some_and(|items|
@@ -291,7 +287,7 @@ impl App {
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
         let name = if self.name.trim().is_empty() {
             std::iter::once(avatar).chain(self.items.iter()).map(|key|
-                self.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
+                self.catalog.products.iter().find(|p| &p.product_key == key).map(|p| p.name.as_str()).unwrap_or(key.as_str()))
                 .collect::<Vec<_>>().join(" + ")
         } else { self.name.trim().to_owned() };
         if self.items.is_empty() { return Err("Choose at least one item".into()); }
@@ -363,7 +359,7 @@ impl eframe::App for App {
                             Ok(()) => {
                                 self.ready = true;
                                 self.status = if status.success() {
-                                    format!("{} folders", self.products.len())
+                                    format!("{} folders", self.catalog.products.len())
                                 } else {
                                     "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
                                 };
@@ -404,11 +400,11 @@ impl eframe::App for App {
                 ui.label(egui::RichText::new(&self.status));
             });
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
-            ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "pending").count(), self.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             let mut cancel_requested = None;
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
                 ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
-                for row in &self.uploads {
+                for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
                         if self.ready && self.child.is_none() && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
@@ -433,7 +429,7 @@ impl eframe::App for App {
             egui::CollapsingHeader::new("Issues and resolutions").show(ui, |ui| {
                 ui.label("Local notes only. Do not enter credentials or private IDs.");
                 egui::ScrollArea::vertical().id_salt("issues").max_height(180.0).show(ui, |ui| {
-                    for row in &self.issues {
+                    for row in &self.catalog.issues {
                         ui.label(format!("{} | {} | {} ({})",
                             row["state"].as_str().unwrap_or("unknown"),
                             row["stage"].as_str().unwrap_or("unknown"),
@@ -480,7 +476,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
-                                self.products.clear(); self.selections.clear(); self.uploads.clear(); self.issues.clear(); self.issue_target = None; self.ready = false;
+                                self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.compatible = false;
                             }
                         }
@@ -540,7 +536,7 @@ impl eframe::App for App {
             }
             ui.separator();
             let term = self.search.to_lowercase();
-            let rows: Vec<usize> = self.products.iter().enumerate()
+            let rows: Vec<usize> = self.catalog.products.iter().enumerate()
                 .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
                     || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
@@ -549,7 +545,7 @@ impl eframe::App for App {
             let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {
                 for index in range {
-                    let p = &self.products[rows[index]];
+                    let p = &self.catalog.products[rows[index]];
                     ui.horizontal(|ui| {
                         if let Some(path) = &p.image_path {
                             let full = booth.join(path);
