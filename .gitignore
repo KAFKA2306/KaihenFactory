@@ -1,66 +1,51 @@
-# KaihenFactory is a public source repository; user Unity projects stay outside it.
-/config.json
-/config.json.tmp
-/.kaihenfactory/
-/.env
-/.env.*
-!/.env.example
-/.mise.local.toml
+# Deny by default. Only public design and implementation may be contributed.
+*
+!/.gitignore
+!/MISSION.md
+!/README.md
+!/AGENTS.md
+!/LICENSE
+!/mise.toml
+!/pyproject.toml
+!/uv.lock
+!/Cargo.toml
+!/Cargo.lock
+!/dbt/
+!/dbt/dbt_project.yml
+!/dbt/profiles.yml
+!/dbt/models/
+!/dbt/models/**/
+!/dbt/models/**/*.sql
+!/dbt/models/**/*.yml
+!/src/
+!/src/**/
+!/src/**/*.rs
+!/src/kaihenfactory/**/*.py
+!/unity/
+!/unity/package.json
+!/unity/Editor.meta
+!/unity/Editor/
+!/unity/Editor/**/
+!/unity/Editor/**/*.cs
+!/unity/Editor/**/*.asmdef
+!/unity/Editor/**/*.meta
 
-# Private BOOTH / avatar assets and installed VPM packages (source is unity/).
-/[Aa]ssets/
-/[Pp]ackages/*/
-!/Packages/com.vrchat.core.vpm-resolver/
-*.unitypackage
-
-# Unity generated files
-/[Ll]ibrary/
-/[Tt]emp/
-/[Oo]bj/
-/[Bb]uild/
-/[Bb]uilds/
-/[Ll]ogs/
-/[Uu]ser[Ss]ettings/
-/[Mm]emoryCaptures/
-/[Rr]ecordings/
-*.apk
-*.aab
-*.ipa
-/sysinfo.txt
-/crashlytics-build.properties
-
-# IDE / Unity-generated project files
-.vs/
-.idea/
-.gradle/
-*.csproj
-*.unityproj
-*.sln
-*.suo
-*.user
-*.userprefs
-*.opendb
-*.VC.db
-
-# Python / uv / Rust
-/.venv/
-__pycache__/
-*.py[cod]
-*.egg-info/
-/.ruff_cache/
-/target/
-/dist/
-
-# dbt / DuckDB
-/dbt/target/
-/dbt/logs/
-/dbt/dbt_packages/
-/dbt/.user.yml
-/.user.yml
-*.duckdb
-*.duckdb.wal
-
-# OS
-.DS_Store
-Thumbs.db
-Desktop.ini
+# Local data must remain excluded even inside an allowed source directory.
+**/config.json
+**/.env*
+**/.kaihenfactory/
+**/Library/
+**/Assets/
+**/Packages/
+**/ProjectSettings/
+**/UserSettings/
+**/sources/
+**/seeds/
+**/target/
+**/logs/
+**/dbt_packages/
+**/__pycache__/
+**/.venv/
+**/.obsidian/
+**/vault/
+**/checkpoints/

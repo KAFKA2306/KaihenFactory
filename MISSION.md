@@ -16,11 +16,15 @@ BOOTHで購入したアバター・衣装・髪型・アクセサリーから、
 
 ## 入力と正本
 
+KaihenFactoryはローカル処理専用とする。公開リポジトリは汎用的な設計・実装・依存定義のみを受け付ける。利用者の資産、購入履歴、選択、好み、設定、実行履歴、障害ログ、識別子、画像、DB、Vault、認証情報を運営側へ収集・送信しない。テレメトリ、クラッシュレポート送信、利用者環境からの自動commit・push・Issue起票を実装しない。利用者のデータは端末内に留め、外部AIにも送信しない。利用者自身が操作するBOOTH・VRChatの公式機能、公開カタログ・依存の取得はこの制限と区別する。公開取得は利用者のローカル情報を送らず、汎用の公開データを取得する。
+
+公開ソースcheckoutと利用者のUnity・BOOTH・Vaultを分離する。ルートの `.gitignore` は既定で全ファイルを除外し、公開ソースの位置と種類だけを許可する。追加の公開経路は必要なものだけ明示的に許可する。改善は利用者固有の情報を含まない汎用コード・仕様の差分として、本人が明示的に選んだcommitのみ寄稿する。許可パス内でも個人情報を記述しない。ignoreの強制解除、利用者データの追跡登録、利用者のUnity checkoutから公開リポジトリへのpushは禁止する。ignoreはGitの誤追加防止であり、送信制御そのものではないため、公開元は分離したソースcheckoutに限定する。
+
 利用者の設定はリポジトリ直下の `config.json`（Git管理対象外）にまとめる。ルートの設定名は `*_ROOT` に統一し、次の3つを絶対パスで指定する。`config.json` は `paths`（以下3つの必須キー）、`preferences`（好み・予算・既定Platform/Visibility）、`proposal`（頻度・探索範囲・AI利用枠）、`packages`（導入許可）の4節とする。初回selectはRust GUIで不足するROOTをディレクトリ選択し、config.jsonのpaths節を他の節を保持して原子的に保存する。既定値はPlatform=windows、Visibility=private、購入・AI予算=0、追加導入許可=falseとする。CLI単独で必須設定が不足する場合は設定キーと再開方法を示す。
 
 | 入力 | 正本 |
 | --- | --- |
-| `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル。例：`D:\3d\booth`（配下の `b7055658/`） |
+| `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル（配下の `b<数字>/`） |
 | `UNITY_PROJECT_ROOT` | 既存Avatarsプロジェクトの`Assets/`、`Packages/vpm-manifest.json`、`ProjectSettings/ProjectVersion.txt` |
 | `OBSIDIAN_VAULT_ROOT` | Obsidianで開くVaultのルート（生成物） |
 
@@ -53,7 +57,7 @@ uvで実行するPythonはBOOTHの保存ファイル、.unitypackage（tar.gz）
 
 Rustの小規模デスクトップアプリ（[egui / eframe](https://github.com/emilk/egui)、egui_extras）を使用する。ローカル画像を直接表示し、UnityやWebサーバーの起動を伴わない軽量な選択専用アプリとする。実際の速度・容量は実装時の計測対象であり、方式の優位性は未実証。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)と[designトークン正本](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を適用する。上流のpaperテーマを採用し、トークンから色・角丸・書体・寸法・無影設定を読み込む。日本語表示・キーボード操作・読込中・空・失敗・未確認の表示を備える。アバターと衣装・髪型・アクセサリーの商品画像を並べ、所有済み・対応アバター・適用可否で絞り込む。適用する資産を複数追加し、置き換える既存Objectを選べるようにする。BOOTH_ROOTの実在画像を直接表示し、画面内の画像のみ遅延読込・メモリ内再利用する。画像未取得の商品は名称で表示する。改変元Prefabの指定・解除、選択の複製・取消・修正・再開を提供する。実際の改変後の外見はUnityのPreviewで確認する。
 
-入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、AIが構造化候補へ変換する。
+入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
 GUIの操作は「追加」と「未処理をすべて実行」に分離する。「追加」は選択JSONの保存と画面更新のみで完結する。「未処理をすべて実行」は `mise run kaihen` を別プロセスで起動する。dbtの処理完了後、PythonがdbtのGUI用viewから `Library/KaihenFactory/catalog.json` にUTF-8 JSONを原子的に出力する。GUIはcatalog.jsonとrequestsの原本を読み、results・eventsの変更を検知したら単一書き手のPythonへ抽出・dbt・catalog再生成を依頼する。Upload直後も手動kaihenを待たず更新する。SQLの状態判定をRustで再実装せず、更新中は前回成功したカタログと更新中表示を維持する。選択詳細・問題一覧から手動Upload確認、issue、resolutionの根拠をeventsへ原子的に新規保存できる。[DuckDBの並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従い、DBアクセスは単一のCLI実行に集約する。未処理件数、処理中、CAU Upload待ち、Upload済み、停止理由を既存の選択・実行結果・dbtモデルから表示する。
 
@@ -67,7 +71,7 @@ GUIの操作は「追加」と「未処理をすべて実行」に分離する�
 
 ## Unityでの改変
 
-VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存環境の実績：`D:\3d\unity\project\avatars2509`、2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
+VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unityの版はProjectVersion.txtとVRChat SDKの対応版から決める（既存実装の対応版：2022.3.22f1）。既存プロジェクトの`Packages/vpm-manifest.json`を正本とし、対応するVPM repositoryとパッケージ版を選ぶ。`vrc-get install`、`vrc-get resolve`、`vrc-get outdated`を利用する。必要な版の依存を導入してからUnityを起動する。開発時はUnityの[Embedded package](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-embed.html)を使う。リポジトリの `unity/` を唯一の実装正本とし、kaihenの初期化処理が変更分を `UNITY_PROJECT_ROOT/Packages/com.kaihenfactory.avatar/` へ一方向に反映する。配置先の利用者による変更は差分を示して止める。依存パッケージは公式VPM repositoryを `vrc-get repo add <url>` で登録し、Pythonが `unity/package.json` のvpmDependenciesを読み、既存locked版との適合を確認して、許可された不足依存のみ `vrc-get install <id> <version>` と `vrc-get resolve` で解決する。Embedded packageの自動依存解決を前提とせず、導入版のCLIで解決可能な版を選ぶ。配布版はVPM repositoryで導入し、既存の埋め込み版がある場合は利用者の変更を保全して切り替える。CLIの契約は[vrc-getの公式README](https://github.com/vrc-get/vrc-get/blob/master/README.md)に従う。
 
 ### 必須パッケージ
 
@@ -173,11 +177,11 @@ Vaultの唯一の生成入口は `mise run vault`。最新の入力と結果か�
 | Unity | `Assets/KaihenFactory/`、`Assets/Uploader/` | 派生資産、CAU設定 |
 | Vault | `OBSIDIAN_VAULT_ROOT` | dbtからの出力 |
 
-`select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。boothitemmanagerの実際のmanifestスキーマと更新識別子を確認し、対応する場合は変更shardのみ取得し、所有済み未適用・対応が確定した候補・予算内の追加購入候補を優先順に提示する。順位は適用可否、利用者の選択履歴、追加費用、未使用資産をSQLで決め、同一条件はproduct_key順にする。like数は人気の補助情報として扱う。却下済み候補は条件・資産・好みの変化があった場合に再提案する。SQLで候補を絞り込み、AIはconfig.jsonのproposal節で明示した利用枠（最大呼出回数・費用、既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で既存の認可済み実行基盤を利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。未解決問題の再開条件の変化と解決イベントも差分に含める。
+`select`は初期台帳または最後に成功した台帳から画像付き選択を提供する。`kaihen`は変更取得→dbt→採用済みでPrefab生成・CAU設定が未完了の選択の一括処理→結果取得→`mise run vault` を依存順に進める。実行開始時に選択の内容と参照資産の更新識別子を確定し、保存済みPrefab・CAU設定と照合して未完了の操作だけ再開する。必要なスキャン・取り込み後の型解決・Prefab生成を依存順に実行し、可能な限り同一Unity Batchmodeプロセスで順次処理する。Unity起動は未取得・更新されたUnity情報の取得または未完了の改変がある場合に限る。実行中に追加した選択は次回の実行対象とする。個別の失敗は依存する処理だけを停止し、独立した選択を続ける。CAU設定済みの選択はUpload待ちとして残し、利用者のUpload操作後に結果を取り込む。`mise run kaihen` はUpload結果の取込みだけでも実行できる。`mise run propose` は設定された予算・探索範囲・頻度とdbtの候補・選択履歴から新規提案を同じrequestsに保存し、GUIへ反映し `mise run vault` を呼ぶ。OSまたは既存の定期実行基盤から起動し、選択内容の正規化ハッシュと既存履歴を照合する。boothitemmanagerの実際のmanifestスキーマと更新識別子を確認し、対応する場合は変更shardのみ取得し、所有済み未適用・対応が確定した候補・予算内の追加購入候補を優先順に提示する。順位は適用可否、利用者の選択履歴、追加費用、未使用資産をSQLで決め、同一条件はproduct_key順にする。like数は人気の補助情報として扱う。却下済み候補は条件・資産・好みの変化があった場合に再提案する。SQLで候補を絞り込み、AIはconfig.jsonのproposal節で明示した利用枠（最大呼出回数・費用、既定0）の範囲内で参考画像・自然言語を解釈する。利用枠内で認可済みのローカルAI実行基盤のみを利用し、出力はrequestsと同じ構造のproposed候補とする。通常保守の差分がなければnoopとし、定期提案は設定された条件に従って探索する。未解決問題の再開条件の変化と解決イベントも差分に含める。
 
 同じUnityプロジェクトとDuckDBへの書き込みは直列化する。元資産・.meta・Blueprint ID・利用者データを守る。購入資産、認証情報、個人設定は利用者環境に保持する。コマンドの結果は取得成功かつ差分なし=noop（終了0）、権限・利用者操作待ち=blocked（終了非0）、実行失敗=stopped（終了非0）、処理完了=done（終了0）。一括処理は独立した選択を続け、失敗が1件以上ならstopped、失敗がなくblockedがあればblocked。CAU登録まで完了した選択はコマンドdone・選択上はUpload待ちとする。選択の完了状態は全指定Platformの成功根拠から導出する。results/<selection_id>.jsonはPythonの単一書き手が更新し、Unity Batchmodeは今回の実行結果をLibraryへ返す。対話型Editorは不変イベントを出力する。resultsにはselection_id、入力内容ハッシュ・資産更新識別子、output_prefab_guid、upload_setting_id、Prefab生成・CAU登録の実行結果、該当する問題イベントへの参照を保存する。Uploadイベントと発行済みBlueprint IDはeventsから取得し、resultsに複製しない。実行時の排他はOSのプロセス終了で解放されるロックを使用し、処理中表示はロックと固定した実行対象から導出する。変更前のファイル・meta・存在有無と操作対象をcheckpoints/<selection_id>/に退避してから変更し、異常終了時は結果と実ファイルを照合して完了済みの操作を再利用する。不完全な変更だけを復元し、利用者の後続変更がある場合は対象を示して止める。ローカル処理の完了と結果の保存後に不要な退避物を削除する。Upload済みの結果とBlueprint IDは保持する。
 
-通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。AIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
+通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
 ## 原典
 
