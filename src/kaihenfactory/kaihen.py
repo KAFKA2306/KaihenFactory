@@ -742,7 +742,7 @@ if __name__ == "__main__":
             open_booth()
             raise SystemExit(0)
         args = sys.argv[1:]
-        booth, unity, target = paths(create=args in (["sync"], ["vault"]))
+        booth, unity, target = paths(create=args == ["sync"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
@@ -759,7 +759,7 @@ if __name__ == "__main__":
                 raise SystemExit(0)
             if len(args) == 2 and args[0] == "cancel":
                 cancel_pending(unity, data, args[1])
-            elif args not in ([], ["sync"], ["vault"]):
+            elif args not in ([], ["sync"]):
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data, target)

@@ -237,11 +237,16 @@ impl App {
         if self.config_error || self.child.is_some() || self.retry_at.is_some() { return Err("Cannot refresh now".into()); }
         self.ready = false;
         self.retry_at = None;
-        self.config["paths"] = json!({
+        let paths = json!({
             "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1], "OBSIDIAN_VAULT_ROOT": self.paths[2]
         });
-        if self.config.get("workspace").is_none() { self.config["workspace"] = json!(DEFAULT_WORKSPACE); }
-        atomic_json(&self.root.join("config.json"), &self.config, true)?;
+        if self.config.get("paths") != Some(&paths) || self.config.get("workspace").is_none() {
+            let mut config = self.config.clone();
+            config["paths"] = paths;
+            if config.get("workspace").is_none() { config["workspace"] = json!(DEFAULT_WORKSPACE); }
+            atomic_json(&self.root.join("config.json"), &config, true)?;
+            self.config = config;
+        }
         if self.booth_watch.is_none() {
             match BoothWatch::new(Path::new(&self.paths[0])) {
                 Ok(watch) => { self.booth_watch = Some(watch); self.booth_watch_error = None; }
