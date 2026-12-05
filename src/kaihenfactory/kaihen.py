@@ -236,9 +236,19 @@ if __name__ == "__main__":
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
-            ok = True if sys.argv[1:] == ['vault'] else run(unity, data)
+            args = sys.argv[1:]
+            if args == ["install"]:
+                if (unity / "Temp/UnityLockfile").exists():
+                    raise ValueError("Close Unity Editor first")
+                deploy(unity, data)
+                print("done: local Unity extension installed")
+                raise SystemExit(0)
+            if args not in ([], ["sync"], ["vault"]):
+                raise ValueError("Unknown command")
+            ok = run(unity, data) if not args else True
             refresh_locked(booth, unity, data)
-            vault(unity, target, data)
+            if args != ["sync"] or (target / ".kaihenfactory-vault.json").is_file():
+                vault(unity, target, data)
         raise SystemExit(0 if ok else 1)
     except WriterBusy:
         print("blocked: another local writer holds the lock", file=sys.stderr)
