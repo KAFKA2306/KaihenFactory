@@ -397,6 +397,7 @@ VRCATALOGUE_FILES = {
     "avatars.parquet": "29fe0ef356b337ce01d773a40a402b4a4cfca534066edb491c8f1af199911299",
     "categories.parquet": "4602f56bae0f8c22d218d9febd27c016d41c92001be5bf2417f7cf7f44743c11",
     "item_categories.parquet": "cec030f8073fcaaa59708e4f66b8b8d415572bb8139a7b8c56931f3060fa861e",
+    "item_avatar_compatibility.parquet": "fff8b8855cae8f5d61891f3262f092db91af13b84f1e07c3b8b0f09ed8da041f",
 }
 
 

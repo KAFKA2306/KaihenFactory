@@ -106,6 +106,7 @@ struct Product {
     #[serde(default)] single_prefab: Option<PreviousPrefab>,
     #[serde(default)] known_combinations: Option<Vec<Value>>,
     #[serde(default)] mochi_profiles: Vec<Value>,
+    #[serde(default)] listed_avatar_product_ids: Vec<String>,
 }
 
 impl Product {
@@ -208,6 +209,7 @@ struct App {
     status: String,
     search: String,
     product_filter: &'static str,
+    listed_only: bool,
     avatar: Option<String>,
     restore_avatar: bool,
     items: Vec<String>,
@@ -263,7 +265,7 @@ impl App {
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, booth_watch: None, booth_watch_error: None,
-            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), product_filter: "candidates", avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
+            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -1071,10 +1073,24 @@ impl eframe::App for App {
                 ui.label("公開辞書を取得できないためBOOTHカテゴリで分類しています。").on_hover_text(error);
             }
             ui.separator();
+            let selected_avatar_id = self.avatar.as_ref()
+                .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
+                .and_then(|p| p.product_id.clone());
+            if self.ready && self.catalog.dictionary_error.is_none() && selected_avatar_id.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.listed_only, "対応衣装のみ")
+                        .on_hover_text("公開対応表で商品ページの対応が確認された衣装です。実際の適合はUnityで確認してください。");
+                    ui.hyperlink_to("VRCatalogue (CC BY 4.0)", "https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data");
+                });
+            } else {
+                self.listed_only = false;
+            }
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.catalog.products.iter().enumerate()
                 .filter(|(_, p)| p.in_filter(self.product_filter))
-                .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
+                .filter(|(_, p)| !self.listed_only || (p.can_item() && selected_avatar_id.as_ref()
+                    .is_some_and(|id| p.listed_avatar_product_ids.contains(id))))
+                .filter(|(_, p)| term.is_empty() || p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
                     || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
                 .map(|(i, _)| i).collect();
@@ -1085,6 +1101,8 @@ impl eframe::App for App {
                     "保存先を指定すると自動で商品を読み込みます。"
                 } else if !self.ready {
                     "商品一覧を更新できていません。上部の状態を確認してください。"
+                } else if self.listed_only {
+                    "公開対応表と現在の条件に一致する衣装がありません。「対応衣装のみ」を解除すると他の候補も表示できます。"
                 } else if !self.search.trim().is_empty() {
                     "検索条件に一致する商品がありません。"
                 } else if !self.catalog.products.is_empty() {
@@ -1105,7 +1123,9 @@ impl eframe::App for App {
                             ui.add(egui::Label::new(&p.name).truncate()).on_hover_text(&p.name);
                             ui.label(format!("{} · {} · {} packages", p.product_id.as_deref().unwrap_or(&p.product_key),
                                 p.product_type.as_deref().unwrap_or("カテゴリ未確認"), p.package_count));
-                            if p.previous_avatar.is_some() || p.previous_item.is_some() {
+                            if selected_avatar_id.as_ref().is_some_and(|id| p.listed_avatar_product_ids.contains(id)) {
+                                ui.label("商品ページで対応確認済み").on_hover_text("VRCatalogueの公開対応表。Unityでの適合は未確認です。");
+                            } else if p.previous_avatar.is_some() || p.previous_item.is_some() {
                                 ui.label("以前の改変で使ったPrefabあり");
                             } else if p.single_prefab.is_some() {
                                 ui.label("Prefab自動選択可");
