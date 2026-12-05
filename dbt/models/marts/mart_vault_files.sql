@@ -1,3 +1,5 @@
+{{ config(materialized='view') }}
+
 {% macro issue_summary(column) -%}
     left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
         '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
