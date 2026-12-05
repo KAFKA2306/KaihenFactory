@@ -16,17 +16,15 @@
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig.json未作成時だけ、`%USERPROFILE%/KaihenFactoryData/Unity` と `%USERPROFILE%/KaihenFactoryData/Obsidian` を既定の親フォルダとして用意する。BOOTHの実際の保存先は推測せず、本人が指定する。既存configの値は変更しない。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。Windowsの新規導入はREADMEの一括入口でGit・mise・MSVCを導入し、`mise run setup` へ渡す。setupだけがUnity Hub・Obsidian・vrc-getの不足分をWinGetで導入してGUIを起動する。Rust・uv等のプロジェクト依存はmiseの自動導入に委譲する。通常起動ではWinGetの再検索・再導入を行わない。起動・互換入口はmise.tomlを正本とする。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+Git管理外の `config.json` を設定の正本とする。入力は `paths.BOOTH_ROOT` と `paths.UNITY_PROJECT_ROOT` の絶対パス、`workspace`（初期値 `KaihenFactory/default`）、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig未作成時は `%USERPROFILE%/KaihenFactoryData` を作業データの親フォルダとする。BOOTH保存先は本人が指定する。設定が揃えば原子的に保存して同期する。Windowsの新規導入はREADMEの一括入口でGit・mise・MSVCを導入し、`mise run setup` へ渡す。setupだけがUnity Hub・Obsidian・vrc-getの不足分をWinGetで導入してGUIを起動する。Rust・uv等のプロジェクト依存はmiseの自動導入に委譲する。通常起動ではWinGetの再検索・再導入を行わない。起動・互換入口はmise.tomlを正本とする。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
 | `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル（配下の `b<数字>/`） |
-| `UNITY_PROJECT_ROOT` | Unityプロジェクト群の親フォルダ。実体は配下の `workspace` |
-| `OBSIDIAN_VAULT_ROOT` | Vault群の親フォルダ。実体は同じ `workspace` |
+| `UNITY_PROJECT_ROOT` | Unity・DB・Vaultの共通親フォルダ |
 
-`config.json` の `workspace` は共通の2階層相対識別子（初期値 `KaihenFactory/default`）。BOOTHは共有し、UnityとVaultはこの識別子で分離する。初回syncは空または未作成の作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成したプロジェクトは改変・install時に固定版の依存をvrc-getで復元できる。VPMリポジトリは登録済みのものを利用する。旧形式の直接指定フォルダは移動・変更しない。
+workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存は登録済みVPMリポジトリからvrc-getで復元する。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
 
-共通コマンドの `OBSIDIAN_VAULT_PATH` には実行時に `OBSIDIAN_VAULT_ROOT/workspace` を渡す。プロジェクト固有のデータは実行契約の保存先に従う。
 
 BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する（[自動DL拡張](https://booth.pm/ja/items/7858580)・[BOOTH Free Downloader](https://zenn.dev/yuhineru/articles/booth-free-collector-design)は任意）。無料・有料を問わず、公式ManagerがBOOTH_ROOTへ保存・登録した資産を同じ経路で取り込む。無料取得専用のDB・認証・HTTPクライアントを設けず、[公式無料DL履歴](https://accounts.booth.pm/library/free_downloads)と任意の取得ツールへの直接リンクをGUIに置く。取得方法を選ぶ中間メニューは設けない。登録や保存だけから取得価格・購入・対応可否を推測しない。GUIの「BOOTHライブラリを開く」と `mise run booth` は同期や設定に依存せず公式ライブラリを開く。本人が通常の操作または任意のChrome拡張で商品を追加する。Free Downloader v3.0.6の作者説明では公式Managerへ登録するが、配布先・実機互換性は未確認。無料DL履歴は2026年6月15日以降の記録。外部取得ツールのインストール・起動・ダウンロード開始は本人に委譲する。GUI起動中は[notify](https://docs.rs/notify/8.2.0/notify/)でBOOTH保存先を監視し、登録DBとWALのサイズ・更新日時も既存の監視周期で読み取る。変更が3秒以上落ち着いてから既存syncを実行し、実行中に生じた変更も後続同期へ渡す。これはDL成功の証明ではない。初回設定・保存先変更・通常の資産更新は自動同期し、GUIの常設更新ボタンを設けない。同期失敗や監視不能時だけ理由と再同期の入口を表示する。CLIの手動同期は維持する。状態表示は画面上部に集約し、0件の集計や重複した処理説明を表示しない。拡張の導入は[作者の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に委譲し、配置先探索・再配布・認証情報取得・popup.htmlの単独実行は行わない。`b<数字>/` を再帰列挙し、1保存フォルダを `product_key=local:<booth_folder>`、未購入候補を `booth:<product_id>` とする。ファイルは商品内相対パスで識別し、名称・画像・商品IDの取得元を保持する。購入と保存は別の事実とし、商品IDは明示的な根拠で確定する。欠損はNULL、表示名はファイル名等で補う。複数商品同居が判明すれば停止。購入後は確認済み商品IDで候補と保存フォルダを結び重複表示しない。[既存の読み取り実装](https://github.com/KAFKA2306/avatars2509/blob/main/tools/vrc_dressup.py)を参照し、非公開形式は実物から確定する。商品名・ID・カテゴリはBOOTH Library Managerの登録DB（Windowsの既定は `%APPDATA%/pm.booth.library-manager/data.db`、別配置は `config.json` の `booth_library_db`）を読み取り専用で参照する。[既知の登録形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)の登録IDと商品IDの結合を使い、購入の有無は推測しない。DBがなければフォルダ名で表示し、取得失敗・形式変更は停止理由を返す。所有状況はBOOTH Library Manager、公開候補は[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)を参照する。
 
@@ -129,7 +127,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 ## 実行契約
 
-Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。`Library/KaihenFactory/` のsources・kaihen.duckdb・catalog.jsonは再生成可能な派生物、upload-request.jsonとactive-attempt.jsonは実行用の一時状態とする。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
+Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` には互換実行契約としてcatalog.json・upload-request.json・active-attempt.json・batch-result.json・unity.log・埋込パッケージ台帳を保持する。DBとVaultは再生成可能な派生物とする。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
 [mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。`kaihen` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 

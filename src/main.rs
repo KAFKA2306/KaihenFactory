@@ -5,7 +5,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use std::sync::{Arc, Mutex};
 use std::{fs, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
-const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
+const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
 
 fn workspace(config: &Value) -> Option<&str> {
@@ -130,7 +130,7 @@ struct App {
     root: PathBuf,
     config: Value,
     config_error: bool,
-    paths: [String; 3],
+    paths: [String; 2],
     catalog: Catalog,
     selections: std::collections::BTreeMap<String, SelectedPrefab>,
     issue_note: String,
@@ -173,13 +173,10 @@ impl App {
                 #[cfg(target_os = "windows")]
                 if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute()) {
                     let data = home.join("KaihenFactoryData");
-                    for (key, name) in [(KEYS[1], "Unity"), (KEYS[2], "Obsidian")] {
-                        let path = data.join(name);
-                        if let Err(e) = fs::create_dir_all(&path) {
-                            status = format!("既定の保存先を作成できません。保存先を指定してください: {e}");
-                        } else if let Some(path) = path.to_str() {
-                            config["paths"][key] = json!(path);
-                        }
+                    if let Err(e) = fs::create_dir_all(&data) {
+                        status = format!("既定の保存先を作成できません。保存先を指定してください: {e}");
+                    } else if let Some(path) = data.to_str() {
+                        config["paths"][KEYS[1]] = json!(path);
                     }
                 }
                 (config, false, status)
@@ -296,7 +293,7 @@ impl App {
         self.ready = false;
         self.retry_at = None;
         let paths = json!({
-            "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1], "OBSIDIAN_VAULT_ROOT": self.paths[2]
+            "BOOTH_ROOT": self.paths[0], "UNITY_PROJECT_ROOT": self.paths[1]
         });
         if self.config.get("paths") != Some(&paths) || self.config.get("workspace").is_none() {
             let mut config = self.config.clone();
@@ -587,7 +584,8 @@ impl eframe::App for App {
                                         line.strip_prefix("KAIHEN_SYNC_RESULT: ").or_else(|| line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")))
                                         .collect::<Vec<_>>().join("\n")
                                 } else {
-                                    "一部の改変が停止しました。「改変・アップロード状況」と「問題と対処」で原因を確認してください。".into()
+                                    format!("一部の改変が停止しました。「改変・アップロード状況」で原因を確認してください。\n{}",
+                                        output.lines().filter(|line| line.starts_with("stopped:")).collect::<Vec<_>>().join("\n"))
                                 };
                             }
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
@@ -740,9 +738,9 @@ impl eframe::App for App {
                         ui.hyperlink_to("Unity 2022.3.22f1（公式インストール）", "https://unity.com/releases/editor/whats-new/2022.3.22f1");
                     }
                 }
-                for i in 0..3 {
+                for i in 0..2 {
                     ui.horizontal(|ui| {
-                        ui.label(["BOOTHの保存先", "Unityの親フォルダ", "Obsidianの親フォルダ"][i]);
+                        ui.label(["BOOTHの保存先", "作業データの親フォルダ"][i]);
                         if ui.button(if self.paths[i].is_empty() { "選択" } else { "変更" }).clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;

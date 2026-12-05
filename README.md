@@ -63,7 +63,16 @@ PowerShellを開き、以下をまとめてコピーして実行します。必�
 - [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。
 - [ALCOM](https://vrc-get.anatawa12.com/alcom/)またはVCCで[必要なVPMリポジトリ](unity/package.json)を登録します。
 
-GUIでBOOTH Library Managerの保存先を指定すると自動同期します。UnityとObsidianの保存先は自動作成され、変更もできます。
+GUIでBOOTH Library Managerの保存先を指定すると自動同期します。作業データの親フォルダは自動設定されます。Unity・DB・Vaultは同じ場所に並びます（既定の作業名の場合）：
+
+```text
+KaihenFactory/
+  default/       Unity
+  default-db/    DuckDB・dbt
+  default-vault/ Obsidian
+```
+
+既存環境はUnityの位置を維持し、その隣にDBとVaultを再生成します。旧Vaultと旧DBは削除しません。
 
 再起動を求められた場合は再起動後に同じ手順を実行してください。Git・mise・MSVCの導入済み環境では、KaihenFactoryのフォルダから次のコマンドでセットアップを再開できます。
 
@@ -111,7 +120,7 @@ GUIの「改変・アップロード状況」とObsidianで結果を確認でき
 ## 7. 困ったとき
 
 - 商品一覧が更新されない：「再同期」を押します。
-- 改変に失敗した：「改変・アップロード状況」で理由を確認し、解消後に「保存済みの改変を再開」を押します。
+- 改変に失敗した：「改変・アップロード状況」で理由を確認し、解消後に「保存済みの改変を再開」を押します。Unityの詳細ログはUnityプロジェクト内の `Library/KaihenFactory/unity.log` にあります。
 - 未生成の選択を取り消したい：「未生成の選択を取り消す」を押します。
 - 問題と対処を残したい：「問題と対処」に記録します。
 

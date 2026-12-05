@@ -15,7 +15,7 @@ from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, imp
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT")
+KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
 
 
 def read_json(path):
@@ -90,7 +90,7 @@ def paths(create=False):
     for key in KEYS:
         raw = config.get("paths", {}).get(key)
         if not isinstance(raw, str) or not Path(raw).is_absolute():
-            raise ValueError(f"{key}: select an existing absolute directory")
+            raise ValueError(f"{key}: 絶対パスの保存先を指定してください。現在値: {raw!r}")
         path = Path(raw).resolve(strict=True)
         if not path.is_dir():
             raise ValueError(f"{key}: not a directory")
@@ -98,25 +98,23 @@ def paths(create=False):
     for i, left in enumerate([ROOT, *values]):
         for right in [ROOT, *values][i + 1:]:
             if left == right or left in right.parents or right in left.parents:
-                raise ValueError("Source checkout, BOOTH, Unity and Vault must be separate directories")
+                raise ValueError(f"保存先が重複しています。ソース・BOOTH・作業先は分離してください: {left} / {right}")
     workspace = config.get("workspace", DEFAULT_WORKSPACE)
     if not isinstance(workspace, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", workspace):
         raise ValueError("workspace must be group/project (letters, numbers, _ or -)")
-    booth, unity_parent, vault_parent = values
+    booth, unity_parent = values
     if (unity_parent / "ProjectSettings/ProjectVersion.txt").is_file():
-        raise ValueError("UNITY_PROJECT_ROOT must be a parent folder, not a Unity project")
-    unity, target = safe(unity_parent, workspace), safe(vault_parent, workspace)
+        raise ValueError(f"Unityプロジェクト自体ではなく親フォルダを指定してください: {unity_parent}")
+    unity = safe(unity_parent, workspace)
+    db_dir = safe(unity_parent, unity.with_name(unity.name + "-db"))
+    target = safe(unity_parent, unity.with_name(unity.name + "-vault"))
     if create and (not unity.exists() or (unity.is_dir() and not any(unity.iterdir()))):
         initialize_unity(unity)
     if not (unity / "Assets").is_dir() or not (unity / "ProjectSettings/ProjectVersion.txt").is_file():
         raise ValueError("Workspace has no Unity project; use Refresh catalog with an empty workspace")
     if not (unity / "Packages/vpm-manifest.json").is_file():
         raise ValueError("Workspace has no VRChat VPM manifest")
-    if create:
-        target.mkdir(parents=True, exist_ok=True)
-    if not target.is_dir():
-        raise ValueError("Workspace Vault is missing; use Refresh catalog")
-    return booth, unity, target
+    return booth, unity, db_dir, target
 
 
 class WriterBusy(Exception):
@@ -395,16 +393,30 @@ def public_dictionary(data):
         return cache, str(exc)
 
 
-def refresh_locked(booth, unity, data, target):
+def refresh_locked(booth, unity, data, db_dir, target):
         from concurrent.futures import ThreadPoolExecutor
-        sources = data / "sources"
+        print(f"KAIHEN_PROGRESS: DB保存先を準備中: {db_dir}", flush=True)
+        owner = safe(db_dir, ".kaihenfactory-db.json")
+        if owner.is_file():
+            if read_json(owner).get("unity_project_root") != str(unity):
+                raise ValueError(f"DB保存先が別プロジェクトに属します: {db_dir}")
+        elif db_dir.exists() and (not db_dir.is_dir() or any(db_dir.iterdir())):
+            raise ValueError(f"未管理のDB保存先を保護して停止しました: {db_dir}")
+        else:
+            db_dir.mkdir(parents=True, exist_ok=True)
+            save(owner, {"unity_project_root": str(unity)})
+        db_path = safe(db_dir, "kaihen.duckdb")
+        sources = safe(db_dir, "sources")
+        for name in ("products", "requests", "results", "events"):
+            safe(sources, name + ".ndjson")
+        print(f"Unity: {unity}\nDuckDB: {db_path}\nVault: {target}", flush=True)
         local = unity / ".kaihenfactory"
         if not no_links(local):
             raise ValueError("Unsafe history root")
         print("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中", flush=True)
         # Independent inputs, distinct output paths. Join before invoking dbt.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            dictionary_job = pool.submit(public_dictionary, data)
+            dictionary_job = pool.submit(public_dictionary, db_dir)
             extract(booth, sources)
             print("KAIHEN_PROGRESS: 改変・アップロード履歴を読み込み中", flush=True)
             ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
@@ -416,11 +428,11 @@ def refresh_locked(booth, unity, data, target):
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
             print("Public dictionary unavailable; using local BOOTH categories: " + dictionary_error, file=sys.stderr)
-        os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
+        os.environ["KAIHEN_DATA_ROOT"] = db_dir.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
         os.environ["DBT_USE_COLORS"] = "false"
-        os.environ["DBT_TARGET_PATH"] = str(data / "target")
-        os.environ["DBT_LOG_PATH"] = str(data / "logs")
+        os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
+        os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
         from dbt.cli.main import dbtRunner
         result = dbtRunner().invoke([
@@ -431,12 +443,9 @@ def refresh_locked(booth, unity, data, target):
         if not result.success:
             raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
         import duckdb
-        with duckdb.connect(str(data / "kaihen.duckdb")) as db:
-            # The retired table was a derived dbt projection of the same inputs.
-            # Drop only after the replacement models have completed successfully.
-            db.execute("drop table if exists main.mart_unitypackages")
+        with duckdb.connect(str(db_path)) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
-                       "duckdb_path": str(data / "kaihen.duckdb"), "vault_path": str(target)}
+                       "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", "select * from main.mart_products order by product_key"),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
@@ -454,9 +463,7 @@ def refresh_locked(booth, unity, data, target):
         vault(unity, target, documents)
         print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
         write_atomic(data / "catalog.json", payload)
-        # Retire only the derived legacy cache, after publication succeeds.
-        safe(sources, "packages.ndjson").unlink(missing_ok=True)
-        print(f"DuckDB: {data / 'kaihen.duckdb'}", flush=True)
+        print(f"DuckDB: {db_path}", flush=True)
         print(f"Obsidian Vault: {target}", flush=True)
         print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
         print(f"KAIHEN_SYNC_RESULT: 同期完了：商品 {len(catalog['products'])}件・Vault {len(documents)}ファイル", flush=True)
@@ -778,9 +785,9 @@ def vault(unity, target, documents):
     owner = safe(target, ".kaihenfactory-vault.json")
     previous = read_json(owner) if owner.exists() else None
     if previous is None and ((target / "index.md").exists() or (target / "wiki").exists()):
-        raise ValueError("Unowned Vault; choose an empty Vault")
+        raise ValueError(f"未管理のVaultを保護して停止しました: {target}")
     if previous is not None and previous.get("unity_project_root") != str(unity):
-        raise ValueError("Vault belongs to a different Unity project")
+        raise ValueError(f"Vaultが別のUnityプロジェクトに属します: {target}")
     old = previous.get("files", {}) if previous else {}
     payloads = {relative: text.encode() for relative, text in documents.items()}
     hashes = {relative: digest(payload) for relative, payload in payloads.items()}
@@ -791,7 +798,7 @@ def vault(unity, target, documents):
         if path.exists():
             current_hash = digest(path.read_bytes())
             if relative not in old or current_hash != old[relative]:
-                raise ValueError(f"Unowned or modified Vault file; preserved: {relative}")
+                raise ValueError(f"未管理または編集されたVaultファイルを保護して停止しました: {path}")
         if relative in payloads and current_hash != hashes[relative]:
             changes[relative] = payloads[relative]
     for relative, payload in changes.items():
@@ -820,7 +827,7 @@ if __name__ == "__main__":
             args = []
         if args == ["sync"]:
             print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
-        booth, unity, target = paths(create=args == ["sync"])
+        booth, unity, db_dir, target = paths(create=args == ["sync"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
@@ -840,7 +847,7 @@ if __name__ == "__main__":
             elif args not in ([], ["sync"]):
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
-            refresh_locked(booth, unity, data, target)
+            refresh_locked(booth, unity, data, db_dir, target)
             if review and ok:
                 try:
                     open_review(unity, data)
@@ -853,5 +860,7 @@ if __name__ == "__main__":
         print("blocked: another local writer holds the lock", file=sys.stderr)
         raise SystemExit(75)
     except Exception as exc:
-        print("stopped:", exc, file=sys.stderr)
+        import traceback
+        print(f"stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
+        traceback.print_exc()
         raise SystemExit(1)
