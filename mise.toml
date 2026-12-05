@@ -25,7 +25,7 @@ run = "cargo run --release"
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.refresh-catalog]
-description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新する"
+description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新し、Unityを準備する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} refresh-catalog"
 
 [tasks.create-avatar]
@@ -39,11 +39,3 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-
 [tasks.import-unitypackage]
 description = "unitypackageのPrefab一覧を見る。GUID指定時はそのPrefabと依存資産を取り込む"
 run = "{{ vars.uv_run }} {{ vars.cli }} import-unitypackage"
-
-[tasks.update-kaihenfactory-package]
-description = "Unityを閉じた状態でKaihenFactoryのUnity拡張と必要なVPMパッケージを更新する"
-run = "{{ vars.uv_run }} {{ vars.cli }} update-kaihenfactory-package"
-
-[tasks.check-setup]
-description = "設定・Unity Editor・VPMパッケージの不足を調べる（変更なし）"
-run = "{{ vars.uv_run }} {{ vars.cli }} check-setup"

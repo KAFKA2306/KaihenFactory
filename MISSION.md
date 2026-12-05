@@ -131,7 +131,7 @@ CLI・Editor・利用者のerror / crash / issue / resolution / uploadはevents�
 
 差分処理直前にロック下でactive-attempt.jsonを原子的に保存し、終端結果の永続化後に削除する。次回ロック取得時は終端結果のない試行だけattempt_idから決めたIDでcrashを記録し、原因は根拠がある場合のみ補完する。noopは記録しない。解決はissue_id・occurrence_event_id・対象・入力・工程が一致する実際の成功根拠で確定する。再発すればopenに戻し、過去の解決は後続の再発を閉じない。既知の対処は適用条件が一致する場合に再利用し、コード・SQL・設定へ還元する。
 
-問題一覧はmart_issuesから生成し、頻発する問題と再利用可能な対処を優先する。ログ全文・認証情報・非公開IDを台帳へ複製せず原本を参照する。DB未生成・同期失敗時にも `check-setup` で設定・Unity Editor・VPMの不足を読み取り専用で診断できる。GUIの失敗時は直近1件のCLI出力をローカルの `logs/last-failed-task.log` に保存し、再起動後も開ける。競合による再試行と成功ログは保存しない。自動送信・共有・新規台帳は設けない。
+問題一覧はmart_issuesから生成し、頻発する問題と再利用可能な対処を優先する。ログ全文・認証情報・非公開IDを台帳へ複製せず原本を参照する。GUIの失敗時は直近1件のCLI出力をローカルの `logs/last-failed-task.log` に保存し、再起動後も開ける。競合による再試行と成功ログは保存しない。自動送信・共有・新規台帳は設けない。
 
 ## Vault
 
@@ -160,12 +160,11 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 | 用途 | コマンド |
 | --- | --- |
 | 改変と確認用Unity起動 | `mise run create-avatar -- --review` |
-| Unity拡張更新 | `mise run update-kaihenfactory-package` |
 | 未生成の予約取消 | `mise run cancel-avatar-request -- SELECTION_ID` |
 | Prefab候補一覧 | `mise run import-unitypackage -- "b123/example.unitypackage"` |
 | 指定Prefabと依存の取り込み | `mise run import-unitypackage -- "b123/example.unitypackage" PREFAB_GUID` |
 
-改変・拡張更新・取り込みの前にUnityを閉じる。IDとパスは実際の対象を指定する。
+改変・取り込みの前にUnityを閉じる。IDとパスは実際の対象を指定する。
 
 通常起動は `open-app`、GUIの自動同期は `refresh-catalog` を呼ぶ。タスク名とPythonの操作名を統一する。通常起動のdefaultのみ維持し、利用者データ・生成済み資産・Upload履歴は保全する。タスク名は操作と対象が想像できる平易で具体的な語彙、説明は日本語とし、必要なVRChat・Unityの公式用語を使う。Uploadを行わない操作をUploadと呼ばない。Unity Hub標準配置以外はローカルconfig.jsonのunity_editorに実行ファイルの絶対パスを指定する。MSVCの導入・再起動の問題は[Microsoftの導入案内](https://learn.microsoft.com/ja-jp/cpp/overview/acquire-msvc?view=msvc-170)を参照する。
 
