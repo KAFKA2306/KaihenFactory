@@ -48,8 +48,7 @@ mise run import -- "b123/example.unitypackage" PREFAB_GUID
 
 - `git pull`：ソースを更新
 - `mise run install`：Unityを閉じて導入済みの拡張を更新
-- `mise run sync`：資産一覧を更新
-- `mise run vault`：Obsidian Vaultを更新
+- `mise run sync`：資産一覧とObsidian Vaultをまとめて更新
 
 Unity Hubの標準配置以外では、ローカルの `config.json` の `unity_editor` にUnity実行ファイルの絶対パスを指定してください。
 

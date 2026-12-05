@@ -251,7 +251,7 @@ impl App {
             && !self.items.is_empty() && self.items.iter().all(packaged)
     }
 
-    fn save(&self, accepted: bool) -> Result<String, String> {
+    fn save(&self) -> Result<String, String> {
         if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
         let name = if self.name.trim().is_empty() {
@@ -263,8 +263,8 @@ impl App {
         let id = uuid::Uuid::new_v4().to_string();
         let known = self.matching_history();
         let confirmed = self.compatible || known;
-        let preview = accepted && !confirmed && self.preview_candidate();
-        if accepted && (!(confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k))) {
+        let preview = !confirmed && self.preview_candidate();
+        if !(confirmed || preview) || !self.selections.contains_key(avatar) || self.items.iter().any(|k| !self.selections.contains_key(k)) {
             return Err("Choose prefabs; confirm compatibility or use package preview".into());
         }
         let items: Vec<Value> = self.items.iter().map(|key|
@@ -275,12 +275,12 @@ impl App {
             "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
-            "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted && confirmed,
-            "compatibility_source": if !accepted { "unconfirmed" } else if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
+            "decision": "accepted", "supersedes_selection_id": null, "compatibility_confirmed": confirmed,
+            "compatibility_source": if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
         });
         let path = Path::new(&self.paths[1]).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
-        Ok(format!("Saved {} {id}", if accepted { "accepted selection" } else { "draft" }))
+        Ok(format!("Saved selection {id}"))
     }
 }
 
@@ -435,9 +435,6 @@ impl eframe::App for App {
             ui.label("Saved folders only. Product type, ownership metadata and compatibility are unconfirmed.");
             ui.label(format!("Avatar: {} | Items: {}", self.avatar.as_deref().unwrap_or("Not selected"), self.items.len()));
             ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
-            if ui.add_enabled(self.ready && self.avatar.is_some() && !self.items.is_empty(), egui::Button::new("Save draft")).clicked() {
-                self.status = match self.save(false) { Ok(s) => s, Err(e) => e };
-            }
             if self.ready && self.avatar.is_some() {
                 if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
                     match pick_prefab(&self.paths[1]) {
@@ -469,7 +466,7 @@ impl eframe::App for App {
                 }
                 if ui.add_enabled((confirmed || preview) && self.child.is_none(),
                     egui::Button::new(if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
-                    self.status = match self.save(true) { Ok(s) => s, Err(e) => e };
+                    self.status = match self.save() { Ok(s) => s, Err(e) => e };
                 }
             }
             if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {

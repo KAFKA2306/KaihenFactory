@@ -260,8 +260,7 @@ if __name__ == "__main__":
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data)
-            if args != ["sync"] or (target / ".kaihenfactory-vault.json").is_file():
-                vault(unity, target, data)
+            vault(unity, target, data)
         raise SystemExit(0 if ok else 1)
     except WriterBusy:
         print("blocked: another local writer holds the lock", file=sys.stderr)

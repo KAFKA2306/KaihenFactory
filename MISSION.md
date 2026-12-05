@@ -58,7 +58,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加」は選択保存のみでUnityを起動せず、実行はkaihenに委譲する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログ更新（管理済みVaultも更新）に限定し改変・Uploadを起動しない。競合中は前回成功データを保持して再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加」は選択保存のみでUnityを起動せず、実行はkaihenに委譲する。results/eventsの変更でsyncを起動し、Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持して再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
