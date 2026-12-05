@@ -663,11 +663,19 @@ def deploy(unity, data):
             import shutil
             if not shutil.which("vrc-get"):
                 raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), reopen the terminal, and register the required VPM repositories in VCC/ALCOM")
-            print("Restoring pinned VPM packages...", flush=True)
-            subprocess.run(["vrc-get", "resolve"], cwd=unity, check=True)
+            print("KAIHEN_PROGRESS: VPM依存を復元中: " + ", ".join(missing), flush=True)
+            resolved = subprocess.run(["vrc-get", "resolve"], cwd=unity, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+            if resolved.stdout:
+                print(resolved.stdout, end="" if resolved.stdout.endswith("\n") else "\n", flush=True)
+            if resolved.returncode:
+                details = " / ".join(line.strip() for line in resolved.stdout.splitlines() if line.strip())[-2000:]
+                raise RuntimeError(f"vrc-get resolve 失敗（終了コード {resolved.returncode}）: "
+                                   f"{details or '診断出力なし'} / 不足: {', '.join(missing)}"
+                                   " / VCC・ALCOMのVPMリポジトリと必要版を確認してください")
             missing = missing_packages()
         if missing:
-            raise ValueError("Install supported VPM versions first: " + ", ".join(missing))
+            raise ValueError("必要なVPMパッケージが不足しています: " + ", ".join(missing))
     dest = safe(unity, "Packages/" + PACKAGE)
     ledger = safe(data, "embedded-package.json")
     previous = read_json(ledger) if ledger.exists() else {}
