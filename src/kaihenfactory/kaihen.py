@@ -420,12 +420,22 @@ def public_dictionary(data):
             raise ValueError("Public dictionary checksum or size mismatch: " + name)
         write_atomic(path, payload)
 
-    try:
-        with ThreadPoolExecutor(max_workers=len(VRCATALOGUE_FILES)) as pool:
-            list(pool.map(fetch, VRCATALOGUE_FILES.items()))
-        return cache, None
-    except (OSError, ValueError) as exc:
-        return cache, str(exc)
+    def fetch_status(entry):
+        try:
+            fetch(entry)
+            return entry[0], None
+        except (OSError, ValueError) as exc:
+            return entry[0], f"{entry[0]}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=len(VRCATALOGUE_FILES)) as pool:
+        errors = dict(pool.map(fetch_status, VRCATALOGUE_FILES.items()))
+
+    def error_for(names):
+        return "; ".join(errors[name] for name in names if errors[name]) or None
+
+    return (cache,
+            error_for(("avatars.parquet", "categories.parquet", "item_categories.parquet")),
+            error_for(("avatars.parquet", "item_avatar_compatibility.parquet")))
 
 
 # Public directory metadata, not the actual conversion assets.
@@ -455,7 +465,7 @@ def public_mochi(data):
         return str(exc)
 
 
-def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, mochi_error):
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, mochi_error):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -465,7 +475,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, moch
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, MOCHI_REV, mochi_error],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHI_REV, mochi_error],
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -539,7 +549,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
             product_hash = extract("products", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             source_hashes = [product_hash, *history_job.result()]
-            dictionary, dictionary_error = dictionary_job.result()
+            dictionary, dictionary_error, compatibility_error = dictionary_job.result()
             mochi_error = mochi_job.result()
         os.environ["KAIHEN_MOCHI_READY"] = "1" if mochi_error is None else "0"
         if mochi_error is not None:
@@ -548,13 +558,16 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
             print("Public dictionary unavailable; using local BOOTH categories: " + dictionary_error, file=sys.stderr)
+        os.environ["KAIHEN_COMPATIBILITY_READY"] = "1" if compatibility_error is None else "0"
+        if compatibility_error is not None:
+            print("Public compatibility unavailable: " + compatibility_error, file=sys.stderr)
         os.environ["KAIHEN_DATA_ROOT"] = db_dir.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
         os.environ["DBT_USE_COLORS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         catalog_path = safe(data, "catalog.json")
-        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, mochi_error)
+        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, mochi_error)
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
@@ -573,7 +586,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         import duckdb
         with duckdb.connect(str(db_path)) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
-                       "mochi_error": mochi_error,
+                       "compatibility_error": compatibility_error, "mochi_error": mochi_error,
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", "select * from main.mart_products order by product_key"),
