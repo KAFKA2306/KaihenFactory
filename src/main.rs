@@ -414,9 +414,14 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("KaihenFactory");
+            ui.horizontal(|ui| {
+                ui.heading("KaihenFactory");
+                if ui.add_enabled(!self.status.is_empty(), egui::Button::new("Copy status")).on_hover_text("Copy the displayed status and error log. Review before sharing.").clicked() {
+                    ctx.copy_text(self.status.clone());
+                }
+            });
             egui::ScrollArea::vertical().id_salt("task-status").max_height(160.0).show(ui, |ui| {
-                ui.label(egui::RichText::new(&self.status));
+                ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
             });
             if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
