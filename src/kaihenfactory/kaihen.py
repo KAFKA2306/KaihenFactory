@@ -22,14 +22,28 @@ def read_json(path):
 
 
 def write_atomic(path, data):
-    if path.exists() and path.read_bytes() == data:
-        return
+    """Publish bytes or a stream of byte chunks without replacing identical content."""
+    checksum = None
+    if isinstance(data, bytes):
+        if (path.is_file() and path.stat().st_size == len(data)
+            and hash_file(path) == hashlib.sha256(data).digest()):
+            return
+        chunks = (data,)
+    else:
+        chunks = data
+        checksum = hashlib.sha256()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".kaihen-")
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            for chunk in chunks:
+                stream.write(chunk)
+                if checksum is not None:
+                    checksum.update(chunk)
             stream.flush()
+            if (checksum is not None and path.is_file() and path.stat().st_size == stream.tell()
+                and hash_file(path) == checksum.digest()):
+                return
             os.fsync(stream.fileno())
         os.replace(name, path)
     finally:
@@ -37,24 +51,8 @@ def write_atomic(path, data):
 
 
 def ndjson(path, rows):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".kaihen-")
-    staged = Path(name)
-    try:
-        checksum = hashlib.sha256()
-        with os.fdopen(fd, "wb") as stream:
-            for row in rows:
-                payload = (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
-                stream.write(payload)
-                checksum.update(payload)
-            stream.flush()
-            if (path.is_file() and path.stat().st_size == stream.tell()
-                and hash_file(path) == checksum.digest()):
-                return
-            os.fsync(stream.fileno())
-        os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
+    write_atomic(path, ((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
+                        for row in rows))
 
 
 TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
@@ -225,9 +223,8 @@ def booth_metadata():
     return result
 
 
-def extract(booth, sources, legacy=None):
+def product_rows(booth, sources, legacy=None):
     import tarfile
-    products = []
     metadata = booth_metadata()
     previous = safe(sources, "products.ndjson")
     if not previous.exists() and legacy is not None and legacy.is_file():
@@ -238,7 +235,8 @@ def extract(booth, sources, legacy=None):
             for line in stream:
                 row = json.loads(line)
                 for package in row.get("packages") or []:
-                    old[(row["product_key"], package["package_path"])] = package
+                    old[(row["product_key"], package["package_path"])] = (
+                        package.get("identity"), package.get("sha256"))
                     if package.get("sha256") and "prefabs" in package and not package.get("inspection_error"):
                         by_hash[package["sha256"]] = package["prefabs"]
     for folder in sorted(booth.iterdir()):
@@ -259,7 +257,7 @@ def extract(booth, sources, legacy=None):
                         archives.append(path)
         key = f"local:{folder.name}"
         packages = []
-        products.append({
+        product = {
             "packages": packages,
             "product_key": key, "booth_folder": folder.name,
             "product_id": None, "name": folder.name, "product_type": None,
@@ -267,13 +265,13 @@ def extract(booth, sources, legacy=None):
             **metadata.get(folder.name, {}),
             "purchased": None, "saved": saved,
             "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
-        })
+        }
         for file in archives:
             relative = file.relative_to(folder).as_posix()
             stat = file.stat()
-            old_row = old.get((key, relative), {})
+            old_identity, old_digest = old.get((key, relative), (None, None))
             identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
-            digest = old_row.get("sha256") if old_row.get("identity") == identity else None
+            digest = old_digest if old_identity == identity else None
             if not digest:
                 print(f"KAIHEN_PROGRESS: 新規・変更パッケージの解析: {file.name}", flush=True)
                 digest = hash_file(file).hex()
@@ -296,7 +294,7 @@ def extract(booth, sources, legacy=None):
                 "package_path": relative, "sha256": digest,
                 "source": file.relative_to(booth).as_posix(), "identity": identity,
             })
-    ndjson(sources / "products.ndjson", products)
+        yield product
 
 
 def history_rows(directory, *, request_source=False):
@@ -537,7 +535,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
             dictionary_job = pool.submit(public_dictionary, db_dir, data)
             mochi_job = pool.submit(public_mochi, db_dir)
             history_job = pool.submit(extract_history)
-            extract(booth, sources, safe(data, "sources/products.ndjson"))
+            ndjson(sources / "products.ndjson", product_rows(booth, sources, safe(data, "sources/products.ndjson")))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             history_job.result()
             dictionary, dictionary_error = dictionary_job.result()
