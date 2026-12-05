@@ -267,25 +267,10 @@ impl eframe::App for App {
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
-                let groups: std::collections::BTreeSet<&str> = self.uploads.iter()
-                    .filter(|row| row["state"] == "cau_registered")
-                    .filter_map(|row| row["upload_group_path"].as_str()).collect();
-                for path in groups {
-                    ui.horizontal(|ui| {
-                        ui.label("CAU batch");
-                        ui.monospace(path);
-                        if ui.button("Copy path").clicked() { ui.ctx().copy_text(path.to_owned()); }
-                    });
-                }
-                ui.label("Review the actual CAU target list. Previously uploaded or cancelled selections must not be included unless intended.");
+                ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
                 for row in &self.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
-                        if row["state"] == "cau_registered" {
-                            if let Some(path) = row["upload_setting_id"].as_str() {
-                                if ui.button("Copy CAU setting path").clicked() { ui.ctx().copy_text(path.to_owned()); }
-                            }
-                        }
                     });
                 }
             });

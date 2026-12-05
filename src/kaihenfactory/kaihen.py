@@ -1,4 +1,4 @@
-"""Prepare accepted imported prefabs and a CAU batch; upload starts in CAU."""
+"""Prepare accepted prefabs and CAU settings; upload starts in CAU."""
 import hashlib
 import json
 import os
@@ -151,11 +151,6 @@ def run(booth, unity, data):
     failed = False
     deployed = False
     changed = False
-    batch_id = str(uuid.uuid4())
-    group = f"Assets/Uploader/KaihenFactory/Batches/{batch_id}.asset"
-    group_file = safe(unity, group)
-    if group_file.exists() or Path(str(group_file) + ".meta").exists():
-        raise ValueError("Existing CAU batch group; never overwrite")
     for row in accepted:
         id_ = identity(row)
         if id_ in superseded:
@@ -164,7 +159,6 @@ def run(booth, unity, data):
         attempt = None
         try:
             job = job_for(row)
-            job["batch_id"] = batch_id
             output = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
             cau = f"Assets/Uploader/KaihenFactory/{id_}.asset"
             if result_path.exists():
@@ -212,13 +206,12 @@ def run(booth, unity, data):
             if (result.get("selection_id") != id_ or result.get("request_hash") != job["request_hash"]
                 or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
                 or result.get("upload_setting_id") != cau or not result.get("output_prefab_guid")
-                or result.get("upload_group_path") != group or not group_file.is_file()
                 or not safe(unity, output).is_file() or not safe(unity, cau).is_file()):
                 raise ValueError("Unity returned no matching terminal result")
             save(result_path, result)
             active.unlink()
             changed = True
-            print("done:", id_, "CAU registered in batch")
+            print("done:", id_, "CAU registered")
         except Exception as exc:
             failed = True
             print("stopped:", id_, exc, file=sys.stderr)
@@ -226,7 +219,7 @@ def run(booth, unity, data):
                 problem(attempt, "error", str(exc))
                 active.unlink(missing_ok=True)
     if changed:
-        print("CAU group:", group, "- review and press Start Upload once in CAU")
+        print("Unity: Tools > KaihenFactory > Select pending CAU settings")
     if not changed and not failed:
         print("noop")
     return not failed
