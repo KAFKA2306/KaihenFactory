@@ -58,7 +58,7 @@ dbtで選択と台帳を結合し、ModifiedBaseAvatar GUIDからPrefabのパス
 4. VRC Avatar Descriptor、Playable Layers（FX等）、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持し、必要なClothing・Item Togglesを設定する。
 5. Avatar Prefabを保存し、GUIDと参照関係を返す。生成先は `Assets/KaihenFactory/Prefabs/`、派生Materialは `Assets/KaihenFactory/Materials/` とする。
 
-Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>__On__<Look>.prefab`、`<Character>__Avatar__<Outfit>__<Look>.prefab` とする。
+Prefab名は `<Character>__ModBase__<Look>.prefab`、`<Character>__Fit__<Outfit>__On__<Look>.prefab`、`<Character>__Avatar__<Outfit>__<Look>.prefab` とする。`Look` はavatars2509の命名規則に従う外見の識別名とする。`combinations` はModifiedBaseAvatar GUIDとClothing候補IDの組み合わせを表す。
 
 到達状態：指定したClothingを適用したVRC Avatar Descriptor付きPrefabが保存され、依存参照が解決されている。
 
@@ -132,7 +132,7 @@ KaihenFactory/
 └── wiki/
     ├── index.md
     ├── wardrobe.md
-    ├── looks.md
+    ├── combinations.md
     ├── avatars.md
     ├── preferences.md
     ├── requests/
@@ -149,7 +149,7 @@ KaihenFactory/
 | `log.md` | 知識の追加・訂正履歴 |
 | `media/<content_hash>.webp` | 商品画像・実際のUnity Previewから生成した共用サムネイル |
 | `wiki/wardrobe.md` | 所有するModifiedBaseAvatarとClothingの画像一覧 |
-| `wiki/looks.md` | 選択中のModifiedBaseAvatarに対応するClothingと未決定の提案 |
+| `wiki/combinations.md` | 選択中のModifiedBaseAvatarに対応するClothingと未決定の提案 |
 | `wiki/avatars.md` | 生成済みAvatar PrefabとCAU Upload結果 |
 | `raw/requests/<request_id>/` | 利用者が登録した参考画像の原本。登録画像がある場合に作成 |
 | `wiki/preferences.md` | 利用者が指定・承認したCharacter、Clothing、配色、用途、購入予算、提案頻度・探索範囲 |
@@ -170,7 +170,7 @@ Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_
 | View | 表示 | 操作 |
 | --- | --- | --- |
 | 衣装棚 `wiki/wardrobe.md` | ModifiedBaseAvatarの全身Preview、Clothingの商品画像、名称、対応Character | 使用するModifiedBaseAvatarとClothingを探す |
-| 組み合わせ `wiki/looks.md` | ModifiedBaseAvatarとClothingの画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | Character・ModifiedBaseAvatarで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
+| 組み合わせ `wiki/combinations.md` | ModifiedBaseAvatarとClothingの画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | Character・ModifiedBaseAvatarで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
 | アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、Clothing、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
 
 dbtの `mart_modified_bases`、`mart_clothes`、`mart_combinations`、`mart_jobs` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中のModifiedBaseAvatarと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
