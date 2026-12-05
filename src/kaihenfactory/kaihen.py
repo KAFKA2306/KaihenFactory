@@ -684,7 +684,8 @@ if __name__ == "__main__":
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data, target)
-        # Exit 2 means work failed but catalog and Vault were refreshed.
+        # Only the CLI can attest that both publications completed.
+        print("KAIHEN_SYNC_COMPLETE", flush=True)
         raise SystemExit(0 if ok else 2)
     except WriterBusy:
         print("blocked: another local writer holds the lock", file=sys.stderr)
