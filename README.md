@@ -21,7 +21,7 @@ mise run select
 3. Unityで見た目を確認し、SDKにログインします。KaihenFactoryのカタログを更新してから、`Tools > KaihenFactory > Select pending CAU settings` を選びます。CAUのInspectorでアバター、公開設定、Windows、一時アップロード対象を確認し、`Upload N Avatars`（1体なら `Upload This Avatar`）を押してください。中断したときは、結果が不明なアバターをContent Managerで確認してから再開します。
 4. CAU 0.3.12ではアップロードの成功を自動で記録する仕組みがあります。記録されなかったときは、Content ManagerでWindows版のアップロードを確認し、CAU設定を選んで `Assets > KaihenFactory > Record confirmed Windows upload` を実行してください。
 
-改変履歴やアップロード状況はObsidianで見られます。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
+改変履歴やアップロード状況はObsidianで見られます。改変に失敗した選択は「Avatar status」に停止理由を表示します。原因を解消して「Run pending selections」で再実行できます。部分出力がある場合は上書きせず停止します。画面の「Issues and resolutions」から問題と解決方法を記録すると、発生件数や対処が `wiki/issues.md` に反映されます。
 
 ## 対応範囲
 

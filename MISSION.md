@@ -137,7 +137,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
-同一Unityプロジェクト・DuckDBの書き込みはwriter.lockのOSロックで直列化する。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ結果を返し、対話型Editorはeventsを書く。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
+同一Unityプロジェクト・DuckDBの書き込みはwriter.lockのOSロックで直列化する。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。改変失敗後もカタログとVaultを正常更新できた場合は終了2とし、GUIが停止理由を再読込して再実行を受け付ける。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ結果を返し、対話型Editorはeventsを書く。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 

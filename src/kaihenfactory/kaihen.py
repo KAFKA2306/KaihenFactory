@@ -127,9 +127,10 @@ def run(booth, unity, data):
         if not path.exists():
             save(path, {**attempt, "schema_version": 1, "event_id": attempt["attempt_id"], "event_type": kind,
                         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(), "stage": "kaihen", "symptom": message})
-    if (unity / "Temp/UnityLockfile").exists():
-        raise ValueError("Close Unity Editor first")
     if active.exists():
+        if (unity / "Temp/UnityLockfile").exists():
+            print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
+            return False
         old = read_json(active)
         result = safe(unity, ".kaihenfactory/results/" + identity(old) + ".json")
         if not result.exists() or read_json(result).get("request_hash") != old["request_hash"]:
@@ -145,7 +146,7 @@ def run(booth, unity, data):
         if id_ in superseded:
             continue
         result_path = safe(unity, ".kaihenfactory/results/" + id_ + ".json")
-        attempt = None
+        attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": request_hash(row)}
         try:
             job = job_for(row)
             output = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
@@ -163,11 +164,10 @@ def run(booth, unity, data):
             if (unity / "Temp/UnityLockfile").exists():
                 raise ValueError("Close Unity Editor first")
             executable = editor(unity)
+            save(active, attempt)
             if not deployed:
                 deploy(unity, data)
                 deployed = True
-            attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": job["request_hash"]}
-            save(active, attempt)
             from unitypackage import import_prefabs
             imports = []
             refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
@@ -203,10 +203,11 @@ def run(booth, unity, data):
             print("done:", id_, "CAU registered")
         except Exception as exc:
             failed = True
-            print("stopped:", id_, exc, file=sys.stderr)
-            if attempt:
-                problem(attempt, "error", str(exc))
-                active.unlink(missing_ok=True)
+            message = (f"Unity exited with code {exc.returncode}; see Library/KaihenFactory/unity.log"
+                       if isinstance(exc, subprocess.CalledProcessError) else str(exc))
+            print("stopped:", id_, message, file=sys.stderr)
+            problem(attempt, "error", message)
+            active.unlink(missing_ok=True)
     if changed:
         print("Unity: Tools > KaihenFactory > Select pending CAU settings")
     if not changed and not failed:
@@ -261,7 +262,8 @@ if __name__ == "__main__":
             ok = run(booth, unity, data) if not args else True
             refresh_locked(booth, unity, data)
             vault(unity, target, data)
-        raise SystemExit(0 if ok else 1)
+        # Exit 2 means work failed but catalog and Vault were refreshed.
+        raise SystemExit(0 if ok else 2)
     except WriterBusy:
         print("blocked: another local writer holds the lock", file=sys.stderr)
         raise SystemExit(75)
