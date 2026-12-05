@@ -11,6 +11,10 @@ using Anatawa12.ContinuousAvatarUploader.Editor;
 
 namespace KaihenFactory {
     public static class Batch {
+        const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
+        const string SettingDirectory = "Assets/Uploader/KaihenFactory";
+        const string DescriptorType = "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor";
+        const string PipelineType = "VRC.Core.PipelineManager";
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id;
             public string[] item_guids;
@@ -91,7 +95,7 @@ namespace KaihenFactory {
             var path = AssetDatabase.GetAssetPath(setting);
             var id = Path.GetFileNameWithoutExtension(path);
             return Guid.TryParseExact(id, "D", out _) &&
-                path == "Assets/Uploader/KaihenFactory/" + id + ".asset";
+                path == SettingDirectory + "/" + id + ".asset";
         }
         static object ProgressField(object progress, string name) =>
             (progress.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)
@@ -114,7 +118,7 @@ namespace KaihenFactory {
             var local = Path.Combine(root, ".kaihenfactory");
             var dir = Path.Combine(local, "events");
             var resultPath = Path.Combine(local, "results", id + ".json");
-            var path = "Assets/KaihenFactory/Prefabs/" + id + ".prefab";
+            var path = PrefabDirectory + "/" + id + ".prefab";
             foreach (var f in new[] { resultPath, Path.Combine(root, path), Path.Combine(root, settingPath), dir }) {
                 for (var part = f; part != root; part = Path.GetDirectoryName(part)) {
                     if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
@@ -129,9 +133,9 @@ namespace KaihenFactory {
                 result.upload_setting_id != settingPath || result.output_prefab_path != path ||
                 result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path) ||
                 setting.avatarDescriptor == null ||
-                setting.avatarDescriptor.TryResolve() != Components(prefab, "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor").Single())
+                setting.avatarDescriptor.TryResolve() != Components(prefab, DescriptorType).Single())
                 throw new InvalidOperationException("CAU setting and saved output do not match");
-            return (result, prefab, Components(prefab, "VRC.Core.PipelineManager").Single(), root, path, dir);
+            return (result, prefab, Components(prefab, PipelineType).Single(), root, path, dir);
         }
         static string Fingerprint(AvatarUploadSetting setting, GameObject prefab, Component pipeline, bool allowDirtyPipeline) {
             var text = new StringBuilder();
@@ -287,7 +291,7 @@ namespace KaihenFactory {
                     .Where(row => row.platform == "windows" && row.state == "cau_registered")
                     .Select(row => {
                         if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
-                            row.upload_setting_id != "Assets/Uploader/KaihenFactory/" + row.selection_id + ".asset")
+                            row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
                             throw new InvalidOperationException("Invalid pending setting; refresh the catalog");
                         var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
                         var input = ResolveUpload(setting);
@@ -327,10 +331,7 @@ namespace KaihenFactory {
             if (blueprint == null || !blueprint.StartsWith("avtr_", StringComparison.Ordinal) ||
                 !Guid.TryParseExact(blueprint.Substring(5), "D", out _))
                 throw new InvalidOperationException("No saved avatar Blueprint ID");
-            string hash;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            using (var stream = File.OpenRead(Path.Combine(input.root, input.path)))
-                hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            var hash = FileSha256(Path.Combine(input.root, input.path));
             if (manual && !EditorUtility.DisplayDialog("Record confirmed upload",
                 "Have you verified this exact avatar and current Windows upload in VRChat Content Manager? This records your confirmation, not a CAU notification.",
                 "Record confirmation", "Cancel")) return;
@@ -354,8 +355,7 @@ namespace KaihenFactory {
             };
             Directory.CreateDirectory(input.dir);
             var dest = Path.Combine(input.dir, evt.event_id + ".json");
-            File.WriteAllText(dest + ".tmp", JsonUtility.ToJson(evt, true));
-            File.Move(dest + ".tmp", dest);
+            WriteReceipt(dest, evt);
             if (manual) EditorUtility.DisplayDialog("KaihenFactory", "Local confirmation recorded.", "OK");
         }
 
@@ -464,6 +464,11 @@ namespace KaihenFactory {
                 return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
+        static void WriteReceipt(string path, object receipt) {
+            File.WriteAllText(path + ".tmp", JsonUtility.ToJson(receipt, true));
+            File.Move(path + ".tmp", path);
+        }
+
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
@@ -471,18 +476,16 @@ namespace KaihenFactory {
                 string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
-            const string desc = "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor";
-            const string pipe = "VRC.Core.PipelineManager";
-            var descriptors = Components(avatar, desc);
-            var pipelines = Components(avatar, pipe);
+            var descriptors = Components(avatar, DescriptorType);
+            var pipelines = Components(avatar, PipelineType);
             if (descriptors.Length != 1 || descriptors[0].gameObject != avatar ||
                 pipelines.Length != 1 || pipelines[0].gameObject != avatar)
                 throw new InvalidOperationException("Expected one root descriptor and pipeline manager");
             foreach (var item in items)
-                if (Components(item, desc).Length != 0 || Components(item, pipe).Length != 0)
+                if (Components(item, DescriptorType).Length != 0 || Components(item, PipelineType).Length != 0)
                     throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
-            var output = "Assets/KaihenFactory/Prefabs/" + job.selection_id + ".prefab";
-            var cau = "Assets/Uploader/KaihenFactory/" + job.selection_id + ".asset";
+            var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
+            var cau = SettingDirectory + "/" + job.selection_id + ".asset";
             foreach (var path in new[] { output, cau })
                 if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
                     throw new InvalidOperationException("Existing output; never overwrite");
@@ -490,7 +493,7 @@ namespace KaihenFactory {
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(avatar);
             try {
                 instance.name = job.avatar_name;
-                var manager = Components(instance, pipe).Single();
+                var manager = Components(instance, PipelineType).Single();
                 var serialized = new SerializedObject(manager);
                 var blueprint = serialized.FindProperty("blueprintId");
                 if (blueprint == null) throw new InvalidOperationException("Blueprint field missing");
@@ -506,13 +509,13 @@ namespace KaihenFactory {
                     ApplyOutfit(instance, outfit);
                 }
                 ApplyStandardAdjustments(instance);
-                Folder("Assets/KaihenFactory/Prefabs"); Folder("Assets/Uploader/KaihenFactory");
+                Folder(PrefabDirectory); Folder(SettingDirectory);
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
                 var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
                 setting.avatarName = job.avatar_name;
-                setting.avatarDescriptor = new MaySceneReference(Components(saved, desc).Single());
+                setting.avatarDescriptor = new MaySceneReference(Components(saved, DescriptorType).Single());
                 setting.windows.enabled = true; setting.quest.enabled = false; setting.ios.enabled = false;
                 foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
                 AssetDatabase.CreateAsset(setting, cau);
@@ -524,8 +527,7 @@ namespace KaihenFactory {
                     output_sha256 = FileSha256(output), output_meta_sha256 = FileSha256(output + ".meta"),
                     setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta") };
                 var target = Path.Combine(data, "batch-result.json");
-                File.WriteAllText(target + ".tmp", JsonUtility.ToJson(result, true));
-                File.Move(target + ".tmp", target);
+                WriteReceipt(target, result);
             } finally { UnityEngine.Object.DestroyImmediate(instance); }
         }
     }
