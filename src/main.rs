@@ -470,20 +470,117 @@ impl eframe::App for App {
             }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("KaihenFactory");
                 if ui.add_enabled(!self.status.is_empty(), egui::Button::new("Copy status")).on_hover_text("Copy the displayed status and error log. Review before sharing.").clicked() {
                     ctx.copy_text(self.status.clone());
                 }
             });
-            egui::ScrollArea::vertical().id_salt("task-status").max_height(160.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("task-status").max_height(84.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
             });
             if Path::new(&self.project_root()).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.catalog.uploads.iter().filter(|r| r["state"] == "pending").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.catalog.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+        });
+        egui::SidePanel::left("selection-tools")
+            .default_width(340.0).min_width(260.0).max_width(440.0).resizable(true)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().id_salt("selection-tools-scroll").show(ui, |ui| {
+            ui.add_enabled_ui(self.child.is_none() && self.retry_at.is_none() && !self.config_error, |ui| {
+                egui::CollapsingHeader::new("Folders")
+                    .default_open(self.paths.iter().any(|p| p.is_empty()))
+                    .show(ui, |ui| {
+                for i in 0..3 {
+                    ui.horizontal(|ui| {
+                        ui.label(KEYS[i]);
+                        if ui.button("Choose").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                self.retry_at = None; self.watch_state = None;
+                                self.booth_watch = None; self.booth_watch_error = None;
+                                self.paths[i] = p.to_string_lossy().into_owned();
+                                self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
+                                self.avatar = None; self.items.clear(); self.compatible = false;
+                            }
+                        }
+                    });
+                    ui.add(egui::Label::new(if self.paths[i].is_empty() { "Not selected" } else { &self.paths[i] }).truncate())
+                        .on_hover_text(&self.paths[i]);
+                }
+                ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
+
+                    });
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH / Auto DL")).clicked() {
+                        match self.start_task("booth", &[]) {
+                            Ok(()) => self.status = "Opening BOOTH library...".into(),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
+                        if let Err(e) = self.refresh() { self.status = e; }
+                    }
+                });
+            });
+            if let Some(error) = &self.booth_watch_error {
+                ui.label(format!("BOOTH auto-refresh unavailable: {error}. Use Refresh catalog."));
+            }
+
+            ui.separator();
+            ui.heading("Selection");
+            let avatar_name = self.avatar.as_ref().and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
+                .map(|p| p.name.as_str()).unwrap_or("Not selected");
+            ui.label(format!("Avatar: {avatar_name} | Items: {}", self.items.len()));
+            ui.label("Avatar name (optional)");
+            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+            if self.ready && self.avatar.is_some() {
+                if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
+                    match pick_prefab(&self.project_root()) {
+                        Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
+                        Ok(None) => {}
+                        Err(e) => self.status = e,
+                    }
+                }
+                if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
+                for key in self.items.clone() {
+                    if ui.button(format!("{} prefab: {key}", if self.selections.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
+                        match pick_prefab(&self.project_root()) {
+                            Ok(Some(g)) => { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); self.compatible = false; }
+                            Ok(None) => {}
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    self.choose_package_prefab(ui, &key, false);
+                }
+                let avatar_only = self.items.is_empty();
+                if avatar_only {
+                    ui.label("Avatar only: standard adjustments and CAU preparation, without outfits.");
+                } else if self.matching_history() {
+                    ui.label("Previously uploaded exact combination; preview before uploading.");
+                } else {
+                    ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
+                }
+                let confirmed = !avatar_only && (self.compatible || self.matching_history());
+                let preview = !avatar_only && !confirmed && self.preview_candidate();
+                if preview {
+                    ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
+                }
+                let avatar_ready = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
+                if ui.add_enabled(avatar_ready && (avatar_only || confirmed || preview),
+                    egui::Button::new(if avatar_only { "Prepare avatar only" } else if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
+                    self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
+                }
+            }
+            if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
+                match self.start_task("kaihen", &[]) {
+                    Ok(()) => { self.status = "Running Unity...".into(); }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+
+            ui.separator();
             let mut cancel_requested = None;
-            egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
+            egui::CollapsingHeader::new("Avatar status").default_open(false).show(ui, |ui| {
                 ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
                 for row in &self.catalog.uploads {
                     ui.horizontal(|ui| {
@@ -548,90 +645,16 @@ impl eframe::App for App {
                     if ui.button("Cancel resolution").clicked() { self.issue_target = None; }
                 }
             });
-            ui.add_enabled_ui(self.child.is_none() && self.retry_at.is_none() && !self.config_error, |ui| {
-                for i in 0..3 {
-                    ui.horizontal(|ui| {
-                        ui.label(KEYS[i]);
-                        ui.label(if self.paths[i].is_empty() { "Not selected" } else { &self.paths[i] });
-                        if ui.button("Choose").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                self.retry_at = None; self.watch_state = None;
-                                self.booth_watch = None; self.booth_watch_error = None;
-                                self.paths[i] = p.to_string_lossy().into_owned();
-                                self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
-                                self.avatar = None; self.items.clear(); self.compatible = false;
-                            }
-                        }
-                    });
-                }
-                ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH / Auto DL")).clicked() {
-                        match self.start_task("booth", &[]) {
-                            Ok(()) => self.status = "Opening BOOTH library...".into(),
-                            Err(e) => self.status = e,
-                        }
-                    }
-                    if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
-                        if let Err(e) = self.refresh() { self.status = e; }
-                    }
+
                 });
             });
-            if let Some(error) = &self.booth_watch_error {
-                ui.label(format!("BOOTH auto-refresh unavailable: {error}. Use Refresh catalog."));
-            }
+        egui::CentralPanel::default().show(ctx, |ui| {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("商品検索");
-                ui.text_edit_singleline(&mut self.search);
+                ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(f32::INFINITY));
             });
             ui.label("改変候補のみ表示。購入状況と衣装の適合性は未確認です。");
-            ui.label(format!("Avatar: {} | Items: {}", self.avatar.as_deref().unwrap_or("Not selected"), self.items.len()));
-            ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
-            if self.ready && self.avatar.is_some() {
-                if ui.button(format!("Avatar prefab: {}", self.avatar.as_ref().and_then(|key| self.selections.get(key)).map(|s| s.guid.as_str()).unwrap_or("Choose"))).clicked() {
-                    match pick_prefab(&self.project_root()) {
-                        Ok(Some(g)) => { self.compatible = false; if let Some(key) = &self.avatar { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); } }
-                        Ok(None) => {}
-                        Err(e) => self.status = e,
-                    }
-                }
-                if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
-                for key in self.items.clone() {
-                    if ui.button(format!("{} prefab: {key}", if self.selections.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
-                        match pick_prefab(&self.project_root()) {
-                            Ok(Some(g)) => { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); self.compatible = false; }
-                            Ok(None) => {}
-                            Err(e) => self.status = e,
-                        }
-                    }
-                    self.choose_package_prefab(ui, &key, false);
-                }
-                let avatar_only = self.items.is_empty();
-                if avatar_only {
-                    ui.label("Avatar only: standard adjustments and CAU preparation, without outfits.");
-                } else if self.matching_history() {
-                    ui.label("Previously uploaded exact combination; preview before uploading.");
-                } else {
-                    ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
-                }
-                let confirmed = !avatar_only && (self.compatible || self.matching_history());
-                let preview = !avatar_only && !confirmed && self.preview_candidate();
-                if preview {
-                    ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
-                }
-                let avatar_ready = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
-                if ui.add_enabled(avatar_ready && (avatar_only || confirmed || preview),
-                    egui::Button::new(if avatar_only { "Prepare avatar only" } else if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
-                    self.status = match self.save_selection() { Ok(s) => s, Err(e) => e };
-                }
-            }
-            if ui.add_enabled(self.ready, egui::Button::new("Run pending selections")).clicked() {
-                match self.start_task("kaihen", &[]) {
-                    Ok(()) => { self.status = "Running Unity...".into(); }
-                    Err(e) => self.status = e.to_string(),
-                }
-            }
             ui.separator();
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.catalog.products.iter().enumerate()
@@ -656,7 +679,7 @@ impl eframe::App for App {
                             } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
                         } else { ui.allocate_space(egui::vec2(92.0, 92.0)); }
                         ui.vertical(|ui| {
-                            ui.label(&p.name);
+                            ui.add(egui::Label::new(&p.name).truncate()).on_hover_text(&p.name);
                             ui.label(format!("{} · {} · {} packages", p.product_id.as_deref().unwrap_or(&p.product_key),
                                 p.product_type.as_deref().unwrap_or("カテゴリ未確認"), p.package_count));
                             if p.previous_avatar.is_some() || p.previous_item.is_some() {
@@ -729,7 +752,14 @@ fn install_japanese_font(ctx: &egui::Context) -> bool {
 
 fn main() -> eframe::Result<()> {
     let root = std::env::current_dir().expect("Run from the source checkout with mise");
-    eframe::run_native("KaihenFactory", eframe::NativeOptions::default(), Box::new(move |cc| {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 760.0])
+            .with_min_inner_size([720.0, 480.0])
+            .with_resizable(true),
+        ..Default::default()
+    };
+    eframe::run_native("KaihenFactory", options, Box::new(move |cc| {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut visuals = egui::Visuals::light();
         visuals.panel_fill = egui::Color32::from_rgb(247, 245, 239);
