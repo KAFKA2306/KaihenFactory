@@ -233,6 +233,13 @@ impl App {
         self.compatible = false;
     }
 
+    fn preview_candidate(&self) -> bool {
+        self.avatar.as_ref().is_some_and(|key| self.selected_packages.contains_key(key))
+            && !self.avatar_guid.is_empty() && !self.items.is_empty()
+            && self.items.iter().all(|key| self.selected_packages.contains_key(key)
+                && self.item_guids.contains_key(key))
+    }
+
     fn save(&self, accepted: bool) -> Result<String, String> {
         if !self.ready || self.child.is_some() { return Err("Refresh first".into()); }
         let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
@@ -243,7 +250,12 @@ impl App {
         } else { self.name.trim().to_owned() };
         if self.items.is_empty() { return Err("Choose at least one item".into()); }
         let id = uuid::Uuid::new_v4().to_string();
-        if accepted && (!(self.compatible || self.matching_history()) || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) { return Err("Choose imported prefabs and confirm compatibility".into()); }
+        let known = self.matching_history();
+        let confirmed = self.compatible || known;
+        let preview = accepted && !confirmed && self.preview_candidate();
+        if accepted && (!(confirmed || preview) || self.avatar_guid.is_empty() || self.items.iter().any(|k| !self.item_guids.contains_key(k))) {
+            return Err("Choose prefabs; confirm compatibility or use package preview".into());
+        }
         let items: Vec<Value> = self.items.iter().map(|key|
             json!({"product_key": key, "prefab_guid": self.item_guids.get(key), "package": self.selected_packages.get(key), "remove_objects": []})).collect();
         let request = json!({
@@ -251,8 +263,8 @@ impl App {
             "avatar_prefab_guid": if self.avatar_guid.is_empty() { None } else { Some(&self.avatar_guid) }, "avatar_package": self.selected_packages.get(avatar), "items": items, "avatar_name": name,
             "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
-            "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted,
-            "compatibility_source": if !accepted { "unconfirmed" } else if self.matching_history() { "previous_upload" } else { "manual" }
+            "decision": if accepted { "accepted" } else { "proposed" }, "supersedes_selection_id": null, "compatibility_confirmed": accepted && confirmed,
+            "compatibility_source": if !accepted { "unconfirmed" } else if known { "previous_upload" } else if preview { "structural_preview" } else { "manual" }
         });
         let path = Path::new(&self.paths[1]).join(".kaihenfactory/requests").join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
@@ -438,7 +450,13 @@ impl eframe::App for App {
                 } else {
                     ui.checkbox(&mut self.compatible, "Selected outfits are compatible with this avatar");
                 }
-                if ui.add_enabled((self.compatible || self.matching_history()) && self.child.is_none(), egui::Button::new("Save accepted selection")).clicked() {
+                let confirmed = self.compatible || self.matching_history();
+                let preview = !confirmed && self.preview_candidate();
+                if preview {
+                    ui.label("Preview only: Unity must resolve all clothing bones using supplied Modular Avatar settings. Visual fit is not confirmed.");
+                }
+                if ui.add_enabled((confirmed || preview) && self.child.is_none(),
+                    egui::Button::new(if preview { "Prepare preview" } else { "Save accepted selection" })).clicked() {
                     self.status = match self.save(true) { Ok(s) => s, Err(e) => e };
                 }
             }
