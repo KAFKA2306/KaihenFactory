@@ -365,6 +365,7 @@ def refresh_locked(booth, unity, data, target):
         ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
+        os.environ["DBT_USE_COLORS"] = "false"
         os.environ["DBT_TARGET_PATH"] = str(data / "target")
         os.environ["DBT_LOG_PATH"] = str(data / "logs")
         from dbt.cli.main import dbtRunner
