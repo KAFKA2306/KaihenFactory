@@ -119,9 +119,33 @@ def job_for(row):
             "structural_preview": structural_preview}
 
 
+def completed_batch(unity, response, attempt):
+    result = read_json(response)
+    id_ = identity(attempt)
+    output = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
+    cau = f"Assets/Uploader/KaihenFactory/{id_}.asset"
+    if (result.get("attempt_id") != attempt["attempt_id"]
+        or result.get("selection_id") != id_ or result.get("request_hash") != attempt["request_hash"]
+        or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
+        or result.get("upload_setting_id") != cau
+        or not re.fullmatch(r"[0-9a-f]{32}", str(result.get("output_prefab_guid", "")))):
+        raise ValueError("No matching completed Unity batch")
+    for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256"),
+                            (cau, "setting_sha256"), (cau + ".meta", "setting_meta_sha256")):
+        with safe(unity, relative).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != result.get(field):
+                raise ValueError("Completed batch output changed; preserve it: " + relative)
+    match = re.search(r"^guid:\s*([0-9a-f]{32})\s*$",
+                      safe(unity, output + ".meta").read_text(encoding="utf-8"), re.M)
+    if not match or match.group(1) != result["output_prefab_guid"]:
+        raise ValueError("Completed batch prefab GUID changed")
+    return result
+
+
 def run(booth, unity, data):
     import datetime as dt
     active = safe(data, "active-attempt.json")
+    response = safe(data, "batch-result.json")
     def problem(attempt, kind, message):
         path = safe(unity, ".kaihenfactory/events/" + str(uuid.UUID(attempt["attempt_id"])) + ".json")
         if not path.exists():
@@ -133,8 +157,17 @@ def run(booth, unity, data):
             return False
         old = read_json(active)
         result = safe(unity, ".kaihenfactory/results/" + identity(old) + ".json")
-        if not result.exists() or read_json(result).get("request_hash") != old["request_hash"]:
-            problem(old, "crash", "Interrupted operation; preserve any partial output")
+        if not result.exists():
+            try:
+                request = read_json(safe(unity, ".kaihenfactory/requests/" + identity(old) + ".json"))
+                if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
+                    raise ValueError("Original selection changed")
+                save(result, completed_batch(unity, response, old))
+                print("recovered:", identity(old), "CAU registered")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                problem(old, "crash", "Interrupted operation; preserve partial output: " + str(exc))
+        elif read_json(result).get("request_hash") != old["request_hash"]:
+            problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
         active.unlink()
     accepted = [r for r in history_rows(safe(unity, ".kaihenfactory/requests")) if r.get("decision") == "accepted"]
     superseded = {r.get("supersedes_selection_id") for r in accepted}
@@ -185,19 +218,12 @@ def run(booth, unity, data):
                     raise ValueError("Selected package does not belong to its product")
                 imports.append((source, guid, expected))
             import_prefabs(booth, unity, data, imports)
-            response = safe(data, "batch-result.json")
             response.unlink(missing_ok=True)
-            save(safe(data, "upload-request.json"), job)
+            save(safe(data, "upload-request.json"), {**job, "attempt_id": attempt["attempt_id"]})
             subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
                             "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
                             "-logFile", str(safe(data, "unity.log"))], check=True)
-            result = read_json(response)
-            if (result.get("selection_id") != id_ or result.get("request_hash") != job["request_hash"]
-                or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
-                or result.get("upload_setting_id") != cau or not result.get("output_prefab_guid")
-                or not safe(unity, output).is_file() or not safe(unity, cau).is_file()):
-                raise ValueError("Unity returned no matching terminal result")
-            save(result_path, result)
+            save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
             changed = True
             print("done:", id_, "CAU registered")
@@ -207,6 +233,15 @@ def run(booth, unity, data):
                        if isinstance(exc, subprocess.CalledProcessError) else str(exc))
             print("stopped:", id_, message, file=sys.stderr)
             problem(attempt, "error", message)
+            # Unity may have finished saving before a later process error.
+            # Never discard a matching receipt or overwrite a recorded result.
+            if active.exists() and not result_path.exists() and response.is_file():
+                try:
+                    save(result_path, completed_batch(unity, response, attempt))
+                    changed = True
+                    print("recovered:", id_, "CAU registered")
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # The failure event above remains; preserve all output files.
             active.unlink(missing_ok=True)
     if changed:
         print("Unity: Tools > KaihenFactory > Select pending CAU settings")
