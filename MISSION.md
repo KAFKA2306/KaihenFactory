@@ -23,7 +23,7 @@
 | `BOOTH_ROOT` | [BOOTH Library Manager](https://booth.pm/announcements/893)の保存済み商品情報、画像、購入ファイル（配下の `b<数字>/`） |
 | `UNITY_PROJECT_ROOT` | Unity・DB・Vaultの共通親フォルダ |
 
-workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存は登録済みVPMリポジトリからvrc-getで復元する。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
+workspaceは2階層の相対識別子。Unityは従来通り親/workspace、DBとVaultは同じ親/workspaceの末尾にそれぞれ `-db`、`-vault` を付けた兄弟ディレクトリとする。旧 `OBSIDIAN_VAULT_ROOT` は参照せずGUI保存時に廃止し、既存Unity・旧Vault・旧DBは移動も削除もしない。新DBとVaultは原本から再生成し、未管理の出力先は保護して停止する。初回syncは空または未作成のUnity作業先に[公式Avatarテンプレート](https://github.com/vrchat-community/template-avatar/tree/c3a3010067148a2cbfe045688330e988c1f18c25)を展開し、直接依存の版を設定する。既存の非空作業先は上書きしない。生成プロジェクトの固定版依存はカタログ同期後と改変前に、vrc-get公式CLIで必要な配布元を登録して復元する。導入済みなら通信しない。Unity起動中は同期での復元を行わない。旧形式の直接指定フォルダは変更しない。共通コマンドの `OBSIDIAN_VAULT_PATH` は新Vaultの実パスを参照する。
 
 
 BOOTHのログイン・購入・DL・ZIP解凍は既存ツールに委譲する。[取得手順](README.md#3-衣装を追加する)は同期・設定から独立させ、無料・有料とも公式Managerへ登録した資産を同じ経路で扱う。本人が取得を開始し、専用DB・認証・HTTPクライアント・拡張探索・再配布・popup.html単独実行を設けない。[notify](https://docs.rs/notify/8.2.0/notify/)で保存先と登録DB/WALを監視し、変更が落ち着けば自動同期する。実行中の変更は次回へ渡す。失敗・監視不能時のみ再同期を案内する。

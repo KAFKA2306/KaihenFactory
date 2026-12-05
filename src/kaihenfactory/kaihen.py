@@ -654,35 +654,60 @@ def vpm_missing(unity, expected, manifest):
     return missing
 
 
-def deploy(unity, data):
-    source = ROOT / "unity"
-    expected = read_json(source / "package.json")["vpmDependencies"]
+# Official author repositories; VRChat's official repository is built into vrc-get.
+VPM_REPOSITORIES = (
+    "https://vpm.nadena.dev/vpm.json",
+    "https://vpm.anatawa12.com/vpm.json",
+    "https://vpm.limitex.dev/index.json",
+    "https://azukimochi.github.io/vpm-repos/index.json",
+    "https://vpm.narazaka.net/index.json",
+)
+
+
+def vrc_get(unity, *args):
+    result = subprocess.run(["vrc-get", *args], cwd=unity, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding="utf-8", errors="replace")
+    if result.returncode:
+        details = " / ".join(line.strip() for line in result.stdout.splitlines() if line.strip())[-2000:]
+        raise RuntimeError(f"vrc-get {' '.join(args)} 失敗（終了コード {result.returncode}）: "
+                           f"{details or '診断出力なし'}")
+    return result.stdout
+
+
+def resolve_vpm(unity):
+    expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
     manifest = read_json(manifest_path)
     missing = vpm_missing(unity, expected, manifest)
+    if not missing:
+        return
+    if (unity / "Temp/UnityLockfile").exists():
+        raise ValueError("Close Unity Editor first")
+    marker = safe(unity, ".kaihenfactory/project.json")
+    managed = marker.is_file() and read_json(marker).get("template") == TEMPLATE_REV
+    pinned = all(manifest.get("dependencies", {}).get(k, {}).get("version") == v for k, v in expected.items())
+    locked = manifest.get("locked", {})
+    compatible = all(k not in locked or locked[k].get("version") == v for k, v in expected.items())
+    if not (managed and pinned and compatible):
+        raise ValueError("既存プロジェクトの依存を自動変更しません: " + ", ".join(missing))
+    import shutil
+    if not shutil.which("vrc-get"):
+        raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal")
+    print("KAIHEN_PROGRESS: VPM依存を復元中: " + ", ".join(missing), flush=True)
+    registered = vrc_get(unity, "repo", "list")
+    for url in VPM_REPOSITORIES:
+        if f"(from {url})" not in registered:
+            print(vrc_get(unity, "repo", "add", url), flush=True)
+    print(vrc_get(unity, "resolve"), flush=True)
+    missing = vpm_missing(unity, expected, read_json(manifest_path))
     if missing:
-        marker = safe(unity, ".kaihenfactory/project.json")
-        managed = marker.is_file() and read_json(marker).get("template") == TEMPLATE_REV
-        pinned = all(manifest.get("dependencies", {}).get(k, {}).get("version") == v for k, v in expected.items())
-        locked = manifest.get("locked", {})
-        compatible = all(k not in locked or locked[k].get("version") == v for k, v in expected.items())
-        if managed and pinned and compatible:
-            import shutil
-            if not shutil.which("vrc-get"):
-                raise ValueError("Install vrc-get (winget install anatawa12.vrc-get), reopen the terminal, and register the required VPM repositories in VCC/ALCOM")
-            print("KAIHEN_PROGRESS: VPM依存を復元中: " + ", ".join(missing), flush=True)
-            resolved = subprocess.run(["vrc-get", "resolve"], cwd=unity, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
-            if resolved.stdout:
-                print(resolved.stdout, end="" if resolved.stdout.endswith("\n") else "\n", flush=True)
-            if resolved.returncode:
-                details = " / ".join(line.strip() for line in resolved.stdout.splitlines() if line.strip())[-2000:]
-                raise RuntimeError(f"vrc-get resolve 失敗（終了コード {resolved.returncode}）: "
-                                   f"{details or '診断出力なし'} / 不足: {', '.join(missing)}"
-                                   " / VCC・ALCOMのVPMリポジトリと必要版を確認してください")
-            missing = vpm_missing(unity, expected, read_json(manifest_path))
-        if missing:
-            raise ValueError("必要なVPMパッケージが不足しています: " + ", ".join(missing))
+        raise ValueError("必要なVPMパッケージが不足しています: " + ", ".join(missing))
+
+
+def deploy(unity, data):
+    resolve_vpm(unity)
+    source = ROOT / "unity"
     dest = safe(unity, "Packages/" + PACKAGE)
     ledger = safe(data, "embedded-package.json")
     previous = read_json(ledger) if ledger.exists() else {}
@@ -1081,6 +1106,13 @@ if __name__ == "__main__":
                 raise ValueError("Unknown command")
             ok = run(booth, unity, data) if args == ["create-avatar"] else True
             refresh_locked(booth, unity, data, db_dir, target)
+            if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
+                try:
+                    resolve_vpm(unity)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    # The published catalog remains usable even if Unity preparation fails.
+                    print(f"stopped: VPM依存の復元: {exc}", file=sys.stderr, flush=True)
+                    ok = False
             if review and ok:
                 try:
                     open_review(unity, data)

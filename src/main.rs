@@ -667,7 +667,7 @@ impl eframe::App for App {
                                         line.strip_prefix("KAIHEN_SYNC_RESULT: ").or_else(|| line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")))
                                         .collect::<Vec<_>>().join("\n")
                                 } else {
-                                    format!("一部の改変が停止しました。「改変・アップロード状況」で原因を確認してください。\n{}",
+                                    format!("処理の一部が停止しました。下記の原因を確認してください。\n{}",
                                         output.lines().filter(|line| line.starts_with("stopped:")).collect::<Vec<_>>().join("\n"))
                                 };
                             }
