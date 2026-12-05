@@ -148,8 +148,7 @@ impl App {
                 _ => (Value::Null, true, "Invalid config.json; repair it before proceeding".into()),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-                json!({"paths": {}, "preferences": {"platforms": ["windows"], "visibility": "private", "budget": 0},
-                       "proposal": {}, "packages": {"allow_install": false}, "local_ai": {"endpoint": null, "model": null, "supports_images": false, "max_calls": 0}}),
+                json!({"paths": {}}),
                 false, String::new()
             ),
             Err(e) => (Value::Null, true, e.to_string()),
@@ -516,7 +515,7 @@ impl eframe::App for App {
 
                     });
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH / Auto DL")).clicked() {
+                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH library").on_hover_text("Open the library; start Auto DL in Chrome.")).clicked() {
                         match self.start_task("booth", &[]) {
                             Ok(()) => self.status = "Opening BOOTH library...".into(),
                             Err(e) => self.status = e,

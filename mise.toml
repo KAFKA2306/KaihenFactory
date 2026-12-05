@@ -18,7 +18,7 @@ run = "cargo run --release"
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.booth]
-description = "Open BOOTH library for the installed Auto DL extension"
+description = "Open BOOTH library; start downloads in the browser"
 run = "{{ vars.uv_run }} {{ vars.cli }} booth"
 
 [tasks.kaihen]
