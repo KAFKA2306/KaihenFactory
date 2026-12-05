@@ -129,6 +129,9 @@ struct App {
     retry_at: Option<(Instant, &'static str, Vec<String>)>,
     booth_watch: Option<BoothWatch>,
     booth_watch_error: Option<String>,
+    booth_db_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
+    booth_db_changed_at: Option<Instant>,
+    booth_db_error: Option<String>,
     watch_at: Instant,
     watch_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
     status: String,
@@ -159,7 +162,8 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, booth_watch: None, booth_watch_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
+            ready: false, retry_at: None, booth_watch: None, booth_watch_error: None,
+            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -256,6 +260,11 @@ impl App {
             if let Ok(mut state) = watch.changes.lock() { state.changed_at = None; }
         }
         self.watch_state = Some(history_stamp(&self.project_root())?);
+        match booth_db_stamp(&self.config) {
+            Ok(stamp) => { self.booth_db_state = Some(stamp); self.booth_db_error = None; }
+            Err(e) => self.booth_db_error = Some(e),
+        }
+        self.booth_db_changed_at = None;
         self.start_task("sync", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
@@ -387,6 +396,38 @@ impl App {
     }
 }
 
+// Observe only the database and its WAL; SQLite readers can change the SHM file.
+fn booth_db_stamp(config: &Value) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
+    let path = match config.get("booth_library_db") {
+        Some(value) if !value.is_null() => {
+            let path = PathBuf::from(value.as_str().ok_or("Invalid booth_library_db")?);
+            if !path.is_absolute() { return Err("booth_library_db must be absolute".into()); }
+            path
+        }
+        _ => {
+            let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) else {
+                return Ok(Vec::new());
+            };
+            appdata.join("pm.booth.library-manager").join("data.db")
+        }
+    };
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let mut rows = Vec::new();
+    for file in [path, PathBuf::from(wal)] {
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() => {
+                let modified = meta.modified().map_err(|e| e.to_string())?;
+                rows.push((file, meta.len(), modified));
+            }
+            Ok(_) => return Err("BOOTH database or WAL is not a regular file".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(rows)
+}
+
 fn history_stamp(project: &str) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
     let mut rows = Vec::new();
     for directory in [".kaihenfactory/requests", ".kaihenfactory/results", ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs"] {
@@ -426,10 +467,7 @@ impl eframe::App for App {
                     let (_, log, task, args) = self.child.take().expect("finished child");
                     let output = Self::task_output(log);
                     let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
-                    if task == "booth" {
-                        self.ready = true;
-                        self.status = if status.success() { output } else { format!("BOOTH stopped ({status})\n{output}") };
-                    } else if published && (status.success() || status.code() == Some(2)) {
+                    if published && (status.success() || status.code() == Some(2)) {
                         match self.load_catalog() {
                             Ok(()) => {
                                 self.ready = true;
@@ -461,11 +499,20 @@ impl eframe::App for App {
             if let Some(error) = state.error.take() { self.booth_watch_error = Some(error); }
             state.changed_at
         }).is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
-        if booth_changed && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
-            if let Err(e) = self.refresh() { self.status = e; }
-        }
         if self.watch_at.elapsed() >= Duration::from_secs(2) {
             self.watch_at = Instant::now();
+            if self.watch_state.is_some() {
+                match booth_db_stamp(&self.config) {
+                    Ok(stamp) => {
+                        if self.booth_db_state.as_ref() != Some(&stamp) {
+                            self.booth_db_changed_at = Some(Instant::now());
+                            self.booth_db_state = Some(stamp);
+                        }
+                        self.booth_db_error = None;
+                    }
+                    Err(e) => self.booth_db_error = Some(e),
+                }
+            }
             if self.ready && self.retry_at.is_none() {
                 match history_stamp(&self.project_root()) {
                     Ok(stamp) if self.watch_state.as_ref() != Some(&stamp) => {
@@ -475,6 +522,10 @@ impl eframe::App for App {
                     Err(e) => self.status = e,
                 }
             }
+        }
+        let db_changed = self.booth_db_changed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
+        if (booth_changed || db_changed) && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
+            if let Err(e) = self.refresh() { self.status = e; }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
@@ -505,6 +556,7 @@ impl eframe::App for App {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
                                 self.booth_watch = None; self.booth_watch_error = None;
+                                self.booth_db_state = None; self.booth_db_changed_at = None; self.booth_db_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.compatible = false;
@@ -518,12 +570,6 @@ impl eframe::App for App {
 
                     });
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH library")).on_hover_text("Open the library; start Auto DL in Chrome.").clicked() {
-                        match self.start_task("booth", &[]) {
-                            Ok(()) => self.status = "Opening BOOTH library...".into(),
-                            Err(e) => self.status = e,
-                        }
-                    }
                     if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
@@ -531,6 +577,9 @@ impl eframe::App for App {
             });
             if let Some(error) = &self.booth_watch_error {
                 ui.label(format!("BOOTH auto-refresh unavailable: {error}. Use Refresh catalog."));
+            }
+            if let Some(error) = &self.booth_db_error {
+                ui.label(format!("Library Manager DB auto-refresh unavailable: {error}. Use Refresh catalog."));
             }
 
             ui.separator();
@@ -655,6 +704,16 @@ impl eframe::App for App {
                 });
             });
         egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to("BOOTHライブラリを開く", "https://booth.pm/library");
+                ui.hyperlink_to("一括ダウンロードの使い方（任意）", "https://note.com/emq_vrc/n/ne6870e4adcb1");
+            });
+            ui.label("Library Managerに商品を追加すると自動で一覧を更新します。Auto DLを使う場合はChromeで操作してください。");
+            if self.child.is_some() {
+                ui.label("処理中。追加された商品は処理後に同期します。");
+            } else if self.booth_db_changed_at.is_some() || booth_changed {
+                ui.label("商品情報の変更を検知しました。更新が落ち着くまで待機中。");
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("商品検索");

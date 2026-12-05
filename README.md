@@ -39,7 +39,7 @@ mise run select
 
 WindowsではBOOTH Library Managerの `%APPDATA%/pm.booth.library-manager/data.db` を読み取り専用で参照します。別の保存先を使っている場合はローカルの `config.json` に `"booth_library_db"` と絶対パスを指定してください。DBがなければフォルダ名で表示します。内部形式は非公開のため、既知の列と異なる場合は同期を停止して理由を表示します。購入済み判定・画像の外部取得・DBへの書き込みは行いません。[参照した公開実装](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)。
 
-GUIの「Open BOOTH library」または `mise run booth` でBOOTHライブラリを開きます。[BOOTH Auto DL V1の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従い、Chromeで拡張機能を有効にしてください。設定済みのBOOTH_ROOTに `b7858580/BOOTH_Auto_DL_V1` またはその中の `BOOTH Auto DL V1` があり、拡張機能のファイルが揃っていれば、その場所を表示します。既定ブラウザがChromeでなければChromeでライブラリを開いてください。Library Managerへの追加は本人が拡張機能から開始します。GUI起動中は保存先のファイル変更が3秒間落ち着くと商品一覧を自動更新します。監視が使えない場合やDBだけの変更は「Refresh catalog」または `mise run sync` で更新します。拡張機能の再配布・認証情報の取得・popup.htmlの単独実行は行いません。
+GUIの「BOOTHライブラリを開く」または `mise run booth` から、同期や初期設定の完了を待たずにBOOTHを開けます。Library Managerへ通常の手順で商品を追加してください。一括追加したい場合だけ[BOOTH Auto DL V1の導入手順](https://note.com/emq_vrc/n/ne6870e4adcb1)に従ってChromeで操作します。拡張のインストール場所やDL手段をKaihenFactoryに設定する必要はありません。GUI起動中は保存先・Library ManagerのDB/WALの変更が落ち着くと、既存のsyncで商品一覧を更新します。処理中の変更も次回の同期に反映します。監視できない場合は「Refresh catalog」または `mise run sync` を使ってください。拡張の再配布・認証情報取得・自動開始は行いません。
 
 ## 未導入のPrefabを取り込む
 

@@ -729,24 +729,10 @@ def vault(unity, target, documents):
 
 def open_booth():
     import webbrowser
-    config_path = ROOT / "config.json"
-    if config_path.is_file():
-        config = read_json(config_path)
-        raw = config.get("paths", {}).get("BOOTH_ROOT")
-        if isinstance(raw, str) and Path(raw).is_absolute():
-            root = Path(raw).resolve(strict=True)
-            base = safe(root, "b7858580/BOOTH_Auto_DL_V1")
-            extension = next((folder for folder in (base, safe(base, "BOOTH Auto DL V1"))
-                              if (folder / "popup.html").is_file() and (folder / "manifest.json").is_file()), None)
-            if extension is not None:
-                print("Auto DL extension folder:", extension)
-                print("Load this folder in Chrome Extensions if not already installed.")
-            else:
-                print("Auto DL extension files not found in the configured BOOTH folder.")
-    print("Open BOOTH Library Manager and use Auto DL in the signed-in Chrome library tab.")
     if not webbrowser.open("https://booth.pm/library", new=2):
-        raise RuntimeError("Open https://booth.pm/library in Chrome")
-    print("The running selector refreshes after local BOOTH file changes settle; otherwise run: mise run sync")
+        raise RuntimeError("Open https://booth.pm/library in your browser")
+    print("Add products with BOOTH Library Manager. Optional Auto DL: https://note.com/emq_vrc/n/ne6870e4adcb1 (Chrome)")
+    print("KaihenFactory refreshes when local files or Library Manager metadata change; otherwise run: mise run sync")
 
 
 if __name__ == "__main__":
