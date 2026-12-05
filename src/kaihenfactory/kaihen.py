@@ -14,7 +14,6 @@ from pathlib import Path
 from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefab, import_prefabs
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
 
 
@@ -183,7 +182,7 @@ def booth_metadata():
         with closing(sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             db.execute("PRAGMA query_only = ON")
             rows = db.execute("""
-                select r.id, b.id, b.name, c.name
+                select r.id, b.id, b.name, c.name, b.thumbnail_url
                 from registered_items r
                 join booth_items b on b.id = r.booth_item_id
                 left join sub_categories c on c.id = b.sub_category
@@ -191,14 +190,21 @@ def booth_metadata():
     except sqlite3.Error as exc:
         raise ValueError("Cannot read BOOTH Library Manager metadata; check database location or schema: " + str(exc)) from exc
     result = {}
-    for folder, product_id, name, category in rows:
+    for folder, product_id, name, category, thumbnail in rows:
         if not isinstance(folder, str) or not re.fullmatch(r"b[0-9]+", folder):
             continue
         product_id = str(product_id)
         if not re.fullmatch(r"[0-9]+", product_id):
             continue
+        # Same source as BOOTH Item Manager: the public product's first image.
+        # Do not rewrite extensions, fetch authenticated pages, or expose local paths.
+        cover = thumbnail if isinstance(thumbnail, str) and re.fullmatch(
+            r"https://booth\.pximg\.net/[A-Za-z0-9_/-]+/i/" + product_id
+            + r"/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp|gif)", thumbnail
+        ) else None
         record = {"product_id": product_id, "name": name if isinstance(name, str) and name.strip() else folder,
-                  "product_type": category if isinstance(category, str) else None}
+                  "product_type": category if isinstance(category, str) else None,
+                  "image_uri": cover}
         if folder in result and result[folder] != record:
             raise ValueError("Conflicting BOOTH Library Manager registration")
         result[folder] = record
@@ -225,17 +231,15 @@ def extract(booth, sources):
             dirs[:] = sorted(d for d in dirs if no_links(root / d))
             files.extend(root / n for n in sorted(names) if no_links(root / n) and (root / n).is_file())
         key = f"local:{folder.name}"
-        images = [p for p in files if p.suffix.lower() in IMAGE_EXTS]
         archives = [p for p in files if p.suffix.lower() == ".unitypackage"]
         packages = []
         products.append({
             "packages": packages,
             "product_key": key, "booth_folder": folder.name,
             "product_id": None, "name": folder.name, "product_type": None,
+            "image_uri": None,
             **metadata.get(folder.name, {}),
             "purchased": None, "saved": bool(files),
-            "image_path": images[0].relative_to(booth).as_posix() if images else None,
-            "image_uri": images[0].as_uri() if images else None,
             "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
         })
         for file in archives:

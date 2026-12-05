@@ -12,7 +12,7 @@
 
 ## 入力と正本
 
-ローカル処理専用。利用者の資産・購入履歴・設定・選択・画像・ログ・識別子・DB・Vault・認証情報を外部AI、テレメトリ、クラッシュ報告、Git、Issueへ送信しない。本人が利用するBOOTH・VRChatの公式機能、およびローカル情報を送らない公開データ・依存の取得は除く。
+ローカル処理専用。利用者の資産・購入履歴・設定・選択・画像・ログ・識別子・DB・Vault・認証情報を外部AI、テレメトリ、クラッシュ報告、Git、Issueへ送信しない。本人が利用するBOOTH・VRChatの公式機能、およびローカル情報を送らない公開データ・依存の取得は除く。本人が許可した商品画像表示はBOOTH公式CDNの公開画像URLへのGETに限り認める。購入履歴一覧・ローカル識別子・認証情報・ローカルファイルを送らない。CDNには要求した公開画像のURLが伝わる。
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
@@ -38,7 +38,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 | モデル | 1行の粒度と必須情報 |
 | --- | --- |
-| `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像パス、出典、パッケージ一覧（相対パス・更新識別子・Prefab候補）、件数 |
+| `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像URL、出典、パッケージ一覧（相対パス・更新識別子・Prefab候補）、件数 |
 | `mart_assets` | Unityプロジェクト内の資産GUID。パス、型、依存参照、取得元。購入ファイル内のGUID・パスは商品staging内のパッケージ一覧からproduct_key・相対パス・GUIDをキーに結合する |
 | `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefab GUID。product_key、確認済み商品ID、PrefabAssetType、継承元GUID、配布元、改変元としての指定 |
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |
@@ -50,7 +50,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 ## 組み合わせの選択
 
-Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。初回は保存先、次にアバター、衣装、改変、結果を順に案内する。未選択Prefabの件数を表示し、検索解除と空になった分類からの復帰を用意する。表示名は日本語、データ契約の識別子は維持する。実在の商品画像は画面内のみ遅延読込・メモリ内再利用し、欠損は名称で表示する。商品選択の区分はmart_productsのselection_roleを正本とする。商品IDで[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）のアバター・衣装・髪型情報をローカル照合し、BOOTHカテゴリと現行の成功履歴を併用してdbtで分類する。公開辞書のstagingは商品ID×分類候補を保持し、商品単位の分類はmart_productsで決定する。候補が複数なら辞書だけでは分類を確定しない。公開Parquet3ファイルだけを固定URLから取得し、SHA-256を照合してLibraryの再生成可能なキャッシュに保持する。利用者の商品ID・画像・履歴は送信しない。取得失敗時は理由を表示しBOOTHカテゴリで分類する。辞書は約0.92 MB。商品画像の外部取得は行わない。分類はavatar/clothing/hair/accessory/item/tool/excluded/unknownとし、補助ツールと対象外を通常の改変候補から外し、要確認を含め商品台帳と別タブに保持する。分類だけで実際の対応や適用可否を確定しない。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
+Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。初回は保存先、次にアバター、衣装、改変、結果を順に案内する。未選択Prefabの件数を表示し、検索解除と空になった分類からの復帰を用意する。表示名は日本語、データ契約の識別子は維持する。実在の商品画像はBOOTH Library Managerのbooth_items.thumbnail_urlを正本とし、[BOOTH Item Managerのthumbnail](https://github.com/KAFKA2306/boothitemmanager/blob/main/src/boothitemmanager2/api_generator.py)と同じ公開商品画像を使う。商品IDが一致するhttps://booth.pximg.netの画像URLのみを採用し、元の形式を保持する。[egui_extrasのHTTPローダー](https://docs.rs/crate/egui_extras/0.31.1/source/Cargo.toml)で画面内のみ遅延読込・メモリ内再利用する。欠損は名称で表示し、解凍済み画像を商品画像として使わない。商品選択の区分はmart_productsのselection_roleを正本とする。商品IDで[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）のアバター・衣装・髪型情報をローカル照合し、BOOTHカテゴリと現行の成功履歴を併用してdbtで分類する。公開辞書のstagingは商品ID×分類候補を保持し、商品単位の分類はmart_productsで決定する。候補が複数なら辞書だけでは分類を確定しない。公開Parquet3ファイルだけを固定URLから取得し、SHA-256を照合してLibraryの再生成可能なキャッシュに保持する。利用者の商品ID・画像・履歴は送信しない。取得失敗時は理由を表示しBOOTHカテゴリで分類する。辞書は約0.92 MB。商品画像の取得は上記の公開CDNに限定する。分類はavatar/clothing/hair/accessory/item/tool/excluded/unknownとし、補助ツールと対象外を通常の改変候補から外し、要確認を含め商品台帳と別タブに保持する。分類だけで実際の対応や適用可否を確定しない。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
@@ -123,7 +123,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 生成ファイルの定義は [mart_vault_files.sql](dbt/models/marts/mart_vault_files.sql) を正本とする。完成時には目次・有意な更新履歴、商品/Prefabの画像、候補と採用履歴・適用可否・費用、完成AvatarとPreview・Upload結果、問題と対処、選択詳細、出典付き知見を閲覧できること。未実装分の出力先はlog.md、wiki/assets.md、wiki/combinations.md、wiki/requests/<selection_id>.md、wiki/knowledge/<topic-slug>.mdとする。
 
-商品画像と実際のPreviewを区別し、既存のローカル `file:///` URI・原本へのリンクで参照する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)・[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)に従いfrontmatter・リンク・pathをdbtで定義する。log.mdは有意な変化のみ反映する。取得失敗時は前回出力を保持し、差分削除は管理対象のみ。.obsidianと利用者ファイルを保全する。
+商品画像は確認済みのBOOTH公式CDN URL、実際のPreviewは既存のローカル `file:///` URI・原本へのリンクで参照する。[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)・[Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md)に従いfrontmatter・リンク・pathをdbtで定義する。log.mdは有意な変化のみ反映する。取得失敗時は前回出力を保持し、差分削除は管理対象のみ。.obsidianと利用者ファイルを保全する。
 
 ## 実行契約
 
