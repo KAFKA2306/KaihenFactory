@@ -712,6 +712,8 @@ def run(booth, unity, data):
             continue
         result_path = safe(unity, ".kaihenfactory/results/" + id_ + ".json")
         attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": request_hash(row)}
+        stage = "入力確認"
+        unity_log = None
         try:
             job = job_for(row)
             output, cau = output_paths(id_)
@@ -728,11 +730,14 @@ def run(booth, unity, data):
                     raise ValueError("Existing partial output; reconcile manually, never overwrite")
             if (unity / "Temp/UnityLockfile").exists():
                 raise ValueError("Close Unity Editor first")
+            stage = "Unityの起動条件"
             executable = editor(unity)
             save(active, attempt)
             if not deployed:
+                stage = "VPM依存・Unity拡張の準備"
                 deploy(unity, data)
                 deployed = True
+            stage = "BOOTH資産の取り込み"
             imports = []
             refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
             refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
@@ -751,18 +756,40 @@ def run(booth, unity, data):
             import_prefabs(booth, unity, data, imports)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), {**job, "attempt_id": attempt["attempt_id"]})
+            stage = "Unity Batchmode"
+            unity_log = safe(data, "unity.log")
+            # Clear only the previous generated log, so a failed launch cannot report stale errors.
+            unity_log.unlink(missing_ok=True)
             subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
                             "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
-                            "-logFile", str(safe(data, "unity.log"))], check=True)
+                            "-logFile", str(unity_log)], check=True)
+            stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
             changed = True
             print("done:", id_, "CAU registered")
         except Exception as exc:
             failed = True
-            message = (f"Unity exited with code {exc.returncode}; see Library/KaihenFactory/unity.log"
-                       if isinstance(exc, subprocess.CalledProcessError) else str(exc))
-            print("stopped:", id_, message, file=sys.stderr)
+            message = f"{stage}: {type(exc).__name__}: {exc}"
+            if isinstance(exc, subprocess.CalledProcessError):
+                message = f"{stage}: 終了コード {exc.returncode}"
+                if stage == "Unity Batchmode" and unity_log is not None:
+                    details = []
+                    if unity_log.is_file():
+                        try:
+                            with unity_log.open(encoding="utf-8", errors="replace") as log:
+                                for line in log:
+                                    if re.search(r"error CS[0-9]+|\\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)", line, re.I):
+                                        details.append(line.strip()[:500])
+                                        details = details[-3:]
+                        except OSError as log_error:
+                            details.append(f"ログを読めません: {log_error}")
+                    if details:
+                        message += " / " + " / ".join(details)
+                    message += f" / 詳細ログ: {unity_log}"
+                else:
+                    message += f" / コマンド: {exc.cmd}"
+            print("stopped:", id_, message, file=sys.stderr, flush=True)
             problem(attempt, "error", message)
             # Unity may have finished saving before a later process error.
             # Never discard a matching receipt or overwrite a recorded result.
