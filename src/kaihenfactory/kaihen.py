@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from unitypackage import fail_walk, no_links, safe, list_prefabs, import_prefab, import_prefabs
+from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefab, import_prefabs
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -247,8 +247,7 @@ def extract(booth, sources):
             identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
             digest = old_row.get("sha256") if old_row.get("identity") == identity else None
             if not digest:
-                with file.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest = hash_file(file).hex()
                 after = file.stat()
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
                     raise RuntimeError("A package changed during extraction; retry")
@@ -286,8 +285,13 @@ def history_rows(directory, *, request_source=False):
     return rows
 
 
+def output_paths(id_):
+    return (f"Assets/KaihenFactory/Prefabs/{id_}.prefab",
+            f"Assets/Uploader/KaihenFactory/{id_}.asset")
+
+
 def current_cau_present(unity, row):
-    expected = f"Assets/Uploader/KaihenFactory/{identity(row)}.asset"
+    _, expected = output_paths(identity(row))
     if row.get("upload_setting_id") != expected:
         return False
     setting = safe(unity, expected)
@@ -296,12 +300,8 @@ def current_cau_present(unity, row):
 
 
 def current_results(unity, directory):
-    import uuid
     for row in history_rows(directory):
-        id_ = row["selection_id"]
-        if str(uuid.UUID(id_)) != id_:
-            raise ValueError("Invalid result ID")
-        relative = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
+        relative, _ = output_paths(identity(row))
         path = unity / relative
         meta = Path(str(path) + ".meta")
         sha = None
@@ -310,8 +310,7 @@ def current_results(unity, directory):
         if row.get("output_prefab_path") == relative and path.is_file() and meta.is_file():
             match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta.read_text(encoding="utf-8"), re.M)
             if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
-                with path.open("rb") as stream:
-                    sha = hashlib.file_digest(stream, "sha256").hexdigest()
+                sha = hash_file(path).hex()
         yield {**row, "current_prefab_sha256": sha, "current_cau_present": current_cau_present(unity, row)}
 
 
@@ -351,7 +350,7 @@ def current_events(unity, directory):
                 recorded = {entry["path"]: entry["sha256"] for entry in snapshot}
                 required = {"Packages/manifest.json", "Packages/packages-lock.json",
                             "Packages/vpm-manifest.json", "ProjectSettings/ProjectVersion.txt",
-                            f"Assets/KaihenFactory/Prefabs/{row['selection_id']}.prefab.meta",
+                            output_paths(row["selection_id"])[0] + ".meta",
                             row["upload_setting_id"], row["upload_setting_id"] + ".meta"}
                 if (len(recorded) != len(snapshot) or not required <= recorded.keys()
                     or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
@@ -382,7 +381,7 @@ def public_dictionary(data):
     try:
         for name, expected in VRCATALOGUE_FILES.items():
             path = safe(cache, name)
-            if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+            if path.is_file() and hash_file(path).hex() == expected:
                 continue
             url = f"https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data/resolve/{VRCATALOGUE_REV}/data/{name}"
             request = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
@@ -615,8 +614,7 @@ def job_for(row):
 def completed_batch(unity, response, attempt):
     result = read_json(response)
     id_ = identity(attempt)
-    output = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
-    cau = f"Assets/Uploader/KaihenFactory/{id_}.asset"
+    output, cau = output_paths(id_)
     if (result.get("attempt_id") != attempt["attempt_id"]
         or result.get("selection_id") != id_ or result.get("request_hash") != attempt["request_hash"]
         or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
@@ -625,9 +623,8 @@ def completed_batch(unity, response, attempt):
         raise ValueError("No matching completed Unity batch")
     for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256"),
                             (cau, "setting_sha256"), (cau + ".meta", "setting_meta_sha256")):
-        with safe(unity, relative).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != result.get(field):
-                raise ValueError("Completed batch output changed; preserve it: " + relative)
+        if hash_file(safe(unity, relative)).hex() != result.get(field):
+            raise ValueError("Completed batch output changed; preserve it: " + relative)
     match = re.search(r"^guid:\s*([0-9a-f]{32})\s*$",
                       safe(unity, output + ".meta").read_text(encoding="utf-8"), re.M)
     if not match or match.group(1) != result["output_prefab_guid"]:
@@ -652,9 +649,7 @@ def cancel_pending(unity, data, selection_id):
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
         raise ValueError("Recover interrupted operation before cancelling")
-    for relative in (f".kaihenfactory/results/{id_}.json",
-                     f"Assets/KaihenFactory/Prefabs/{id_}.prefab",
-                     f"Assets/Uploader/KaihenFactory/{id_}.asset"):
+    for relative in (f".kaihenfactory/results/{id_}.json", *output_paths(id_)):
         if safe(unity, relative).exists() or safe(unity, relative + ".meta").exists():
             raise ValueError("Generated or partial output exists; preserve it")
     if any(event.get("selection_id") == id_ and event.get("event_type") == "upload"
@@ -708,8 +703,7 @@ def run(booth, unity, data):
         attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": request_hash(row)}
         try:
             job = job_for(row)
-            output = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
-            cau = f"Assets/Uploader/KaihenFactory/{id_}.asset"
+            output, cau = output_paths(id_)
             if result_path.exists():
                 result = read_json(result_path)
                 if (result.get("request_hash") != job["request_hash"] or result.get("state") != "cau_registered"
