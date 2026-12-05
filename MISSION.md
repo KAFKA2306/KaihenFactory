@@ -56,7 +56,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 ## 組み合わせの選択
 
-Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。実在の商品画像は画面内のみ遅延読込・メモリ内再利用し、欠損は名称で表示する。商品選択の区分はmart_productsのselection_roleを正本とする。確認済みの3Dキャラクターは改変元候補とし、パッケージのないソフトウェアは選択一覧から除くが商品台帳には残す。未分類商品は利用者が用途を選ぶ。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
+Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。実在の商品画像は画面内のみ遅延読込・メモリ内再利用し、欠損は名称で表示する。商品選択の区分はmart_productsのselection_roleを正本とする。商品IDで[VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）のアバター・衣装・髪型情報をローカル照合し、BOOTHカテゴリと現行の成功履歴を併用してdbtで分類する。公開Parquet3ファイルだけを固定URLから取得し、SHA-256を照合してLibraryの再生成可能なキャッシュに保持する。利用者の商品ID・画像・履歴は送信しない。取得失敗時は理由を表示しBOOTHカテゴリで分類する。分類はavatar/clothing/hair/accessory/item/tool/excluded/unknownとし、補助ツールと対象外を通常の改変候補から外し、要確認を含め商品台帳と別タブに保持する。分類だけで実際の対応や適用可否を確定しない。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
