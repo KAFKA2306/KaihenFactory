@@ -71,22 +71,26 @@ VPMは[vrc-get](https://github.com/vrc-get/vrc-get)を標準CLIとする。Unity
 
 [avatars2509のVPM manifest](https://github.com/KAFKA2306/avatars2509/blob/main/Packages/vpm-manifest.json) の dependencies と locked を実績のある構成として参照する。利用者のプロジェクトの manifest から実際の導入版・依存関係を取得し、選択した資産の構成に応じて次の既存機能を利用する。
 
-| 用途 | パッケージ |
+| 用途 | 実装で参照するコンポーネント・API |
 | --- | --- |
-| SDK・依存解決 | VRChat SDK - Base、VRChat SDK - Avatars、VRChat Package Resolver Tool |
-| 衣装・非破壊改変 | Modular Avatar、Non-Destructive Modular Framework（NDMF）、VRCFury |
-| 表情・動作・表示 | FaceEmo、Gesture Manager、lilToon、LightLimitChanger、Floor Adjuster |
-| 最適化 | AAO: Avatar Optimizer、d4rkAvatarOptimizer、RuruneOptimizer、Meshia Mesh Simplification、lilNDMFMeshSimplifier、Avatar Compressor |
-| Editor拡張・その他の既存依存 | lilAvatarUtils、anatawa12's gists pack、CustomLocalization4EditorExtension、UnityAgent SDK、MD3 SDK |
-| Upload | Continuous Avatar Uploader |
+| SDK | [VRC Avatar Descriptor](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[Playable Layers](https://creators.vrchat.com/avatars/playable-layers/)、[Expressions Menu / Expression Parameters](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[PhysBones](https://creators.vrchat.com/common-components/physbones/)、[Contacts](https://creators.vrchat.com/common-components/contacts/)、[対応コンポーネント一覧](https://creators.vrchat.com/avatars/whitelisted-avatar-components/whitelisted-avatar-components/) |
+| Modular Avatar | [Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)、[Bone Proxy](https://modular-avatar.nadena.dev/docs/reference/bone-proxy)、[Merge Animator](https://modular-avatar.nadena.dev/docs/reference/merge-animator)、[Parameters](https://modular-avatar.nadena.dev/docs/reference/parameters)、[Menu Installer](https://modular-avatar.nadena.dev/docs/reference/menu-installer)、[Menu Item](https://modular-avatar.nadena.dev/docs/reference/menu-item)、[Object Toggle](https://modular-avatar.nadena.dev/docs/reference/reaction/object-toggle)、[Shape Changer](https://modular-avatar.nadena.dev/docs/reference/reaction/shape-changer)、[全コンポーネント](https://modular-avatar.nadena.dev/docs/reference) |
+| VRCFury | [Armature Link](https://vrcfury.com/components/armature-link/)、[Full Controller](https://github.com/VRCFury/vrcfury.com/blob/main/docs/40-components/full-controller.mdx)、[Toggle](https://vrcfury.com/components/toggle/)、[FuryComponents API](https://vrcfury.com/api/)、[全コンポーネント](https://vrcfury.com/components/) |
+| 非破壊ビルド | [NDMF](https://github.com/bdunderscore/ndmf) |
+| 最適化 | AAO [Trace And Optimize](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[Component Scripting API](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/developers/component-api/)、[d4rkAvatarOptimizer.cs](https://github.com/d4rkc0d3r/d4rkAvatarOptimizer/blob/main/Editor/d4rkAvatarOptimizer.cs) |
+| 衣装変換 | [MochiFitter / SuperMochiFitterの操作・適用条件](https://mochifitter-guide.mochimochiomochi310.workers.dev/)、[商品・導入元](https://booth.pm/ja/items/7657840) |
+| 表情・表示・調整 | [FaceEmo](https://suzuryg.github.io/face-emo/)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)、[lilToon](https://github.com/lilxyzw/lilToon)、[LightLimitChanger](https://github.com/Azukimochi/LightLimitChangerForMA)、[FloorAdjuster.cs](https://github.com/Narazaka/FloorAdjuster/blob/master/FloorAdjuster.cs) |
+| 追加最適化 | [RuruneOptimizer](https://github.com/illusive-isc/RuruneOptimizer)、[Meshia Mesh Simplification](https://github.com/RamType0/Meshia.MeshSimplification)、[lilNDMFMeshSimplifier](https://github.com/lilxyzw/lilNDMFMeshSimplifier)、[Avatar Compressor](https://github.com/Limitex/avatar-compressor) |
+| Editor拡張 | [lilAvatarUtils](https://github.com/lilxyzw/lilAvatarUtils)、[UnityAgent](https://github.com/lighfu/Unity-Agent)。その他の導入済み依存はmanifestに従う |
+| Upload | [AvatarUploadSetting.cs](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs)、[CAU操作](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/README.ja.md) |
 
-既存Prefabに設定されたコンポーネントと依存を優先する。最適化は各ツールの対応条件・処理順序に従い、同一処理には適切な一つを選ぶ。追加パッケージは対象資産・Platform・必要な操作に応じて選定する（例：[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) はAndroid向け変換が必要な場合）。版は manifest と VPM の依存解決に従う。
+既存Prefabに設定されたコンポーネントと依存を優先する。dbtにはPrefabの直接参照と継承・入れ子のPrefabを通じた参照を区別して取り込み、UnityのAssetDatabaseと型情報からMonoScript GUIDをパッケージID・コンポーネント型に結合する。導入済み・実際に参照されるコンポーネント・Editor専用の依存を区別して適用する。最適化は各ツールの対応条件・処理順序に従い、同一処理には適切な一つを選ぶ。追加パッケージは対象資産・Platform・必要な操作に応じて選定する（例：[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) はAndroid向け変換が必要な場合）。版は manifest と VPM の依存解決に従う。
 
 ### 資産特定と衣装適用
 
 dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefab・.unitypackage・不足依存・適用方法・出力先を特定する。.unitypackageとUnity資産のGUID参照から必要な依存を再帰的に解決する。既存GUIDとパスへの衝突・上書きは入力境界で止める。決定済みの入力を`Library/KaihenFactory/upload-request.json`としてC#へ渡す。
 
-1. 対応アバター用衣装は配布元の設定を優先する。既存のModular Avatar・VRCFury等のコンポーネントを保持し、必要な場合は[Modular Avatar Setup Outfit / Merge Armature](https://modular-avatar.nadena.dev/docs/tutorials/clothing)を使う。
+1. 対応アバター用衣装は配布元の設定を優先する。既存のModular Avatar・VRCFury等のコンポーネントを保持し、必要な場合は[Setup Outfit](https://modular-avatar.nadena.dev/docs/distributing-prefabs/for-outfit-creators) / [Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を使う。
 2. 非対応衣装はMochiFitter / SuperMochiFitterのsource・target双方のProfileと方向別config、またはRetargetOutfitの実際の対応条件を使用する。適用条件が不明な場合は候補として残し、改変を止める。設定の既存位置は`Assets/OutfitRetargetingSystem/Editor/`と`Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/`。
 3. `-batchmode -nographics -projectPath -executeMethod`でC#を実行する。PrefabUtilityで選択元からPrefab Variantを作り、必要な購入資産を取り込む。変更前の資産を復元可能にし、着せ替え対象だけを無効化する。
 4. [Modular Avatar](https://modular-avatar.nadena.dev/)・[NDMF](https://github.com/bdunderscore/ndmf)の非破壊ビルド処理を優先する。既存衣装がVRCFury・FaceEmo・lilToon等を必要とする場合はそのパッケージを利用し、既存のFX・Expression Parameters・ギミックを再利用する。Material・Texture・SkinnedMeshRenderer・mesh・bones・rootBone・serialized referenceを解決し、BlendShapes・骨格比の調整を[Avatar Optimizer](https://github.com/anatawa12/AvatarOptimizer)の最適化前に行う。VRC Avatar Descriptor、Playable Layers、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持する。
@@ -96,7 +100,7 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 
 ### Upload
 
-[Continuous Avatar Uploader](https://github.com/anatawa12/ContinuousAvatarUploader)（`com.anatawa12.continuous-avatar-uploader`）のAvatarUploadSettingを`Assets/Uploader/`に登録・更新し、avatarName・avatarDescriptor・Platformを設定する。GlobalObjectIdとCAUの参照解決処理で対象を特定する。新規AvatarはPipeline ManagerのBlueprint IDを空にし、更新時は選択された既存IDを保持する。
+[Continuous Avatar Uploader](https://github.com/anatawa12/ContinuousAvatarUploader)（`com.anatawa12.continuous-avatar-uploader`）の[AvatarUploadSetting](https://github.com/anatawa12/ContinuousAvatarUploader/blob/master/Editor/AvatarUploadSetting.cs)を`Assets/Uploader/`に登録・更新し、avatarName・avatarDescriptor・Platformを設定する。GlobalObjectIdとCAUの参照解決処理で対象を特定する。新規AvatarはPipeline ManagerのBlueprint IDを空にし、更新時は選択された既存IDを保持する。
 
 描画が必要な操作は対話型Unity Editorで行う。Prefabを新規Instantiateして正面・斜め・背面・足元、Clipping、BlendShapes、Expressions、Togglesを確認し、SDKのValidations・Auto Fix・Build & TestおよびGesture Managerを利用する。
 
@@ -144,5 +148,4 @@ dbtで採用済みの選択を資産台帳へ結合し、元Prefab・衣装Prefa
 - [Kafstyler共通規約](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)、[実行契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md)
 - [VRChat Avatars](https://creators.vrchat.com/avatars/)、[Creating Your First Avatar](https://creators.vrchat.com/avatars/creating-your-first-avatar/)、[Avatar Quality Guidelines](https://creators.vrchat.com/avatars/avatar-quality-guidelines/)、[Expressions Menu and Controls](https://creators.vrchat.com/avatars/expression-menu-and-controls/)、[Creator Guidelines](https://hello.vrchat.com/creator-guidelines)
 - Unity：[Prefab Variants](https://docs.unity3d.com/2022.3/Documentation/Manual/PrefabVariants.html)、[PrefabUtility](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/PrefabUtility.html)、[AssetDatabase](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.html)
-- [VRCFury](https://vrcfury.com/)、[lilToon](https://github.com/lilxyzw/lilToon)、[FaceEmo](https://github.com/suzuryg/face-emo)、[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)
 - [VRChat Library Assist](https://booth.pm/ja/items/7515507)、[SanText](https://booth.pm/ja/items/8480596)：既存機能との重複を避けるための参照。
