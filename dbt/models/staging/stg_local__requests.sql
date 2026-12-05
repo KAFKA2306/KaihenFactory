@@ -1,1 +1,9 @@
-select * from read_ndjson('{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/requests.ndjson', columns = {selection_id: 'varchar', decision: 'varchar', request_hash: 'varchar', saved_at_ns: 'bigint', avatar_name: 'varchar', platforms: 'varchar[]', supersedes_selection_id: 'varchar', avatar_product_key: 'varchar', avatar_prefab_guid: 'varchar', avatar_package: 'struct(source varchar, sha256 varchar)', items: 'struct(product_key varchar, prefab_guid varchar, package struct(source varchar, sha256 varchar))[]'})
+with requests as (
+    select * from read_ndjson('{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/requests.ndjson', columns = {selection_id: 'varchar', decision: 'varchar', request_hash: 'varchar', saved_at_ns: 'bigint', avatar_name: 'varchar', platforms: 'varchar[]', supersedes_selection_id: 'varchar', avatar_product_key: 'varchar', avatar_prefab_guid: 'varchar', avatar_package: 'struct(source varchar, sha256 varchar)', items: 'struct(product_key varchar, prefab_guid varchar, package struct(source varchar, sha256 varchar))[]'})
+)
+select r.*, not exists (
+    select 1 from requests successor
+    where successor.decision in ('accepted', 'cancelled')
+      and successor.supersedes_selection_id = r.selection_id
+) as is_current
+from requests r

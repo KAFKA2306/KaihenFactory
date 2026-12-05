@@ -345,7 +345,7 @@ def current_events(unity, directory):
         if row.get("event_type") != "upload" or row.get("upload_result") != "success":
             yield row
             continue
-        state = "unknown"
+        comparisons = None
         if isinstance(snapshot, list) and snapshot:
             try:
                 recorded = {entry["path"]: entry["sha256"] for entry in snapshot}
@@ -357,10 +357,10 @@ def current_events(unity, directory):
                     or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
                            for v in recorded.values())):
                     raise ValueError("Incomplete dependency snapshot")
-                state = "match" if all(current_hash(p) == h for p, h in recorded.items()) else "changed"
+                comparisons = [{"expected": h, "actual": current_hash(p)} for p, h in recorded.items()]
             except (OSError, ValueError, TypeError, KeyError):
-                state = "unknown"
-        row["dependency_state"] = state
+                comparisons = None
+        row["dependency_hashes"] = comparisons
         yield row
 
 

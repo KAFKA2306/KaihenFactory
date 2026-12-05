@@ -55,7 +55,4 @@ left join historical h on h.selection_id = r.selection_id and h.request_hash = r
     and h.platform = r.platform and h.output_prefab_guid = result.output_prefab_guid
     and h.upload_setting_id = result.upload_setting_id
 left join stopped s on s.selection_id = r.selection_id and s.request_hash = r.request_hash
-where not exists (
-    select 1 from {{ ref('stg_local__requests') }} s
-    where s.decision in ('accepted', 'cancelled') and s.supersedes_selection_id = r.selection_id
-)
+where r.is_current

@@ -15,12 +15,7 @@ with successful as (
 ), latest_request as (
     select r.*
     from {{ ref('stg_local__requests') }} r
-    where r.decision = 'accepted' and r.saved_at_ns is not null
-      and not exists (
-          select 1 from {{ ref('stg_local__requests') }} successor
-          where successor.decision in ('accepted', 'cancelled')
-            and successor.supersedes_selection_id = r.selection_id
-      )
+    where r.decision = 'accepted' and r.saved_at_ns is not null and r.is_current
     qualify rank() over (order by r.saved_at_ns desc) = 1
 ), last_avatar as (
     select p.product_key, struct_pack(guid := p.guid, source := p.source, sha256 := p.sha256) as binding
