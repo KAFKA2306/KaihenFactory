@@ -64,7 +64,7 @@ GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読�
 
 拡張時もorigin（manual / request / scheduled）、decision（proposed / accepted / rejected / cancelled）、platforms（windows / quest / ios）、upload_mode（new / update）、visibility、順序付きitems、参考画像・自由記述を共通入力とする。更新時はCAU設定（パスとavatarName）・確定済みBlueprint IDを指定する。remove_objectsと型付きoverrides（object_ref、property_path、value）のobject_refはtarget_scope（avatarまたはitem位置）、asset_guid、fileID、入れ子インスタンス識別子で構成し、GlobalObjectIdを解決根拠とする。
 
-候補時のみGUID未特定を許し、採用後は入力・適用方法・依存・更新先を一意に特定する。dbtで依存欠損・GUID/パス衝突・未解決Object・同一対象プロパティの異値を判定し、同値操作を統合する。外見の干渉はPreviewで扱う。採用時に内容を固定し、実行中・実行済みの変更は新IDを発行する。supersedes_selection_idで旧選択を未処理から除外し、履歴と確定済みBlueprint IDを保持する。変更後の成果に対応する成功根拠のみ使う。選択は原子的に保存する。
+候補時のみGUID未特定を許し、採用後は入力・適用方法・依存・更新先を一意に特定する。dbtで依存欠損・GUID/パス衝突・未解決Object・同一対象プロパティの異値を判定し、同値操作を統合する。外見の干渉はPreviewで扱う。採用時に内容を固定し、実行中・実行済みの変更は新IDを発行する。supersedes_selection_idで旧選択を未処理から除外し、履歴と確定済みBlueprint IDを保持する。未生成の取消はwriter.lock下でdecision=cancelledの新IDを保存し、旧選択を実行対象から外す。生成済み・部分出力・Upload履歴・中断中の対象には適用しない。変更後の成果に対応する成功根拠のみ使う。選択は原子的に保存する。
 
 提案では選択・採用・却下・修正履歴から好みを導出する。追加購入が必要な場合は不足条件・商品・費用を示し、購入は利用者が行う。
 

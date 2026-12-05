@@ -154,11 +154,11 @@ impl App {
         command
     }
 
-    fn start_task(&mut self, task: &str) -> Result<(), String> {
+    fn start_task(&mut self, task: &str, args: &[&str]) -> Result<(), String> {
         let log = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
         let stderr = log.reopen().map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
-        let child = self.mise(task).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
+        let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
         self.child_log = Some(log);
         self.child = Some(child);
@@ -189,7 +189,7 @@ impl App {
         });
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
         self.watch_state = Some(history_stamp(&self.paths[1])?);
-        self.start_task("sync")?;
+        self.start_task("sync", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -403,17 +403,31 @@ impl eframe::App for App {
             });
             if Path::new(&self.paths[1]).join("Library/KaihenFactory/active-attempt.json").is_file() { ui.label("Unity operation in progress or interrupted"); }
             ui.label(format!("Pending: {} | Stopped: {} | CAU waiting: {} | CAU-confirmed: {} | User-confirmed: {}", self.uploads.iter().filter(|r| r["state"] == "pending").count(), self.uploads.iter().filter(|r| r["state"] == "stopped" || r["state"] == "output_missing").count(), self.uploads.iter().filter(|r| r["state"] == "cau_registered").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_cau").count(), self.uploads.iter().filter(|r| r["state"] == "upload_confirmed_manual").count()));
+            let mut cancel_requested = None;
             egui::CollapsingHeader::new("Avatar status").default_open(true).show(ui, |ui| {
                 ui.label("In Unity: Tools > KaihenFactory > Select pending CAU settings");
                 for row in &self.uploads {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} | {} | {}", row["avatar_name"].as_str().unwrap_or(""), row["platform"].as_str().unwrap_or(""), row["state"].as_str().unwrap_or("unknown")));
+                        if self.ready && self.child.is_none() && matches!(row["state"].as_str(), Some("pending" | "stopped")) {
+                            if let Some(id) = row["selection_id"].as_str() {
+                                if ui.button("Cancel pending").clicked() {
+                                    cancel_requested = Some(id.to_owned());
+                                }
+                            }
+                        }
                     });
                     if let Some(reason) = row["stop_reason"].as_str() {
                         ui.label(reason);
                     }
                 }
             });
+            if let Some(id) = cancel_requested {
+                match self.start_task("cancel", &["--", id.as_str()]) {
+                    Ok(()) => { self.ready = false; self.status = "Cancelling selection...".into(); }
+                    Err(e) => self.status = e,
+                }
+            }
             egui::CollapsingHeader::new("Issues and resolutions").show(ui, |ui| {
                 ui.label("Local notes only. Do not enter credentials or private IDs.");
                 egui::ScrollArea::vertical().id_salt("issues").max_height(180.0).show(ui, |ui| {
@@ -517,7 +531,7 @@ impl eframe::App for App {
                 }
             }
             if ui.add_enabled(self.ready && self.child.is_none(), egui::Button::new("Run pending selections")).clicked() {
-                match self.start_task("kaihen") {
+                match self.start_task("kaihen", &[]) {
                     Ok(()) => { self.ready = false; self.status = "Running Unity...".into(); }
                     Err(e) => self.status = e.to_string(),
                 }

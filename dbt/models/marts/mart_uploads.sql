@@ -53,5 +53,5 @@ left join historical h on h.selection_id = r.selection_id and h.request_hash = r
 left join stopped s on s.selection_id = r.selection_id and s.request_hash = r.request_hash
 where not exists (
     select 1 from {{ ref('stg_local__requests') }} s
-    where s.decision = 'accepted' and s.supersedes_selection_id = r.selection_id
+    where s.decision in ('accepted', 'cancelled') and s.supersedes_selection_id = r.selection_id
 )
