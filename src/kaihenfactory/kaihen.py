@@ -283,6 +283,15 @@ def history_rows(directory):
     return rows
 
 
+def current_cau_present(unity, row):
+    expected = f"Assets/Uploader/KaihenFactory/{identity(row)}.asset"
+    if row.get("upload_setting_id") != expected:
+        return False
+    setting = safe(unity, expected)
+    meta = safe(unity, expected + ".meta")
+    return setting.is_file() and meta.is_file()
+
+
 def current_results(unity, directory):
     import uuid
     for row in history_rows(directory):
@@ -300,7 +309,7 @@ def current_results(unity, directory):
             if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
                 with path.open("rb") as stream:
                     sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        yield {**row, "current_prefab_sha256": sha}
+        yield {**row, "current_prefab_sha256": sha, "current_cau_present": current_cau_present(unity, row)}
 
 
 def current_events(unity, directory):
@@ -635,7 +644,8 @@ def run(booth, unity, data):
             if result_path.exists():
                 result = read_json(result_path)
                 if (result.get("request_hash") != job["request_hash"] or result.get("state") != "cau_registered"
-                    or not safe(unity, output).is_file() or not safe(unity, cau).is_file()):
+                    or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
+                    or not current_cau_present(unity, result)):
                     raise ValueError("Recorded output changed or missing; reconcile manually")
                 continue
             for relative in (output, cau):
