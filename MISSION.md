@@ -4,13 +4,9 @@
 
 [Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従い、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を利用者ごとの資産・環境で再現する。この文書と参照先で全機能を再実装できることを条件とする。
 
-## 利用者の操作と完成条件
+## 完成条件
 
-1. BOOTH Library Managerで購入資産を管理し、既存のVRChat Avatarsプロジェクトを指定する。
-2. `mise run select` を開き、アバターと衣装・髪型・アクセサリーの商品画像から組み合わせを選び、「追加のみ」で保存するか、改変ボタンで保存と実行を一度に開始する。改変元のAvatar Prefab、変更値、Avatar Name、Platform、Visibility、新規登録または更新先を指定する。複数の組み合わせを即時保存できる。衣装等が0件の場合も、改変元Prefabだけを選んで標準調整・CAU登録を実行できる。互換性確認は不要とし、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。
-3. 改変ボタンで現在の選択を保存し未処理分をまとめて実行する。保存済み分だけの再開には「Run pending selections」または `mise run kaihen` を使う。必要な資産を特定し、Unity Batchmodeで取り込み、Prefab Variantの作成、衣装の適用、CAU設定まで行う。
-4. GUIからの改変・再開成功後は、未UploadのCAU設定があればUnity Editorを起動し、既存の選択処理でまとめて選ぶ。利用者は見た目、動作、公開設定と実対象を確認する。ログイン済みのEditorで一度アップロードを開始すれば、CAUが対象アバターを順番にアップロードする。
-5. 実行結果をdbtへ反映し、Obsidian Vaultに完成AvatarとUpload状態を表示する。
+利用者の操作順と起動手順は [README](README.md) を正本とする。既存プロジェクトまたは初回生成プロジェクトで、商品画像から選んだ複数のコーデをまとめて改変し、本人の確認後にCAUでアップロードできること。改変元Prefab・変更値・名称・Platform・Visibility・新規登録または更新先を指定できること。
 
 完成とは、選択した資産を適用したAvatarがVRChatのAvatarsメニューで利用でき、BOOTHの商品ID、入力・出力Prefab GUID、AvatarUploadSetting、Blueprint ID、指定した全PlatformのUpload成功結果を同じ選択から参照できること。画像付きの手動選択・条件指定・定期提案は同じ実行経路を使う。
 
@@ -20,7 +16,7 @@
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig.json未作成時だけ、`%USERPROFILE%/KaihenFactoryData/Unity` と `%USERPROFILE%/KaihenFactoryData/Obsidian` を既定の親フォルダとして用意する。BOOTHの実際の保存先は推測せず、本人が指定する。既存configの値は変更しない。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。Windowsの新規導入はREADMEの一括入口でGit・mise・MSVCを導入し、`mise run setup` へ渡す。setupだけがUnity Hub・Obsidian・vrc-getの不足分をWinGetで導入してGUIを起動する。Rust・uv等のプロジェクト依存はmiseの自動導入に委譲する。通常起動は `mise run`（selectのdefault alias）とし、WinGetの再検索・再導入を行わない。既存のselect入口は維持する。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
+Git管理外の `config.json` を設定の正本とする。現行の入力は `paths`（下記3 ROOTの絶対パス）、`workspace`、必要時の `booth_library_db` と `unity_editor`。Windowsのconfig.json未作成時だけ、`%USERPROFILE%/KaihenFactoryData/Unity` と `%USERPROFILE%/KaihenFactoryData/Obsidian` を既定の親フォルダとして用意する。BOOTHの実際の保存先は推測せず、本人が指定する。既存configの値は変更しない。初回GUIで不足ROOTを選び、最後の必須ROOTが揃った時点で既存の他の設定を保持して原子的に保存し、同期を開始する。Windowsの新規導入はREADMEの一括入口でGit・mise・MSVCを導入し、`mise run setup` へ渡す。setupだけがUnity Hub・Obsidian・vrc-getの不足分をWinGetで導入してGUIを起動する。Rust・uv等のプロジェクト依存はmiseの自動導入に委譲する。通常起動ではWinGetの再検索・再導入を行わない。起動・互換入口はmise.tomlを正本とする。GUIの初回設定からBOOTH Library Managerと必要Unity版の公式導入案内へ直接遷移できるようにし、検索・設定の手入力を要求しない。ログイン・ライセンス・UAC等の本人操作は代行しない。CLIは不足キーと再開方法を示す。未実装の提案・設定変更・AI機能の設定は、対応する処理を実装するときに定義する。現行はWindows・private・予算0・AI呼出0回。AIを導入する場合はループバックのOpenAI互換HTTP APIのみ、外部リダイレクト不可。
 
 | 入力 | 正本 |
 | --- | --- |
@@ -60,7 +56,7 @@ Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
-GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。GUIの改変・再開は `--review` を指定し、改変と同期の成功後に未Upload分があれば対話型Editorを開く。既にEditorが起動中の場合や起動不能時は手動の選択入口を案内する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。名称は省略可。Prefab候補が一つなら自動選択し、未指定の候補一覧を開く。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。復元は未保存の画面選択だけに作用し、衣装の指定不足は候補一覧を開いて解消する。選択欄から衣装を直接外せる。衣装が未選択のときは、dbtが現行パッケージと一致すると判定したアップロード済みコーデを1クリックで画面へ復元できる。復元は保存・改変・Uploadを開始せず、既存の選択・保存経路を使用する。通常操作はLLMを呼ばない。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。requests/results/events・生成Prefab・CAU設定の変更でsyncを起動する。タスク開始時点の更新識別子を保持し、実行中の変更を次の同期に渡す。Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。公開辞書取得とローカル入力抽出は独立した処理として並列実行し、dbt開始前に合流する。同一DBとVaultの書き込みは既存ロック下で直列化する。GUI上部に同期段階と実際のVaultフォルダを開く入口を表示する。Vaultの所有権・利用者編集による拒否は原因を表示し、上書きしない。初回も空Vaultを生成し、既存の所有権・変更保全条件を適用する。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
+GUIは最後に成功したcatalog.json・requests・active-attempt.jsonを読み、未取得でも起動する。「追加のみ」は選択保存のみでUnityを起動しない。改変ボタンは同じ保存処理の直後にkaihenを起動する。GUIの改変・再開は `--review` を指定し、改変と同期の成功後に未Upload分があれば対話型Editorを開く。既にEditorが起動中の場合や起動不能時は手動の選択入口を案内する。保存成功後はアバターを保持し、衣装と名称の入力をクリアする。名称は省略可。Prefab候補が一つなら自動選択し、未指定の候補一覧を開く。衣装0件でも改変元Prefabの標準調整・CAU登録を行い、compatibility_source=avatar_only、compatibility_confirmed=false、items=[]で記録する。初回同期時は最新の有効な保存済み選択のアバターについて、現行パッケージとPrefab GUID・SHA-256が一致し、更新日時の同順位がない場合だけdbtが返す候補を復元する。復元は未保存の画面選択だけに作用し、衣装の指定不足は候補一覧を開いて解消する。選択欄から衣装を直接外せる。衣装が未選択のときは、dbtが現行パッケージと一致すると判定したアップロード済みコーデを1クリックで画面へ復元できる。復元は保存・改変・Uploadを開始せず、既存の選択・保存経路を使用する。開始失敗時も保存済みの選択を保持し、既存の再開入口を案内する。requests/results/events・生成Prefab・CAU設定の変更でsyncを起動する。タスク開始時点の更新識別子を保持し、実行中の変更を次の同期に渡す。Upload直後も更新する。syncは抽出・dbt・カタログとVaultの生成・更新に限定し改変・Uploadを起動しない。公開辞書取得とローカル入力抽出は独立した処理として並列実行し、dbt開始前に合流する。GUI上部に同期段階と実際のVaultを開く入口を表示する。書き込み・所有権保護は[実行契約](#実行契約)と[Vault](#vault)に従う。競合中は前回成功データを保持し、元の操作と引数を再試行する。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、SQLの状態判定をRustで再実装しない。未処理・処理中・Upload待ち・済み・停止理由を表示し、手動確認・issue・resolutionの根拠をeventsに保存できる。
 
 手動選択・AI提案は共通のrequestsに1組み合わせ1JSONとして保存する。現行フィールドは [GUIの保存処理](src/main.rs)・[実行入力](src/kaihenfactory/kaihen.py)・[staging](dbt/models/staging/stg_local__requests.sql) を参照する。
 
@@ -125,7 +121,7 @@ CLI・Editor・利用者のerror / crash / issue / resolution / uploadはevents�
 
 ## Vault
 
-Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath/contentから原子的に出力する。1 Vaultを1 Unityプロジェクトに固定する。`.kaihenfactory-vault.json` に正規化ROOT・生成ファイルと内容ハッシュを保持し、未管理のindex.md/wiki、別プロジェクト、利用者の変更があれば出力前に停止する。空Vaultは再生成できる。
+Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath/contentから原子的に出力する。1 Vaultを1 Unityプロジェクトに固定する。`.kaihenfactory-vault.json` に正規化ROOT・生成ファイルと内容ハッシュを保持し、未管理のindex.md/wiki、別プロジェクト、利用者の変更があれば出力前に原因を示して停止する。初回は空Vaultを生成し、空Vaultは再生成できる。
 
 生成ファイルの定義は [mart_vault_files.sql](dbt/models/marts/mart_vault_files.sql) を正本とする。完成時には目次・有意な更新履歴、商品/Prefabの画像、候補と採用履歴・適用可否・費用、完成AvatarとPreview・Upload結果、問題と対処、選択詳細、出典付き知見を閲覧できること。未実装分の出力先はlog.md、wiki/assets.md、wiki/combinations.md、wiki/requests/<selection_id>.md、wiki/knowledge/<topic-slug>.mdとする。
 
@@ -139,7 +135,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
-同一Unityプロジェクト・DuckDBの書き込みはwriter.lockのOSロックで直列化する。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。改変失敗後もカタログとVaultを正常更新できた場合は終了2とする。GUIは終了0または2とCLIの同期完了通知（KAIHEN_SYNC_COMPLETE）が揃った場合だけ新規操作を受け付け、停止理由を再読込する。実行基盤の終了コードだけで同期成功と判断しない。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ試行ID・入力ハッシュ・生成済みPrefabとCAU設定および各metaの内容ハッシュを含む結果を返し、対話型Editorはeventsを書く。中断後は同じ試行・入力・出力の一致を根拠に保存済み成果を採用する。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
+同一Unityプロジェクト・DuckDB・対応するVaultの書き込みはwriter.lockのOSロックで直列化する。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。改変失敗後もカタログとVaultを正常更新できた場合は終了2とする。GUIは終了0または2とCLIの同期完了通知（KAIHEN_SYNC_COMPLETE）が揃った場合だけ新規操作を受け付け、停止理由を再読込する。実行基盤の終了コードだけで同期成功と判断しない。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ試行ID・入力ハッシュ・生成済みPrefabとCAU設定および各metaの内容ハッシュを含む結果を返し、対話型Editorはeventsを書く。中断後は同じ試行・入力・出力の一致を根拠に保存済み成果を採用する。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
@@ -189,7 +185,7 @@ mise run import -- "b123/example.unitypackage" PREFAB_GUID
 
 対応衣装を使うWindows向け新規非公開アバターについて、Prefab Variant、CAU設定と未完了分の一括選択、アップロード結果の記録を実装している。自動記録はCAU 0.3.12のみ。選択外パッケージの依存自動探索、非対応衣装の変換、靴に合わせた足元高さの自動決定、既存アバター更新、他Platform、他CAU版での自動記録、コーデ提案、VPM配布は未実装。日本語フォントは端末のメイリオ・游ゴシック等を使用し、同梱しない。Unityでの一連の実動作とWindowsのクリーンインストールは未確認。
 
-商品分類では補助ツール・対象外・要確認を別タブに残す。分類根拠がない場合は適合・購入を保証しない。GUIの前回アバター復元は現行資産との一致が条件。Vaultの商品一覧はwiki/assets.md、問題と対処はwiki/issues.md。upload_review_requiredは現行成果の再確認が必要な状態。
+現行のVault出力と状態の定義は [mart_vault_files.sql](dbt/models/marts/mart_vault_files.sql) と [mart_uploads.sql](dbt/models/marts/mart_uploads.sql) を参照する。
 
 導入と実行の根拠：[miseタスクと自動導入](https://mise.jdx.dev/tasks/running-tasks.html)、[WinGet](https://learn.microsoft.com/ja-jp/windows/package-manager/winget/install)、[mise](https://mise.jdx.dev/installing-mise.html)、[RustのWindows要件](https://rust-lang.org/install)、[vrc-get](https://github.com/vrc-get/vrc-get)。
 
