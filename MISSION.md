@@ -1,6 +1,6 @@
 # MISSION
 
-BOOTHで購入したAvatarと衣装を管理し、利用者が選択した衣装適用前のPrefab Variantと衣装を組み合わせ、Unity BatchmodeでPrefab Variantを生成し、Continuous Avatar Uploader（CAU）からVRChatにアップロードする。要望と好みに応じた組み合わせの選定・提案も同じ経路で実行する。
+BOOTHで購入したAvatarと衣装を管理し、利用者が選択した改変元のAvatar Prefabと衣装を組み合わせ、Unity BatchmodeでPrefab Variantを生成し、Continuous Avatar Uploader（CAU）からVRChatにアップロードする。要望と好みに応じた組み合わせの選定・提案も同じ経路で実行する。
 
 ## 改変フロー
 
@@ -20,26 +20,26 @@ BOOTHで購入したAvatarと衣装を管理し、利用者が選択した衣装
 | `mart_clothing` | 衣装商品 × 対応アバター | 商品ID、対応アバターの商品ID、衣装Prefab候補、対応根拠 |
 | `mart_unitypackages` | 商品 × .unitypackage | 商品ID、BOOTH_ROOT相対パス、更新識別子 |
 | `mart_assets` | Unity資産GUID | GUID、Unityプロジェクト相対パス、型、依存参照 |
-| `mart_avatar_prefabs` | 購入元のAvatar PrefabのGUID | 対応アバターの商品ID、商品ID、Prefab GUID、パス |
-| `mart_avatar_prefab_variants` | 衣装適用前のPrefab VariantのGUID | 対応アバターの商品ID、Prefab GUID、継承元のPrefab GUID、継承関係、パス |
-| `mart_combinations` | 衣装適用前のPrefab VariantのGUID × 衣装の商品・Prefab識別子 | 対応アバター、適用方法、必要資産、不足依存、適用可否 |
-| `mart_uploads` | 選択のID（アップロード前の処理を含む） | 衣装適用前のPrefab Variant GUID、衣装の商品・Prefab識別子、入力更新識別子、出力Prefab GUID、CAU設定、各操作結果 |
+| `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefabのGUID | 商品ID、Prefab GUID、パス、PrefabAssetType、継承元GUID、配布元資産への参照 |
+| `mart_source_avatar_prefabs` | 利用者が改変元として指定したAvatar PrefabのGUID | `mart_avatar_prefabs` の属性と指定元 |
+| `mart_combinations` | 改変元のAvatar PrefabのGUID × 衣装の商品・Prefab識別子 | 対応アバター、適用方法、必要資産、不足依存、適用可否 |
+| `mart_uploads` | 選択のID（アップロード前の処理を含む） | 改変元のAvatar Prefab GUID、衣装の商品・Prefab識別子、入力更新識別子、出力Prefab GUID、CAU設定、各操作結果 |
 
-商品が対応するアバターの種類はBOOTHの商品説明から取得する。購入元のAvatar Prefabと衣装適用前のPrefab Variantは、UnityのPrefab継承関係と明示的な参照で区別する。未確定値はNULLとする。
+商品が対応するアバターの種類はBOOTHの商品説明から取得する。配布元のAvatar Prefabは商品に含まれるPrefabとGUIDの対応から特定する。改変元のAvatar Prefabは利用者が次の改変の起点として指定したPrefabを指す。配布元のPrefab、改変済みのRegular Prefab、Prefab Variant、既存の衣装・ギミックを含むAvatar Prefabを指定できる。Prefabの種類はUnityのPrefabAssetType、継承関係はPrefabUtilityで取得し、改変元としての指定と別の属性として保持する。未確定値はNULLとする。
 
-到達状態：購入商品からBOOTHパスとUnity資産を参照でき、衣装適用前のPrefab Variantと衣装の組み合わせを一覧取得できる。
+到達状態：購入商品からBOOTHパスとUnity資産を参照でき、改変元のAvatar Prefabと衣装の組み合わせを一覧取得できる。
 
 ### 2. 組み合わせ選択（利用者）
 
-`mart_avatar_prefab_variants` と `mart_combinations` を表示し、利用者が衣装適用前のPrefab Variantと衣装の組み合わせを選択する。対象Platform、Avatar Name、新規Avatarまたは既存のBlueprint ID、Visibilityを指定する。複数の組み合わせを順次実行できる。
+`mart_avatar_prefabs` から利用者が改変元として使うPrefabを指定し、GUIDを `wiki/preferences.md` の `x-kaihen-source-avatar-prefab-guids` に保存する。`mart_source_avatar_prefabs` と `mart_combinations` を表示し、利用者が改変元のAvatar Prefabと衣装の組み合わせを選択する。対象Platform、Avatar Name、新規Avatarまたは既存のBlueprint ID、Visibilityを指定する。複数の組み合わせを順次実行できる。
 
 選択内容は `wiki/requests/<request_id>.md` に保存し、各組み合わせに選択のIDを付与する。
 
-到達状態：選択した衣装適用前のPrefab Variant GUIDと衣装の商品・Prefab識別子、指定内容が一つの選択のIDに結び付く。
+到達状態：選択した改変元のAvatar Prefab GUIDと衣装の商品・Prefab識別子、指定内容が一つの選択のIDに結び付く。
 
 ### 3. Prefabと.unitypackageの特定
 
-dbtで選択と台帳を結合し、衣装適用前のPrefab Variant GUIDからPrefabのパス、衣装の商品・Prefab識別子から商品・.unitypackage・Prefab・対応アバターを特定する。
+dbtで選択と台帳を結合し、改変元のAvatar Prefab GUIDからPrefabのパス、衣装の商品・Prefab識別子から商品・.unitypackage・Prefab・対応アバターを特定する。
 
 - 同一アバター向けの衣装は衣装Prefabを直接適用する。
 - 異なるアバター向けの衣装は、source/target双方のprofileと方向別configが揃うMochiFitter、または骨適合度70%以上のRetargetOutfitを使用する。アバター固有の調整条件は商品説明と導入済みconfigから取得する。
@@ -53,7 +53,7 @@ dbtで選択と台帳を結合し、衣装適用前のPrefab Variant GUIDからP
 `-batchmode -nographics -executeMethod` でUnityを起動し、同一Unityプロジェクトへの書き込みを直列実行する。
 
 1. 変更対象のPrefab・.meta・Scene・CAU設定をチェックポイントに保存し、必要な購入資産を選択的に取り込む。
-2. UnityのPrefabUtilityで衣装適用前のPrefab VariantからPrefab Variantを生成する。新規AvatarのVRCPipelineManagerのBlueprint IDを空にし、既存の衣装を無効化する。
+2. UnityのPrefabUtilityで改変元のAvatar PrefabからPrefab Variantを生成する。新規AvatarのVRCPipelineManagerのBlueprint IDを空にし、着せ替え対象の既存衣装を無効化する。保持する衣装・アクセサリー・ギミックは利用者の選択と資産の設定に従う。
 3. 選択した衣装を適用し、Material、Texture、Skinned Mesh Renderer、mesh、rootBone、bones、serialized reference、Script、AudioClipを解決する。BlendShapesと骨格比をAvatar Optimizerによる処理前に調整する。
 4. VRC Avatar Descriptor、Playable Layers（FX等）、Expressions Menu、Expression Parameters、PhysBones、Contacts、Constraints、Visemes、Eye Lookを保持し、必要なClothing・Item Togglesを設定する。
 5. Avatar Prefabを保存し、GUIDと参照関係を返す。生成先は `Assets/KaihenFactory/Prefabs/`、派生Materialは `Assets/KaihenFactory/Materials/` とする。
@@ -69,18 +69,18 @@ dbtで選択と台帳を結合し、衣装適用前のPrefab Variant GUIDからP
 - アカウント所有者がサインイン済みのUnity EditorでCAUのUploadを実行する。CAUのBuildとUploadの結果、および対象AvatarのBlueprint IDを取得し、選択のIDに結ぶ。
 - VRChat SDK Control PanelのContent Managerに対象Avatarが反映され、VRChatのAvatarsメニューから利用できる状態にする。dbt台帳に実際のUpload結果を反映する。
 
-到達状態：衣装適用前のPrefab Variant、衣装、Avatar Prefab、AvatarUploadSetting、Blueprint ID、Upload成功結果が同一の選択のIDに結び付く。
+到達状態：改変元のAvatar Prefab、衣装、Avatar Prefab、AvatarUploadSetting、Blueprint ID、Upload成功結果が同一の選択のIDに結び付く。
 
 ### 6. 条件指定による組み合わせの選定
 
 利用者は `wiki/combinations.md` の画像付き候補を閲覧し、`mise run kaihen` で次の順に指定する。
 
-1. アバター、衣装適用前のPrefab Variant、衣装を台帳から選択する。所有済み・対応アバター・適用可否で候補を絞り込む。
+1. アバター、改変元のAvatar Prefab、衣装を台帳から選択する。所有済み・対応アバター・適用可否で候補を絞り込む。
 2. 色はColor、BlendShapesは数値、TogglesはON/OFF、PlatformとVisibilityは選択肢、購入予算は金額で指定する。変更可能な項目と値の範囲は対象Prefabの実データから取得する。未指定項目には現在の設定を引き継ぐ。
 3. 参考画像がある場合は画像ファイルを指定する。画像から抽出した変更候補を同じ選択肢・数値に変換して提示する。
 4. 既存の選択肢・数値・参考画像で表現できない要望が残る場合に限り、自然言語を入力する。AIが要望を既存の構造化項目へ変換し、利用者が採用・修正する。
 
-構造化された指定をdbtの `mart_avatar_prefab_variants`、`mart_clothing`、`mart_combinations` に結合し、適用可能な候補を取得する。指定条件を満たす候補が不足する場合は、不足条件と追加購入品・費用を表示する。候補ごとに衣装適用前のPrefab Variantと衣装の画像、変更値、適用方法、追加購入費を提示する。利用者が採用した候補は工程2と同じ選択のIDで工程3〜5へ渡す。
+構造化された指定をdbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations` に結合し、適用可能な候補を取得する。指定条件を満たす候補が不足する場合は、不足条件と追加購入品・費用を表示する。候補ごとに改変元のAvatar Prefabと衣装の画像、変更値、適用方法、追加購入費を提示する。利用者が採用した候補は工程2と同じ選択のIDで工程3〜5へ渡す。
 
 指定値、参考画像への参照、必要時の自由記述、選択結果を `OBSIDIAN_VAULT_PATH/wiki/requests/<request_id>.md` に保存する。通常の選択・絞り込み・値指定・Prefab生成はLLM呼び出し0回で完結する。
 
@@ -156,16 +156,16 @@ KaihenFactory/
 | `index.md` | `okf_version: "0.3"`、title、description、wikiへの相対リンク |
 | `log.md` | 知識の追加・訂正履歴 |
 | `media/<content_hash>.webp` | 商品画像・実際のUnity Previewから生成した共用サムネイル |
-| `wiki/assets.md` | 所有する衣装適用前のPrefab Variantと衣装の画像一覧 |
-| `wiki/combinations.md` | 選択中の衣装適用前のPrefab Variantに対応する衣装と未決定の提案 |
+| `wiki/assets.md` | 所有する改変元のAvatar Prefabと衣装の画像一覧 |
+| `wiki/combinations.md` | 選択中の改変元のAvatar Prefabに対応する衣装と未決定の提案 |
 | `wiki/avatars.md` | 生成済みAvatar PrefabとCAU Upload結果 |
 | `raw/requests/<request_id>/` | 利用者が登録した参考画像の原本。登録画像がある場合に作成 |
-| `wiki/preferences.md` | 利用者が指定・承認したアバター、衣装、配色、用途、購入予算、提案頻度・探索範囲の構造化項目 |
+| `wiki/preferences.md` | 利用者が指定・承認した改変元のAvatar Prefab GUID、アバター、衣装、配色、用途、購入予算、提案頻度・探索範囲の構造化項目 |
 | `wiki/requests/<request_id>.md` | 1件の構造化条件・手動選択・定期提案、参考画像への相対リンク、必要時の自由記述、候補、採用・却下・修正、選択のID |
 | `wiki/knowledge/<topic-slug>.md` | 再利用する衣装適用・改変・修復の知見と出典。必要な知見ごとに作成 |
 | `wiki/**/index.md` | 配下のノートへの相対リンクを機械生成 |
 
-ノートはYAML frontmatterに `type` と `title` を持つ。要望ノートは `type: Avatar Customization` とし、`x-kaihen-request-id`、`x-kaihen-origin`（manual / request / scheduled）、`x-kaihen-selections` を保持する。選択の各要素は `selection_id`、`avatar_prefab_guid`、`clothing_id`、`avatar_name`、`platforms`、`upload_mode`（new / update）、`upload_setting_id`、`visibility`、`overrides`、`decision`（proposed / accepted / rejected）を持つ。変更値は `overrides` に対象GUID・fileID・serialized property pathと値を記録する。新規Avatarのupload_target_idは登録前までNULLとし、既存Avatar更新時は対象のAvatarUploadSettingのエントリを指定する。
+ノートはYAML frontmatterに `type` と `title` を持つ。要望ノートは `type: Avatar Customization` とし、`x-kaihen-request-id`、`x-kaihen-origin`（manual / request / scheduled）、`x-kaihen-selections` を保持する。選択の各要素は `selection_id`、`avatar_prefab_guid`、`clothing_id`、`avatar_name`、`platforms`、`upload_mode`（new / update）、`upload_setting_id`、`visibility`、`overrides`、`decision`（proposed / accepted / rejected）を持つ。変更値は `overrides` に対象GUID・fileID・serialized property pathと値を記録する。新規Avatarのupload_setting_idは登録前までNULLとし、既存Avatar更新時は対象のAvatarUploadSettingのエントリを指定する。
 
 dbtは採用済み選択を入力として `mart_uploads` を生成する。Prefab・CAU・Uploadの結果は既存の実行結果を選択のIDで参照する。Vaultは利用者の意図と選択、BOOTH・Unityは資産、実行元の結果は実行事実の正本とする。
 
@@ -177,11 +177,11 @@ Vaultの初期化はKafstylerの `mise run vault-init --target "$OBSIDIAN_VAULT_
 
 | View | 表示 | 操作 |
 | --- | --- | --- |
-| 資産一覧 `wiki/assets.md` | 衣装適用前のPrefab Variantの全身Preview、衣装の商品画像、名称、対応アバター | 使用する衣装適用前のPrefab Variantと衣装を探す |
-| 組み合わせ `wiki/combinations.md` | 衣装適用前のPrefab Variantと衣装の画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | アバター・衣装適用前のPrefab Variantで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
+| 資産一覧 `wiki/assets.md` | 改変元のAvatar Prefabの全身Preview、衣装の商品画像、名称、対応アバター | 使用する改変元のAvatar Prefabと衣装を探す |
+| 組み合わせ `wiki/combinations.md` | 改変元のAvatar Prefabと衣装の画像を横に並べ、名称、適用方法、適用可否、追加購入費を表示する。撮影済みの完成Previewを併記する | アバター・改変元のAvatar Prefabで絞り込み、候補の要望ノートを開いて採用・却下・修正する |
 | アバター `wiki/avatars.md` | 完成Avatarの全身Preview、名称、衣装、Platform、CAU Upload状態 | 完成済みAvatar、仕上げ・Upload待ちの対象を開く |
 
-dbtの `mart_avatar_prefab_variants`、`mart_clothing`、`mart_combinations`、`mart_uploads` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中の衣装適用前のPrefab Variantと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択と構造化された変更値は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
+dbtの `mart_source_avatar_prefabs`、`mart_clothing`、`mart_combinations`、`mart_uploads` と採用済み選択から3画面をLLM呼び出し0回で生成する。組み合わせは選択中の改変元のAvatar Prefabと未決定の提案を表示する。商品画像と実際のUnity Previewを区別し、未撮影は「Preview未撮影」と表示する。サムネイルは `media/<content_hash>.webp` を共用する。GUID、商品ID、パス、実行詳細は要望ノート・dbt台帳・実行結果から参照する。利用者の選択と構造化された変更値は既存の `wiki/requests/<request_id>.md` に保存する。ObsidianでMarkdownを閲覧し、組み合わせの変更は `mise run kaihen` の選択操作へ渡す。
 
 到達状態：利用者が3画面から所有資産を見て組み合わせを選び、完成AvatarとCAU Uploadの状態を把握できる。
 
