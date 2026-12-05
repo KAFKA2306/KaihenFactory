@@ -270,7 +270,7 @@ def extract(booth, sources):
     ndjson(sources / "products.ndjson", products)
 
 
-def history_rows(directory):
+def history_rows(directory, *, request_source=False):
     if not directory.exists():
         return []
     if not no_links(directory) or not directory.is_dir():
@@ -279,7 +279,10 @@ def history_rows(directory):
     for path in sorted(directory.glob("*.json")):
         if not no_links(path) or not path.is_file():
             raise ValueError("Unsafe history file")
-        rows.append(read_json(path))
+        row = read_json(path)
+        if request_source:
+            row = {**row, "request_hash": request_hash(row), "saved_at_ns": path.stat().st_mtime_ns}
+        rows.append(row)
     return rows
 
 
@@ -367,10 +370,7 @@ def refresh_locked(booth, unity, data, target):
         local = unity / ".kaihenfactory"
         if not no_links(local):
             raise ValueError("Unsafe history root")
-        requests = history_rows(local / "requests")
-        ndjson(sources / "requests.ndjson", [
-            {**row, "request_hash": request_hash(row)} for row in requests
-        ])
+        ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
         ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
         ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()

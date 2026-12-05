@@ -46,6 +46,7 @@ struct Product {
     package_count: u64,
     #[serde(default)] packages: Vec<PackageCandidate>,
     #[serde(default)] previous_avatar: Option<PreviousPrefab>,
+    #[serde(default)] last_avatar: Option<PreviousPrefab>,
     #[serde(default)] previous_item: Option<PreviousPrefab>,
     #[serde(default)] single_prefab: Option<PreviousPrefab>,
     #[serde(default)] known_combinations: Option<Vec<Value>>,
@@ -137,6 +138,7 @@ struct App {
     status: String,
     search: String,
     avatar: Option<String>,
+    restore_avatar: bool,
     items: Vec<String>,
     name: String,
     compatible: bool,
@@ -163,7 +165,7 @@ impl App {
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
             ready: false, retry_at: None, booth_watch: None, booth_watch_error: None,
-            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
+            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -202,6 +204,18 @@ impl App {
         });
         if self.selections.len() != before { self.compatible = false; }
         Ok(())
+    }
+
+    fn restore_last_avatar(&mut self) {
+        if !self.restore_avatar { return; }
+        self.restore_avatar = false;
+        if self.avatar.is_some() || !self.items.is_empty() { return; }
+        if let Some((key, prefab)) = self.catalog.products.iter()
+            .filter(|p| p.selection_role.as_deref() != Some("excluded"))
+            .find_map(|p| p.last_avatar.as_ref().map(|f| (p.product_key.clone(), SelectedPrefab::from(f)))) {
+            self.selections.insert(key.clone(), prefab);
+            self.avatar = Some(key);
+        }
     }
 
     fn mise(&self, task: &str) -> Command {
@@ -272,7 +286,10 @@ impl App {
 
     fn choose_package_prefab(&mut self, ui: &mut egui::Ui, key: &str, avatar: bool) {
         let mut selected = None;
-        egui::CollapsingHeader::new(format!("Package prefabs: {key}")).id_salt((key, avatar)).show(ui, |ui| {
+        let name = self.catalog.products.iter().find(|p| p.product_key == key)
+            .map(|p| p.name.as_str()).unwrap_or(key);
+        egui::CollapsingHeader::new(format!("{name}：Prefab候補"))
+            .id_salt((key, avatar)).default_open(!self.selections.contains_key(key)).show(ui, |ui| {
             for package in self.catalog.products.iter().filter(|p| p.product_key == key)
                 .flat_map(|p| p.packages.iter()) {
                 ui.label(&package.source);
@@ -476,6 +493,7 @@ impl eframe::App for App {
                         match self.load_catalog() {
                             Ok(()) => {
                                 self.ready = true;
+                                self.restore_last_avatar();
                                 self.status = if status.success() {
                                     output.lines().rev().find_map(|line| line.strip_prefix("KAIHEN_REVIEW_NOTICE: "))
                                         .map(str::to_owned).unwrap_or_else(|| format!("{} folders", self.catalog.products.len()))
@@ -566,7 +584,7 @@ impl eframe::App for App {
                                 self.booth_db_state = None; self.booth_db_changed_at = None; self.booth_db_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
-                                self.avatar = None; self.items.clear(); self.compatible = false;
+                                self.avatar = None; self.restore_avatar = true; self.items.clear(); self.compatible = false;
                                 if completing_setup && self.paths.iter().all(|p| !p.is_empty()) {
                                     if let Err(e) = self.refresh() { self.status = e; }
                                 }
@@ -609,7 +627,19 @@ impl eframe::App for App {
                 }
                 if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
                 for key in self.items.clone() {
-                    if ui.button(format!("{} prefab: {key}", if self.selections.contains_key(&key) { "Change" } else { "Choose" })).clicked() {
+                    let name = self.catalog.products.iter().find(|p| p.product_key == key)
+                        .map(|p| p.name.as_str()).unwrap_or(&key);
+                    let remove = ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.button("外す").on_hover_text("この衣装を今回のコーデから外す").clicked()
+                    }).inner;
+                    if remove {
+                        self.items.retain(|item| item != &key);
+                        self.selections.remove(&key);
+                        self.compatible = false;
+                        continue;
+                    }
+                    if ui.button(if self.selections.contains_key(&key) { "導入済みPrefabを変更" } else { "導入済みPrefabを選択" }).clicked() {
                         match pick_prefab(&self.project_root()) {
                             Ok(Some(g)) => { self.selections.insert(key.clone(), SelectedPrefab { guid: g, package: None }); self.compatible = false; }
                             Ok(None) => {}
