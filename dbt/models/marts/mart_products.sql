@@ -1,4 +1,8 @@
-with successful as (
+with dictionary_roles as (
+    select product_id, list(role order by role) as roles,
+           case when count(*) = 1 then min(role) end as role
+    from {{ ref('stg_vrcatalogue__items') }} group by product_id
+), successful as (
     select r.*
     from {{ ref('stg_local__requests') }} r
     join {{ ref('mart_uploads') }} u using (selection_id)
@@ -69,9 +73,10 @@ with successful as (
 )
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
+       coalesce(d.roles, []) as dictionary_roles,
        case
             when a.binding is not null or recent.binding is not null then 'avatar'
-            when i.binding is not null and p.product_type not in ('3D衣装','3D髪型','3D靴','3D装飾品','3D衣装・装飾品') then 'item'
+            when i.binding is not null and coalesce(p.product_type, '') not in ('3D衣装','3D髪型','3D靴','3D装飾品','3D衣装・装飾品') then 'item'
             when d.role is not null then d.role
             when p.product_type in ('3Dキャラクター','3D キャラクター') then 'avatar'
             when p.product_type in ('3D衣装','3D靴','3D衣装・装飾品') then 'clothing'
@@ -82,7 +87,7 @@ select p.* exclude (packages), a.binding as previous_avatar, i.binding as previo
             else 'unknown' end as selection_role,
        coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
-left join {{ ref('stg_vrcatalogue__items') }} d on d.product_id = p.product_id
+left join dictionary_roles d on d.product_id = p.product_id
 left join unique_prefabs u on u.product_key = p.product_key
 left join last_avatar recent on recent.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key

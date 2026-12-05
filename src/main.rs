@@ -252,11 +252,14 @@ impl App {
     }
 
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
+        // Changes after this snapshot must cause another sync, even during the task.
+        let history_before_task = history_stamp(&self.project_root())?;
         let log = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
         let stderr = log.reopen().map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
+        self.watch_state = Some(history_before_task);
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.ready = false;
         Ok(())
@@ -299,7 +302,6 @@ impl App {
         if let Some(watch) = &self.booth_watch {
             if let Ok(mut state) = watch.changes.lock() { state.changed_at = None; }
         }
-        self.watch_state = Some(history_stamp(&self.project_root())?);
         match booth_db_stamp(&self.config) {
             Ok(stamp) => { self.booth_db_state = Some(stamp); self.booth_db_error = None; }
             Err(e) => self.booth_db_error = Some(e),
@@ -526,7 +528,7 @@ fn booth_db_stamp(config: &Value) -> Result<Vec<(PathBuf, u64, std::time::System
 
 fn history_stamp(project: &str) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
     let mut rows = Vec::new();
-    for directory in [".kaihenfactory/requests", ".kaihenfactory/results", ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs"] {
+    for directory in [".kaihenfactory/requests", ".kaihenfactory/results", ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs", "Assets/Uploader/KaihenFactory"] {
         let entries = match fs::read_dir(Path::new(project).join(directory)) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -534,7 +536,7 @@ fn history_stamp(project: &str) -> Result<Vec<(PathBuf, u64, std::time::SystemTi
         };
         for entry in entries {
             let path = entry.map_err(|e| e.to_string())?.path();
-            if !matches!(path.extension().and_then(|x| x.to_str()), Some("json" | "prefab" | "meta")) { continue; }
+            if !matches!(path.extension().and_then(|x| x.to_str()), Some("json" | "prefab" | "asset" | "meta")) { continue; }
             let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if meta.is_file() { rows.push((path, meta.len(), meta.modified().map_err(|e| e.to_string())?)); }
         }
@@ -574,7 +576,6 @@ impl eframe::App for App {
                                 } else {
                                     "Some operations stopped. See Avatar status and Issues; retry after resolving the cause.".into()
                                 };
-                                self.watch_state = history_stamp(&self.project_root()).ok();
                             }
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
                         }
