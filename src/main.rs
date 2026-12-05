@@ -339,11 +339,15 @@ impl App {
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
         // Changes after this snapshot must cause another sync, even during the task.
         let history_before_task = history_stamp(&self.project_root())?;
-        let log = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        let log_dir = self.root.join("logs");
+        fs::create_dir_all(&log_dir).map_err(|e| format!("ログ保存先を作成できません: {e}"))?;
+        let mut log = tempfile::NamedTempFile::new_in(&log_dir).map_err(|e| e.to_string())?;
+        writeln!(log, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+        log.as_file_mut().flush().map_err(|e| e.to_string())?;
         let stderr = log.reopen().map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
-            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open."))?;
+            .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open-app."))?;
         self.watch_state = Some(history_before_task);
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.ready = false;
@@ -396,7 +400,7 @@ impl App {
             Err(e) => self.booth_db_error = Some(e),
         }
         self.booth_db_changed_at = None;
-        self.start_task("sync", &[])?;
+        self.start_task("refresh-catalog", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
     }
@@ -674,6 +678,12 @@ impl eframe::App for App {
                         self.status = format!("Another local process is writing; retrying {task}...");
                         self.retry_at = Some((Instant::now() + Duration::from_secs(2), task, args));
                     } else { self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}"); }
+                    if status.code() != Some(75) && (!status.success() || !self.ready) {
+                        let target = self.root.join("logs/last-failed-task.log");
+                        if let Err(e) = log.persist(&target) {
+                            self.status.push_str(&format!("\nエラーログを保存できません: {e}"));
+                        }
+                    }
                 }
                 Ok(None) => {
                     if let Some(progress) = Self::task_output(log).lines().rev()
@@ -765,6 +775,17 @@ impl eframe::App for App {
                     if ui.button("再同期").clicked() {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
+                }
+                let last_error = self.root.join("logs/last-failed-task.log");
+                if last_error.is_file() && ui.button("前回のエラーログを開く")
+                    .on_hover_text("端末内のログです。共有前に個人情報を確認してください。").clicked() {
+                    #[cfg(target_os = "windows")]
+                    let result = Command::new("notepad.exe").arg(&last_error).spawn();
+                    #[cfg(target_os = "macos")]
+                    let result = Command::new("open").arg(&last_error).spawn();
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    let result = Command::new("xdg-open").arg(&last_error).spawn();
+                    if let Err(e) = result { self.status = format!("エラーログを開けません: {e}"); }
                 }
                 if !self.status.is_empty() && self.child.is_none() && self.retry_at.is_none()
                     && (!self.ready || self.catalog.uploads.iter().any(|r| r["state"] == "stopped" || r["state"] == "output_missing")

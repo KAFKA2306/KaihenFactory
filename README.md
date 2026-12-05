@@ -127,8 +127,16 @@ GUIの「改変・アップロード状況」とObsidianで結果を確認でき
 手動で商品一覧・dbt・Obsidianを同期する場合：
 
 ```powershell
-mise run sync
+mise run refresh-catalog
 ```
+
+起動・同期・改変に失敗した場合は、設定とUnity・VPMの不足を調べられます。Unityを起動せず、DBも更新しません。
+
+```powershell
+mise run check-setup
+```
+
+GUIの「前回のエラーログを開く」で直近の失敗ログを確認できます。ログは端末内の `logs/last-failed-task.log` に保存されます。
 
 全コマンドを確認する場合：
 
