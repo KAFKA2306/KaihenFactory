@@ -13,3 +13,7 @@ run = "cargo run --release"
 [tasks.dbt]
 description = "Alias for local catalog refresh"
 depends = ["sync"]
+
+[tasks.kaihen]
+description = "Generate variants and CAU settings from accepted imported prefabs"
+run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py"
