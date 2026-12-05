@@ -39,6 +39,7 @@ struct Product {
     name: String,
     product_id: Option<String>,
     product_type: Option<String>,
+    selection_role: Option<String>,
     image_path: Option<String>,
     package_count: u64,
     #[serde(default)] packages: Vec<PackageCandidate>,
@@ -516,7 +517,7 @@ impl eframe::App for App {
                 ui.label("商品検索");
                 ui.text_edit_singleline(&mut self.search);
             });
-            ui.label("保存済み商品。購入状況と衣装の適合性は未確認です。");
+            ui.label("改変候補のみ表示。購入状況と衣装の適合性は未確認です。");
             ui.label(format!("Avatar: {} | Items: {}", self.avatar.as_deref().unwrap_or("Not selected"), self.items.len()));
             ui.horizontal(|ui| { ui.label("Avatar name (optional)"); ui.text_edit_singleline(&mut self.name); });
             if self.ready && self.avatar.is_some() {
@@ -562,10 +563,14 @@ impl eframe::App for App {
             ui.separator();
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.catalog.products.iter().enumerate()
+                .filter(|(_, p)| p.selection_role.as_deref() != Some("excluded"))
                 .filter(|(_, p)| p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
                     || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
                     || p.product_type.as_deref().is_some_and(|category| category.to_lowercase().contains(&term)))
                 .map(|(i, _)| i).collect();
+            if rows.is_empty() {
+                ui.label("表示できる商品がありません。BOOTHで資産を追加してからRefresh catalogを実行してください。");
+            }
             let booth = PathBuf::from(&self.paths[0]);
             let mut products_changed = false;
             egui::ScrollArea::vertical().show_rows(ui, 102.0, rows.len(), |ui, range| {
@@ -602,7 +607,7 @@ impl eframe::App for App {
                                     self.items.retain(|k| k != &p.product_key);
                                 }
                                 let chosen = self.items.contains(&p.product_key);
-                                if ui.add_enabled(self.avatar.as_ref() != Some(&p.product_key), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
+                                if ui.add_enabled(chosen || (p.selection_role.as_deref() != Some("avatar") && self.avatar.as_ref() != Some(&p.product_key)), egui::Button::new(if chosen { "Remove item" } else { "Add item" })).clicked() {
                                     products_changed = true;
                                     self.compatible = false;
                                     if chosen { self.items.retain(|k| k != &p.product_key); self.selections.remove(&p.product_key); }

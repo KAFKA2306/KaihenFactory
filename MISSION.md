@@ -56,7 +56,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 ## 組み合わせの選択
 
-Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。実在の商品画像は画面内のみ遅延読込・メモリ内再利用し、欠損は名称で表示する。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
+Rust（[egui / eframe](https://github.com/emilk/egui)）のローカルGUIとし、Unity・Webサーバーを起動しない。[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)を使用する。日本語・キーボード操作、読込中/空/失敗/未確認の表示を備える。実在の商品画像は画面内のみ遅延読込・メモリ内再利用し、欠損は名称で表示する。商品選択の区分はmart_productsのselection_roleを正本とする。確認済みの3Dキャラクターは改変元候補とし、パッケージのないソフトウェアは選択一覧から除くが商品台帳には残す。未分類商品は利用者が用途を選ぶ。所有済み・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 
