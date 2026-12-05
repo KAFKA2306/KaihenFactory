@@ -35,7 +35,3 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
 [tasks.cancel-avatar-request]
 description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"
-
-[tasks.import-unitypackage]
-description = "unitypackageのPrefab一覧を見る。GUID指定時はそのPrefabと依存資産を取り込む"
-run = "{{ vars.uv_run }} {{ vars.cli }} import-unitypackage"
