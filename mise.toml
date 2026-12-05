@@ -4,7 +4,7 @@ rust = "stable"
 
 [tasks.sync]
 description = "Refresh local BOOTH catalog through dbt"
-run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/catalog.py"
+run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py sync"
 
 [tasks.select]
 description = "Open the local avatar combination selector"
@@ -21,3 +21,7 @@ run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python sr
 [tasks.vault]
 description = "Refresh local Vault from dbt"
 run = "uv run --python 3.12 --no-project --with \"dbt-duckdb>=1.9,<2\" python src/kaihenfactory/kaihen.py vault"
+
+[tasks.install]
+description = "Update local Unity extension while Unity is closed"
+run = "uv run --python 3.12 --no-project python src/kaihenfactory/kaihen.py install"

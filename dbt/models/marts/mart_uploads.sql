@@ -1,15 +1,28 @@
 with requests as (
     select r.*, unnest(platforms) as platform
     from {{ ref('stg_local__requests') }} r
+), confirmed as (
+    select selection_id, request_hash, output_prefab_guid, prefab_sha256, upload_setting_id, platform,
+        case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id
+    from {{ ref('stg_local__events') }}
+    where event_type = 'upload' and source = 'manual_content_manager' and upload_result = 'success'
+      and regexp_full_match(blueprint_id, 'avtr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+    group by all
 )
 select r.selection_id, r.platform, r.avatar_name,
-       case when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
+       case when r.decision = 'accepted' and result.state = 'cau_registered' and result.current_prefab_sha256 is null then 'output_missing'
+            when r.decision = 'accepted' and result.state = 'cau_registered' and c.blueprint_id is not null then 'upload_confirmed_manual'
+            when r.decision = 'accepted' and result.state = 'cau_registered' then 'cau_registered'
             when r.decision = 'accepted' then 'pending'
             else r.decision end as state,
-       result.output_prefab_guid, result.upload_setting_id
+       result.output_prefab_guid, result.upload_setting_id,
+       case when r.decision = 'accepted' and result.state = 'cau_registered' then c.blueprint_id end as blueprint_id
 from requests r
 left join {{ ref('stg_local__results') }} result
   on r.selection_id = result.selection_id and r.request_hash = result.request_hash
+left join confirmed c on c.selection_id = r.selection_id and c.request_hash = r.request_hash
+    and c.platform = r.platform and c.output_prefab_guid = result.output_prefab_guid
+    and c.upload_setting_id = result.upload_setting_id and c.prefab_sha256 = result.current_prefab_sha256
 where not exists (
     select 1 from {{ ref('stg_local__requests') }} s
     where s.decision = 'accepted' and s.supersedes_selection_id = r.selection_id

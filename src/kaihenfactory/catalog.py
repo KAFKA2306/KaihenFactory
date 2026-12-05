@@ -173,6 +173,32 @@ def refresh():
         refresh_locked(booth, unity, data)
 
 
+def current_results(unity, directory):
+    import uuid
+    for row in history_rows(directory):
+        id_ = row["selection_id"]
+        if str(uuid.UUID(id_)) != id_:
+            raise ValueError("Invalid result ID")
+        relative = f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
+        path = unity / relative
+        meta = Path(str(path) + ".meta")
+        sha = None
+        for candidate in (path, meta):
+            if not candidate.resolve().is_relative_to(unity):
+                raise ValueError("Unsafe result path")
+            for part in (candidate, *candidate.parents):
+                if part == unity:
+                    break
+                if not no_links(part):
+                    raise ValueError("Link in result path")
+        if row.get("output_prefab_path") == relative and path.is_file() and meta.is_file():
+            match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta.read_text(encoding="utf-8"), re.M)
+            if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
+                with path.open("rb") as stream:
+                    sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        yield {**row, "current_prefab_sha256": sha}
+
+
 def refresh_locked(booth, unity, data):
         sources = data / "sources"
         extract(booth, sources)
@@ -184,7 +210,7 @@ def refresh_locked(booth, unity, data):
             {**row, "request_hash": hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True,
               separators=(",", ":")).encode()).hexdigest()} for row in requests
         ])
-        ndjson(sources / "results.ndjson", history_rows(local / "results"))
+        ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
         ndjson(sources / "events.ndjson", history_rows(local / "events"))
         os.environ["KAIHEN_DATA_ROOT"] = data.as_posix()
         os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
@@ -209,7 +235,7 @@ def refresh_locked(booth, unity, data):
             """)
             names = [column[0] for column in cursor.description]
             products = [dict(zip(names, row)) for row in cursor.fetchall()]
-            cursor = db.execute("select * from main.mart_uploads order by selection_id, platform")
+            cursor = db.execute("select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform")
             names = [column[0] for column in cursor.description]
             uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
         write_atomic(data / "catalog.json", json.dumps(

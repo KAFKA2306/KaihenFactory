@@ -35,6 +35,68 @@ namespace KaihenFactory {
             if (string.IsNullOrEmpty(AssetDatabase.CreateFolder(parent, Path.GetFileName(path))))
                 throw new IOException("Cannot create output folder");
         }
+        [Serializable] sealed class UploadEvent {
+            public int schema_version = 1;
+            public string event_id, event_type = "upload", selection_id, request_hash,
+                output_prefab_guid, prefab_sha256, upload_setting_id, platform = "windows",
+                upload_result = "success", blueprint_id, occurred_at, source = "manual_content_manager";
+        }
+        [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload", true)]
+        static bool CanRecordUpload() => Selection.activeObject is AvatarUploadSetting;
+
+        [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload")]
+        static void RecordUpload() {
+            try {
+                var setting = Selection.activeObject as AvatarUploadSetting;
+                var settingPath = AssetDatabase.GetAssetPath(setting);
+                var id = Path.GetFileNameWithoutExtension(settingPath);
+                if (setting == null || !setting.windows.enabled || !Guid.TryParseExact(id, "D", out _) ||
+                    settingPath != "Assets/Uploader/KaihenFactory/" + id + ".asset")
+                    throw new InvalidOperationException("Choose a generated Windows CAU setting");
+                var root = Directory.GetParent(Application.dataPath).FullName;
+                var local = Path.Combine(root, ".kaihenfactory");
+                var dir = Path.Combine(local, "events");
+                foreach (var p in new[] { local, dir, Path.Combine(local, "results") })
+                    if (Directory.Exists(p) && (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("Link in history path");
+                var result = JsonUtility.FromJson<Result>(File.ReadAllText(Path.Combine(local, "results", id + ".json")));
+                var path = "Assets/KaihenFactory/Prefabs/" + id + ".prefab";
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (result == null || prefab == null || result.selection_id != id || result.state != "cau_registered" ||
+                    result.upload_setting_id != settingPath || result.output_prefab_path != path ||
+                    result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path) ||
+                    setting.avatarDescriptor == null ||
+                    setting.avatarDescriptor.TryResolve() != Components(prefab, "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor").Single())
+                    throw new InvalidOperationException("CAU setting and saved output do not match");
+                var pipeline = Components(prefab, "VRC.Core.PipelineManager").Single();
+                if (EditorUtility.IsDirty(prefab) || EditorUtility.IsDirty(pipeline) || EditorUtility.IsDirty(setting))
+                    throw new InvalidOperationException("Save the prefab and setting first");
+                var blueprint = new SerializedObject(pipeline).FindProperty("blueprintId")?.stringValue;
+                if (blueprint == null || !blueprint.StartsWith("avtr_", StringComparison.Ordinal) ||
+                    !Guid.TryParseExact(blueprint.Substring(5), "D", out _))
+                    throw new InvalidOperationException("No saved avatar Blueprint ID");
+                string hash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = File.OpenRead(Path.Combine(root, path)))
+                    hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                if (!EditorUtility.DisplayDialog("Record confirmed upload",
+                    "Have you verified this exact avatar and current Windows upload in VRChat Content Manager? This records your confirmation, not an SDK notification.",
+                    "Record confirmation", "Cancel")) return;
+                var evt = new UploadEvent {
+                    event_id = Guid.NewGuid().ToString(), selection_id = id, request_hash = result.request_hash,
+                    output_prefab_guid = result.output_prefab_guid, prefab_sha256 = hash,
+                    upload_setting_id = settingPath, blueprint_id = blueprint, occurred_at = DateTime.UtcNow.ToString("O")
+                };
+                Directory.CreateDirectory(dir);
+                var dest = Path.Combine(dir, evt.event_id + ".json");
+                File.WriteAllText(dest + ".tmp", JsonUtility.ToJson(evt, true));
+                File.Move(dest + ".tmp", dest);
+                EditorUtility.DisplayDialog("KaihenFactory", "Local confirmation recorded.", "OK");
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
         public static void Run() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
