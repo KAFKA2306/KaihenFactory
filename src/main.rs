@@ -1,6 +1,8 @@
 use eframe::egui;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use notify::{EventKind, RecursiveMode, Watcher};
+use std::sync::{Arc, Mutex};
 use std::{fs, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 const KEYS: [&str; 3] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT", "OBSIDIAN_VAULT_ROOT"];
@@ -79,6 +81,37 @@ fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> 
     Ok(())
 }
 
+#[derive(Default)]
+struct BoothChanges {
+    changed_at: Option<Instant>,
+    error: Option<String>,
+}
+
+struct BoothWatch {
+    _watcher: notify::RecommendedWatcher,
+    changes: Arc<Mutex<BoothChanges>>,
+}
+
+impl BoothWatch {
+    fn new(root: &Path) -> Result<Self, String> {
+        let changes = Arc::new(Mutex::new(BoothChanges::default()));
+        let shared = Arc::clone(&changes);
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(mut state) = shared.lock() {
+                match event {
+                    Ok(event) if !matches!(event.kind, EventKind::Access(_)) => {
+                        state.changed_at = Some(Instant::now());
+                    }
+                    Ok(_) => {}
+                    Err(error) => state.error = Some(error.to_string()),
+                }
+            }
+        }).map_err(|e| e.to_string())?;
+        watcher.watch(root, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+        Ok(Self { _watcher: watcher, changes })
+    }
+}
+
 struct App {
     root: PathBuf,
     config: Value,
@@ -91,9 +124,11 @@ struct App {
     issue_cause: String,
     issue_fix: String,
     issue_evidence: String,
-    child: Option<(Child, tempfile::NamedTempFile)>,
+    child: Option<(Child, tempfile::NamedTempFile, &'static str, Vec<String>)>,
     ready: bool,
-    retry_at: Option<Instant>,
+    retry_at: Option<(Instant, &'static str, Vec<String>)>,
+    booth_watch: Option<BoothWatch>,
+    booth_watch_error: Option<String>,
     watch_at: Instant,
     watch_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
     status: String,
@@ -125,7 +160,7 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
+            ready: false, retry_at: None, booth_watch: None, booth_watch_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), avatar: None, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -173,13 +208,13 @@ impl App {
         command
     }
 
-    fn start_task(&mut self, task: &str, args: &[&str]) -> Result<(), String> {
+    fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
         let log = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
         let stderr = log.reopen().map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run select."))?;
-        self.child = Some((child, log));
+        self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.ready = false;
         Ok(())
     }
@@ -199,7 +234,7 @@ impl App {
     }
 
     fn refresh(&mut self) -> Result<(), String> {
-        if self.config_error || self.child.is_some() { return Err("Cannot refresh now".into()); }
+        if self.config_error || self.child.is_some() || self.retry_at.is_some() { return Err("Cannot refresh now".into()); }
         self.ready = false;
         self.retry_at = None;
         self.config["paths"] = json!({
@@ -207,6 +242,15 @@ impl App {
         });
         if self.config.get("workspace").is_none() { self.config["workspace"] = json!(DEFAULT_WORKSPACE); }
         atomic_json(&self.root.join("config.json"), &self.config, true)?;
+        if self.booth_watch.is_none() {
+            match BoothWatch::new(Path::new(&self.paths[0])) {
+                Ok(watch) => { self.booth_watch = Some(watch); self.booth_watch_error = None; }
+                Err(e) => self.booth_watch_error = Some(e),
+            }
+        }
+        if let Some(watch) = &self.booth_watch {
+            if let Ok(mut state) = watch.changes.lock() { state.changed_at = None; }
+        }
         self.watch_state = Some(history_stamp(&self.project_root())?);
         self.start_task("sync", &[])?;
         self.status = "Refreshing local catalog...".into();
@@ -369,12 +413,16 @@ fn pick_prefab(project: &str) -> Result<Option<String>, String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some((child, _)) = &mut self.child {
+        if let Some((child, _, _, _)) = &mut self.child {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let output = self.child.take().map(|(_, log)| Self::task_output(log)).unwrap_or_default();
+                    let (_, log, task, args) = self.child.take().expect("finished child");
+                    let output = Self::task_output(log);
                     let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
-                    if published && (status.success() || status.code() == Some(2)) {
+                    if task == "booth" {
+                        self.ready = true;
+                        self.status = if status.success() { output } else { format!("BOOTH stopped ({status})\n{output}") };
+                    } else if published && (status.success() || status.code() == Some(2)) {
                         match self.load_catalog() {
                             Ok(()) => {
                                 self.ready = true;
@@ -388,18 +436,26 @@ impl eframe::App for App {
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
                         }
                     } else if status.code() == Some(75) {
-                        self.status = "Another local process is writing; retrying...".into();
-                        self.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        self.status = format!("Another local process is writing; retrying {task}...");
+                        self.retry_at = Some((Instant::now() + Duration::from_secs(2), task, args));
                     } else { self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}"); }
                 }
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(300)),
                 Err(e) => { self.status = e.to_string(); }
             }
         }
-        if let Some(at) = self.retry_at {
-            if self.child.is_none() && Instant::now() >= at {
-                if let Err(e) = self.refresh() { self.status = e; }
-            } else { ctx.request_repaint_after(Duration::from_millis(300)); }
+        if self.retry_at.as_ref().is_some_and(|(at, _, _)| self.child.is_none() && Instant::now() >= *at) {
+            let (_, task, args) = self.retry_at.take().expect("due retry");
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if let Err(e) = self.start_task(task, &args) { self.status = e; }
+        }
+        let booth_changed = self.booth_watch.as_ref().and_then(|watch| {
+            let mut state = watch.changes.lock().ok()?;
+            if let Some(error) = state.error.take() { self.booth_watch_error = Some(error); }
+            state.changed_at
+        }).is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
+        if booth_changed && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
+            if let Err(e) = self.refresh() { self.status = e; }
         }
         if self.watch_at.elapsed() >= Duration::from_secs(2) {
             self.watch_at = Instant::now();
@@ -492,7 +548,7 @@ impl eframe::App for App {
                     if ui.button("Cancel resolution").clicked() { self.issue_target = None; }
                 }
             });
-            ui.add_enabled_ui(self.child.is_none() && !self.config_error, |ui| {
+            ui.add_enabled_ui(self.child.is_none() && self.retry_at.is_none() && !self.config_error, |ui| {
                 for i in 0..3 {
                     ui.horizontal(|ui| {
                         ui.label(KEYS[i]);
@@ -500,6 +556,7 @@ impl eframe::App for App {
                         if ui.button("Choose").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.retry_at = None; self.watch_state = None;
+                                self.booth_watch = None; self.booth_watch_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.items.clear(); self.compatible = false;
@@ -508,10 +565,21 @@ impl eframe::App for App {
                     });
                 }
                 ui.label(format!("Workspace: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)));
-                if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
-                    if let Err(e) = self.refresh() { self.status = e; }
-                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.ready, egui::Button::new("Open BOOTH / Auto DL")).clicked() {
+                        match self.start_task("booth", &[]) {
+                            Ok(()) => self.status = "Opening BOOTH library...".into(),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if ui.add_enabled(self.paths.iter().all(|p| !p.is_empty()), egui::Button::new("Refresh catalog")).clicked() {
+                        if let Err(e) = self.refresh() { self.status = e; }
+                    }
+                });
             });
+            if let Some(error) = &self.booth_watch_error {
+                ui.label(format!("BOOTH auto-refresh unavailable: {error}. Use Refresh catalog."));
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("商品検索");
