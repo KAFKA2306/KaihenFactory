@@ -37,10 +37,24 @@ def write_atomic(path, data):
 
 
 def ndjson(path, rows):
-    write_atomic(path, b"".join(
-        (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
-        for row in rows
-    ))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".kaihen-")
+    staged = Path(name)
+    try:
+        checksum = hashlib.sha256()
+        with os.fdopen(fd, "wb") as stream:
+            for row in rows:
+                payload = (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
+                stream.write(payload)
+                checksum.update(payload)
+            stream.flush()
+            if (path.is_file() and path.stat().st_size == stream.tell()
+                and hash_file(path) == checksum.digest()):
+                return
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
@@ -218,12 +232,15 @@ def extract(booth, sources, legacy=None):
     previous = safe(sources, "products.ndjson")
     if not previous.exists() and legacy is not None and legacy.is_file():
         previous = legacy
-    old = {}
+    old, by_hash = {}, {}
     if previous.exists():
-        for line in previous.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            for package in row.get("packages") or []:
-                old[(row["product_key"], package["package_path"])] = package
+        with previous.open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                for package in row.get("packages") or []:
+                    old[(row["product_key"], package["package_path"])] = package
+                    if package.get("sha256") and "prefabs" in package and not package.get("inspection_error"):
+                        by_hash[package["sha256"]] = package["prefabs"]
     for folder in sorted(booth.iterdir()):
         if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
             continue
@@ -263,11 +280,12 @@ def extract(booth, sources, legacy=None):
                 after = file.stat()
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
                     raise RuntimeError("A package changed during extraction; retry")
-            if old_row.get("sha256") == digest and "prefabs" in old_row and not old_row.get("inspection_error"):
-                prefabs, error = old_row["prefabs"], None
+            if digest in by_hash:
+                prefabs, error = by_hash[digest], None
             else:
                 try:
                     prefabs, error = list_prefabs(file), None
+                    by_hash[digest] = prefabs
                 except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
                     prefabs, error = [], str(exc)
             after = file.stat()
@@ -510,15 +528,18 @@ def refresh_locked(booth, unity, data, db_dir, target):
             raise ValueError("Unsafe history root")
         print("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中", flush=True)
         # Independent inputs, distinct output paths. Join before invoking dbt.
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            dictionary_job = pool.submit(public_dictionary, db_dir, data)
-            mochi_job = pool.submit(public_mochi, db_dir)
-            extract(booth, sources, safe(data, "sources/products.ndjson"))
-            print("KAIHEN_PROGRESS: 改変・アップロード履歴を読み込み中", flush=True)
+        def extract_history():
             ndjson(sources / "requests.ndjson", history_rows(local / "requests", request_source=True))
             ndjson(sources / "results.ndjson", current_results(unity, local / "results"))
             ndjson(sources / "events.ndjson", current_events(unity, local / "events"))
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            dictionary_job = pool.submit(public_dictionary, db_dir, data)
+            mochi_job = pool.submit(public_mochi, db_dir)
+            history_job = pool.submit(extract_history)
+            extract(booth, sources, safe(data, "sources/products.ndjson"))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
+            history_job.result()
             dictionary, dictionary_error = dictionary_job.result()
             mochi_error = mochi_job.result()
         os.environ["KAIHEN_MOCHI_READY"] = "1" if mochi_error is None else "0"
