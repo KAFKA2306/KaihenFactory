@@ -643,18 +643,25 @@ def meta(relative, folder=False):
     return (head + "  userData: \n  assetBundleName: \n  assetBundleVariant: \n").encode()
 
 
+def vpm_missing(unity, expected, manifest):
+    locked = manifest.get("locked", {})
+    missing = []
+    for name, version in expected.items():
+        actual = locked.get(name, {}).get("version")
+        present = safe(unity, "Packages/" + name + "/package.json").is_file()
+        if actual != version or not present:
+            missing.append(f"{name} (必要 {version}, locked {actual or 'なし'}, ファイル {'あり' if present else 'なし'})")
+    return missing
+
+
 def deploy(unity, data):
     source = ROOT / "unity"
     expected = read_json(source / "package.json")["vpmDependencies"]
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
-    def missing_packages():
-        locked = read_json(manifest_path).get("locked", {})
-        return [f"{k} ({v})" for k, v in expected.items()
-                if locked.get(k, {}).get("version") != v or not safe(unity, "Packages/" + k + "/package.json").is_file()]
-    missing = missing_packages()
+    manifest = read_json(manifest_path)
+    missing = vpm_missing(unity, expected, manifest)
     if missing:
         marker = safe(unity, ".kaihenfactory/project.json")
-        manifest = read_json(manifest_path)
         managed = marker.is_file() and read_json(marker).get("template") == TEMPLATE_REV
         pinned = all(manifest.get("dependencies", {}).get(k, {}).get("version") == v for k, v in expected.items())
         locked = manifest.get("locked", {})
@@ -673,7 +680,7 @@ def deploy(unity, data):
                 raise RuntimeError(f"vrc-get resolve 失敗（終了コード {resolved.returncode}）: "
                                    f"{details or '診断出力なし'} / 不足: {', '.join(missing)}"
                                    " / VCC・ALCOMのVPMリポジトリと必要版を確認してください")
-            missing = missing_packages()
+            missing = vpm_missing(unity, expected, read_json(manifest_path))
         if missing:
             raise ValueError("必要なVPMパッケージが不足しています: " + ", ".join(missing))
     dest = safe(unity, "Packages/" + PACKAGE)
@@ -996,20 +1003,12 @@ def vault(unity, target, documents):
 
 def check_setup():
     """Read local prerequisites without starting Unity, resolving packages or writing a database."""
-    import platform
     import shutil
-    print(f"OS: {platform.system()} {platform.release()}; Python: {platform.python_version()}")
-    print("KaihenFactory package: " + read_json(ROOT / "unity/package.json")["version"])
     failed = False
     for name in ("git", "mise", "uv", "cargo", "vrc-get"):
         available = shutil.which(name) is not None
         print(f"{name}: {'OK' if available else '未検出（PATHを確認）'}")
         failed |= not available
-    if shutil.which("git"):
-        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
-                                  capture_output=True, text=True)
-        if revision.returncode == 0:
-            print("Git revision: " + revision.stdout.strip())
     try:
         booth, unity, db_dir, target = paths(create=False)
     except (OSError, ValueError, TypeError) as exc:
@@ -1027,13 +1026,12 @@ def check_setup():
         print("UnityLockfile: あり（Unityが開いているか確認）")
     try:
         expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
-        locked = read_json(safe(unity, "Packages/vpm-manifest.json")).get("locked", {})
-        for name, version in expected.items():
-            actual = locked.get(name, {}).get("version")
-            present = safe(unity, "Packages/" + name + "/package.json").is_file()
-            ok = actual == version and present
-            print(f"VPM {name}: {'OK' if ok else '要確認'} (必要 {version}, locked {actual or 'なし'}, ファイル {'あり' if present else 'なし'})")
-            failed |= not ok
+        missing = vpm_missing(unity, expected, read_json(safe(unity, "Packages/vpm-manifest.json")))
+        for package in missing:
+            print("VPM 要確認: " + package)
+        if not missing:
+            print("VPM: OK")
+        failed |= bool(missing)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         print(f"VPM manifest: {exc}")
         failed = True
