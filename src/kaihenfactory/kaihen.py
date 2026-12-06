@@ -1056,7 +1056,71 @@ class CompatibilityUnconfirmed(ValueError):
     pass
 
 
+def _validate_target_path(raw, allow_empty=False):
+    if raw is None or raw == "":
+        if allow_empty:
+            return ""
+        raise ValueError("Modification target path must not be empty")
+    if not isinstance(raw, str):
+        raise ValueError("Modification target path must be a string")
+    cleaned = raw.strip().replace("\\", "/").strip("/")
+    if not cleaned or any(part in ("", ".", "..") for part in cleaned.split("/")):
+        raise ValueError(f"Invalid modification target path: {raw!r}")
+    return cleaned
+
+
+def _validate_overrides(raw):
+    import math
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("overrides must be a list")
+    validated = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("Each override must be an object")
+        kind = entry.get("kind")
+        if kind == "toggle":
+            target = _validate_target_path(entry.get("target_path"))
+            enabled = entry.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("toggle override requires boolean enabled")
+            validated.append({
+                "kind": "toggle", "target_path": target, "name": "", "value": 0.0,
+                "enabled": enabled, "rgba": [],
+            })
+        elif kind == "blendshape":
+            target = _validate_target_path(entry.get("target_path") or "", allow_empty=True)
+            name = entry.get("name")
+            val = entry.get("value")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("blendshape override requires non-empty name")
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0 or val > 100.0:
+                raise ValueError("blendshape override value must be finite in [0, 100]")
+            validated.append({
+                "kind": "blendshape", "target_path": target, "name": name.strip(),
+                "value": float(val), "enabled": False, "rgba": [],
+            })
+        elif kind == "material_color":
+            target = _validate_target_path(entry.get("target_path"))
+            prop = entry.get("name") or ""
+            if not isinstance(prop, str):
+                raise ValueError("material_color name must be a string")
+            rgba = entry.get("rgba")
+            if (not isinstance(rgba, list) or len(rgba) != 4
+                    or any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0.0 or c > 1.0 for c in rgba)):
+                raise ValueError("material_color requires rgba array of 4 floats in [0, 1]")
+            validated.append({
+                "kind": "material_color", "target_path": target, "name": prop.strip(),
+                "value": 0.0, "enabled": False, "rgba": [float(c) for c in rgba],
+            })
+        else:
+            raise ValueError(f"Unsupported override kind: {kind!r}")
+    return validated
+
+
 def job_for(row, attempt, blueprint_id=None):
+    import math
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
@@ -1075,18 +1139,48 @@ def job_for(row, attempt, blueprint_id=None):
     if (row.get("visibility") != expected_visibility or row.get("upload_mode") not in ("new", "update")
         or (row.get("upload_mode") == "update") != bool(blueprint_id)
         or (row.get("upload_mode") == "new" and row.get("update_from_selection_id"))
-        or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
+        or row.get("blueprint_id") or row.get("upload_setting_id")
         or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only)
-        or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
-        raise ValueError("Only avatar-only or supported outfits, new private or existing visibility-preserving CAU operations and no overrides supported")
+        or any(not guid(i.get("prefab_guid")) for i in items)):
+        raise ValueError("Invalid request fields or unsupported upload mode/visibility")
+
+    base_removes_raw = row.get("remove_objects") or []
+    if not isinstance(base_removes_raw, list):
+        raise ValueError("remove_objects must be a list")
+    base_removes = [_validate_target_path(t) for t in base_removes_raw]
+
+    item_removals = []
+    item_attach_targets = []
+    for idx, item in enumerate(items):
+        rem = item.get("remove_objects") or []
+        if not isinstance(rem, list):
+            raise ValueError("item remove_objects must be a list")
+        for t in rem:
+            item_removals.append({"item_index": idx, "target": _validate_target_path(t)})
+        attach = item.get("attach_target")
+        item_attach_targets.append(_validate_target_path(attach, allow_empty=True) if attach else "")
+
+    overrides = _validate_overrides(row.get("overrides"))
+
+    raw_offset = row.get("floor_adjust_offset")
+    has_floor_offset = raw_offset is not None
+    floor_offset = 0.0
+    if has_floor_offset:
+        if isinstance(raw_offset, bool) or not isinstance(raw_offset, (int, float)) or not math.isfinite(raw_offset) or abs(raw_offset) > 2.0:
+            raise ValueError("floor_adjust_offset must be a finite number in [-2.0, 2.0]")
+        floor_offset = float(raw_offset)
+
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
     return {**attempt, "avatar_name": row["avatar_name"],
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
-            "platforms": platforms, "blueprint_id": blueprint_id}
+            "platforms": platforms, "blueprint_id": blueprint_id,
+            "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
+            "item_removals": item_removals, "overrides": overrides,
+            "has_floor_adjust_offset": has_floor_offset, "floor_adjust_offset": floor_offset}
 
 
 def completed_batch(unity, response, attempt):

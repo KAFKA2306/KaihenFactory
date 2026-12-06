@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Collections;
+using System.Collections.Generic;
 using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -12,12 +13,29 @@ using Anatawa12.ContinuousAvatarUploader.Editor;
 namespace KaihenFactory {
     public static class Batch {
         const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
+        const string MaterialDirectory = "Assets/KaihenFactory/Materials";
         const string SettingDirectory = "Assets/Uploader/KaihenFactory";
         const string DescriptorType = "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor";
         const string PipelineType = "VRC.Core.PipelineManager";
+        [Serializable] public class OverrideSpec {
+            public string kind;
+            public string target_path;
+            public string name;
+            public float value;
+            public bool enabled;
+            public float[] rgba;
+        }
+        [Serializable] public class ItemRemoval {
+            public int item_index;
+            public string target;
+        }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
-            public string[] item_guids, platforms;
+            public string[] item_guids, platforms, remove_objects, item_attach_targets;
+            public ItemRemoval[] item_removals;
+            public OverrideSpec[] overrides;
+            public bool has_floor_adjust_offset;
+            public float floor_adjust_offset;
         }
         [Serializable] public class Result {
             public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
@@ -428,7 +446,7 @@ namespace KaihenFactory {
             }
         }
 
-        static void ApplyStandardAdjustments(GameObject root) {
+        static void ApplyStandardAdjustments(GameObject root, Job job) {
             const string llc = "io.github.azukimochi.LightLimitChangerSettings";
             const string floor = "Narazaka.VRChat.FloorAdjuster.FloorAdjuster";
             const string skeleton = "Narazaka.VRChat.FloorAdjuster.SkeletalFloorAdjuster";
@@ -452,10 +470,11 @@ namespace KaihenFactory {
             }
 
             // Floor Adjuster v1.1.2: equivalent to the upstream Setup FloorAdjuster
-            // initial marker at zero height. Actual shoe height remains a preview decision.
+            // marker; optional floor_adjust_offset shifts marker height in meters.
             var floors = Components(root, floor).Concat(Components(root, skeleton)).ToArray();
             if (floors.Length > 1)
                 throw new InvalidOperationException("Multiple Floor Adjuster settings");
+            Transform floorMarker;
             if (floors.Length == 0) {
                 var animator = root.GetComponent<Animator>();
                 if (animator == null || !animator.isHuman || animator.GetBoneTransform(HumanBodyBones.Hips) == null)
@@ -467,12 +486,154 @@ namespace KaihenFactory {
                 marker.transform.localScale = Vector3.one;
                 if (marker.AddComponent(ComponentType(skeleton)) == null)
                     throw new InvalidOperationException("Cannot add Floor Adjuster");
+                floorMarker = marker.transform;
+            } else {
+                floorMarker = floors[0].transform;
+            }
+            if (job != null && job.has_floor_adjust_offset) {
+                if (float.IsNaN(job.floor_adjust_offset) || float.IsInfinity(job.floor_adjust_offset) ||
+                    job.floor_adjust_offset < -2.0f || job.floor_adjust_offset > 2.0f)
+                    throw new InvalidOperationException("floor_adjust_offset out of safe bounds [-2, 2]");
+                floorMarker.localPosition += new Vector3(0f, job.floor_adjust_offset, 0f);
+                EditorUtility.SetDirty(floorMarker.gameObject);
             }
 
             // AAO 1.9.20 supports adding TraceAndOptimize with its default configuration.
             // LAC 0.9.0 applies its Balanced preset on Reset when first added.
             RootDefault(root, aao);
             RootDefault(root, lac);
+        }
+
+        static Transform ResolveUniqueChild(GameObject scope, string targetPath, bool allowSelf) {
+            if (string.IsNullOrWhiteSpace(targetPath))
+                throw new InvalidOperationException("Empty modification target path");
+            var normalized = targetPath.Replace('\\', '/').Trim('/');
+            if (allowSelf && (normalized == "." || string.Equals(normalized, scope.name, StringComparison.Ordinal)))
+                return scope.transform;
+            var direct = scope.transform.Find(normalized);
+            if (direct != null && (allowSelf || direct != scope.transform))
+                return direct;
+            var matches = scope.GetComponentsInChildren<Transform>(true)
+                .Where(t => (allowSelf || t != scope.transform) && string.Equals(t.name, normalized, StringComparison.Ordinal))
+                .ToArray();
+            if (matches.Length == 0)
+                throw new InvalidOperationException($"Modification target not found under '{scope.name}': {targetPath}");
+            if (matches.Length > 1)
+                throw new InvalidOperationException($"Modification target is ambiguous under '{scope.name}'; specify relative path: {targetPath}");
+            return matches[0];
+        }
+
+        static Transform ResolveAttachParent(GameObject root, string target) {
+            if (string.IsNullOrWhiteSpace(target)) return root.transform;
+            if (Enum.TryParse<HumanBodyBones>(target, false, out var bone) && bone != HumanBodyBones.LastBone) {
+                var animator = root.GetComponent<Animator>();
+                if (animator == null || !animator.isHuman)
+                    throw new InvalidOperationException("Humanoid Animator required for bone attachment: " + target);
+                var boneTransform = animator.GetBoneTransform(bone);
+                if (boneTransform == null)
+                    throw new InvalidOperationException("HumanBodyBone not mapped on base avatar: " + target);
+                return boneTransform;
+            }
+            return ResolveUniqueChild(root, target, allowSelf: false);
+        }
+
+        static void ApplyRemoveObjects(GameObject scope, IEnumerable<string> targets) {
+            if (targets == null) return;
+            foreach (var raw in targets) {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var tr = ResolveUniqueChild(scope, raw, allowSelf: false);
+                tr.gameObject.SetActive(false);
+                EditorUtility.SetDirty(tr.gameObject);
+            }
+        }
+
+        static string SanitizeMatName(string name) {
+            var chars = (name ?? "Material").Select(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' ? c : '_').ToArray();
+            var cleaned = new string(chars).Trim('_');
+            return string.IsNullOrEmpty(cleaned) ? "Material" : cleaned;
+        }
+
+        static void ApplyOverrides(GameObject root, Job job, List<string> createdAssets) {
+            if (job.overrides == null || job.overrides.Length == 0) return;
+            var matFolder = MaterialDirectory + "/" + job.selection_id;
+            var hasMaterialColor = job.overrides.Any(o => o != null && o.kind == "material_color");
+            if (hasMaterialColor && (AssetDatabase.IsValidFolder(matFolder) || Directory.Exists(matFolder)))
+                throw new InvalidOperationException("Existing derived materials folder; never overwrite: " + matFolder);
+
+            var cowMaterials = new Dictionary<Material, Material>();
+            foreach (var ov in job.overrides) {
+                if (ov == null || string.IsNullOrWhiteSpace(ov.kind))
+                    throw new InvalidOperationException("Empty override entry");
+                if (ov.kind == "toggle") {
+                    var tr = ResolveUniqueChild(root, ov.target_path, allowSelf: false);
+                    tr.gameObject.SetActive(ov.enabled);
+                    EditorUtility.SetDirty(tr.gameObject);
+                } else if (ov.kind == "blendshape") {
+                    if (string.IsNullOrWhiteSpace(ov.name) || float.IsNaN(ov.value) || float.IsInfinity(ov.value) ||
+                        ov.value < 0f || ov.value > 100f)
+                        throw new InvalidOperationException("Invalid blendshape override: " + ov.name);
+                    SkinnedMeshRenderer smr;
+                    if (!string.IsNullOrWhiteSpace(ov.target_path)) {
+                        var tr = ResolveUniqueChild(root, ov.target_path, allowSelf: true);
+                        smr = tr.GetComponent<SkinnedMeshRenderer>();
+                        if (smr == null || smr.sharedMesh == null)
+                            throw new InvalidOperationException("Target SkinnedMeshRenderer missing: " + ov.target_path);
+                    } else {
+                        var candidates = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                            .Where(r => r != null && r.sharedMesh != null && r.sharedMesh.GetBlendShapeIndex(ov.name) >= 0)
+                            .ToArray();
+                        if (candidates.Length != 1)
+                            throw new InvalidOperationException(
+                                $"BlendShape '{ov.name}' matched {candidates.Length} renderers; specify target_path");
+                        smr = candidates[0];
+                    }
+                    var idx = smr.sharedMesh.GetBlendShapeIndex(ov.name);
+                    if (idx < 0)
+                        throw new InvalidOperationException($"BlendShape '{ov.name}' missing on '{smr.name}'");
+                    smr.SetBlendShapeWeight(idx, ov.value);
+                    EditorUtility.SetDirty(smr);
+                } else if (ov.kind == "material_color") {
+                    if (ov.rgba == null || ov.rgba.Length != 4 ||
+                        ov.rgba.Any(c => float.IsNaN(c) || float.IsInfinity(c) || c < 0f || c > 1f))
+                        throw new InvalidOperationException("Invalid RGBA color override");
+                    var tr = ResolveUniqueChild(root, ov.target_path, allowSelf: true);
+                    var renderer = tr.GetComponent<Renderer>();
+                    if (renderer == null)
+                        throw new InvalidOperationException("Renderer missing on target_path: " + ov.target_path);
+                    var shared = renderer.sharedMaterials;
+                    if (shared == null || shared.Length == 0)
+                        throw new InvalidOperationException("Renderer has no materials: " + ov.target_path);
+                    Folder(matFolder);
+                    var outMats = new Material[shared.Length];
+                    var updated = 0;
+                    for (var i = 0; i < shared.Length; i++) {
+                        var src = shared[i];
+                        if (src == null) { outMats[i] = null; continue; }
+                        if (!cowMaterials.TryGetValue(src, out var copy)) {
+                            copy = new Material(src) { name = src.name + "_Variant" };
+                            var assetPath = AssetDatabase.GenerateUniqueAssetPath(matFolder + "/" + SanitizeMatName(src.name) + "_Variant.mat");
+                            AssetDatabase.CreateAsset(copy, assetPath);
+                            createdAssets.Add(assetPath);
+                            cowMaterials[src] = copy;
+                        }
+                        var prop = !string.IsNullOrWhiteSpace(ov.name) ? ov.name
+                            : (copy.HasProperty("_Color") ? "_Color" : (copy.HasProperty("_BaseColor") ? "_BaseColor" : string.Empty));
+                        if (string.IsNullOrEmpty(prop) || !copy.HasProperty(prop))
+                            throw new InvalidOperationException($"Shader color property '{ov.name ?? "_Color"}' missing on '{src.name}'");
+                        copy.SetColor(prop, new Color(ov.rgba[0], ov.rgba[1], ov.rgba[2], ov.rgba[3]));
+                        EditorUtility.SetDirty(copy);
+                        outMats[i] = copy;
+                        updated++;
+                    }
+                    if (updated == 0)
+                        throw new InvalidOperationException("No non-null materials on renderer: " + ov.target_path);
+                    renderer.sharedMaterials = outMats;
+                    EditorUtility.SetDirty(renderer);
+                } else {
+                    throw new InvalidOperationException("Unsupported override kind: " + ov.kind);
+                }
+            }
+            if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
         }
 
         // Preserve supplied MA/VRCFury configuration. For explicitly compatible
@@ -546,6 +707,8 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("Existing output; never overwrite");
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(avatar);
+            var createdAssets = new List<string>();
+            var savedOk = false;
             try {
                 instance.name = job.avatar_name;
                 var manager = Components(instance, PipelineType).Single();
@@ -555,15 +718,24 @@ namespace KaihenFactory {
                 blueprint.stringValue = job.blueprint_id ?? "";
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 PrefabUtility.RecordPrefabInstancePropertyModifications(manager);
-                foreach (var item in items) {
-                    var outfit = (GameObject)PrefabUtility.InstantiatePrefab(item, instance.transform);
+                ApplyRemoveObjects(instance, job.remove_objects);
+                for (var itemIdx = 0; itemIdx < items.Length; itemIdx++) {
+                    var item = items[itemIdx];
+                    var attachTarget = (job.item_attach_targets != null && itemIdx < job.item_attach_targets.Length)
+                        ? job.item_attach_targets[itemIdx] : null;
+                    var parentTr = ResolveAttachParent(instance, attachTarget);
+                    var outfit = (GameObject)PrefabUtility.InstantiatePrefab(item, parentTr);
                     if (outfit == null) throw new InvalidOperationException("Outfit instantiation failed");
                     outfit.transform.localPosition = item.transform.localPosition;
                     outfit.transform.localRotation = item.transform.localRotation;
                     outfit.transform.localScale = item.transform.localScale;
+                    if (job.item_removals != null) {
+                        ApplyRemoveObjects(outfit, job.item_removals.Where(r => r != null && r.item_index == itemIdx).Select(r => r.target));
+                    }
                     ApplyOutfit(instance, outfit);
                 }
-                ApplyStandardAdjustments(instance);
+                ApplyOverrides(instance, job, createdAssets);
+                ApplyStandardAdjustments(instance, job);
                 Folder(PrefabDirectory); Folder(SettingDirectory);
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
@@ -577,6 +749,7 @@ namespace KaihenFactory {
                 foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
                 AssetDatabase.CreateAsset(setting, cau);
                 AssetDatabase.SaveAssets();
+                savedOk = true;
                 var result = new Result { selection_id = job.selection_id, request_hash = job.request_hash,
                     attempt_id = job.attempt_id,
                     output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
@@ -586,7 +759,13 @@ namespace KaihenFactory {
                     setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta") };
                 var target = Path.Combine(data, "batch-result.json");
                 WriteReceipt(target, result);
-            } finally { UnityEngine.Object.DestroyImmediate(instance); }
+            } finally {
+                if (!savedOk) {
+                    foreach (var assetPath in createdAssets) AssetDatabase.DeleteAsset(assetPath);
+                    if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
+                }
+                UnityEngine.Object.DestroyImmediate(instance);
+            }
         }
     }
 }

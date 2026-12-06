@@ -806,6 +806,115 @@ impl InputWatch {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverrideKind {
+    BlendShape,
+    Toggle,
+    MaterialColor,
+}
+
+#[derive(Clone)]
+struct OverrideDraft {
+    kind: OverrideKind,
+    target_path: String,
+    name: String,
+    value: f32,
+    enabled: bool,
+    color: [u8; 4],
+}
+
+impl OverrideDraft {
+    fn new(kind: OverrideKind) -> Self {
+        Self {
+            kind,
+            target_path: String::new(),
+            name: if kind == OverrideKind::MaterialColor {
+                "_Color".to_owned()
+            } else {
+                String::new()
+            },
+            value: 100.0,
+            enabled: true,
+            color: [255, 255, 255, 255],
+        }
+    }
+}
+
+fn serialize_modifications(
+    remove_objects_input: &str,
+    enable_floor_adjust: bool,
+    floor_adjust_offset: f32,
+    overrides_draft: &[OverrideDraft],
+) -> Result<(Vec<String>, Option<f32>, Vec<Value>), String> {
+    let mut remove_objects = Vec::new();
+    for part in remove_objects_input.split([',', '\n', ';']) {
+        let cleaned = part.trim().replace('\\', "/").trim_matches('/').to_owned();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(format!("無効な非表示オブジェクトパスです: {part}"));
+        }
+        remove_objects.push(cleaned);
+    }
+    let floor_offset = if enable_floor_adjust {
+        if !floor_adjust_offset.is_finite() || floor_adjust_offset.abs() > 2.0 {
+            return Err("足元調整オフセットは -2.0m〜+2.0m の範囲で指定してください".into());
+        }
+        Some(floor_adjust_offset)
+    } else {
+        None
+    };
+    let mut overrides = Vec::with_capacity(overrides_draft.len());
+    for entry in overrides_draft {
+        let target = entry.target_path.trim().replace('\\', "/").trim_matches('/').to_owned();
+        if !target.is_empty() && target.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(format!("無効なOverride対象パスです: {}", entry.target_path));
+        }
+        match entry.kind {
+            OverrideKind::BlendShape => {
+                let name = entry.name.trim();
+                if name.is_empty() {
+                    return Err("BlendShape名を入力してください".into());
+                }
+                if !entry.value.is_finite() || !(0.0..=100.0).contains(&entry.value) {
+                    return Err("BlendShapeの値は 0〜100 の範囲にしてください".into());
+                }
+                overrides.push(json!({
+                    "kind": "blendshape",
+                    "target_path": target,
+                    "name": name,
+                    "value": entry.value,
+                }));
+            }
+            OverrideKind::Toggle => {
+                if target.is_empty() {
+                    return Err("Toggleの対象パス/オブジェクト名を入力してください".into());
+                }
+                overrides.push(json!({
+                    "kind": "toggle",
+                    "target_path": target,
+                    "enabled": entry.enabled,
+                }));
+            }
+            OverrideKind::MaterialColor => {
+                if target.is_empty() {
+                    return Err("MaterialColorの対象Rendererパス/オブジェクト名を入力してください".into());
+                }
+                let prop = entry.name.trim();
+                let rgba = entry.color.map(|c| (f64::from(c) / 255.0 * 1000.0).round() / 1000.0);
+                overrides.push(json!({
+                    "kind": "material_color",
+                    "target_path": target,
+                    "name": prop,
+                    "rgba": rgba,
+                }));
+            }
+        }
+    }
+    Ok((remove_objects, floor_offset, overrides))
+}
+
 struct App {
     ctx: egui::Context,
     root: PathBuf,
@@ -822,6 +931,10 @@ struct App {
     preview_loader: PreviewLoader,
     prefab_search: HashMap<String, String>,
     free_show_all: bool,
+    remove_objects_input: String,
+    enable_floor_adjust: bool,
+    floor_adjust_offset: f32,
+    overrides_draft: Vec<OverrideDraft>,
     selections: std::collections::BTreeMap<String, SelectedPrefab>,
     issue_note: String,
     issue_target: Option<(String, String)>,
@@ -894,6 +1007,10 @@ impl App {
             preview_loader,
             prefab_search: HashMap::new(),
             free_show_all: false,
+            remove_objects_input: String::new(),
+            enable_floor_adjust: false,
+            floor_adjust_offset: 0.0,
+            overrides_draft: Vec::new(),
             selections: Default::default(),
             issue_note: String::new(),
             issue_target: None,
@@ -1525,6 +1642,12 @@ impl App {
             self.name.trim().to_owned()
         };
         let source = self.selection_source().ok_or("衣装と選択したPrefabの対応を確認してください")?;
+        let (remove_objects, floor_adjust_offset, overrides) = serialize_modifications(
+            &self.remove_objects_input,
+            self.enable_floor_adjust,
+            self.floor_adjust_offset,
+            &self.overrides_draft,
+        )?;
         let id = uuid::Uuid::new_v4().to_string();
         let items: Vec<Value> = self
             .items
@@ -1543,7 +1666,7 @@ impl App {
             .zip(self.platforms)
             .filter_map(|(platform, selected)| selected.then_some(platform))
             .collect();
-        let request = json!({
+        let mut request = json!({
             "selection_id": id,
             "origin": "manual",
             "avatar_product_key": avatar,
@@ -1557,12 +1680,18 @@ impl App {
             "update_from_selection_id": self.update_target,
             "upload_setting_id": null,
             "blueprint_id": null,
-            "overrides": [],
+            "overrides": overrides,
             "decision": "accepted",
             "supersedes_selection_id": null,
             "compatibility_confirmed": matches!(source, "previous_upload" | "manual"),
             "compatibility_source": source
         });
+        if !remove_objects.is_empty() {
+            request["remove_objects"] = json!(remove_objects);
+        }
+        if let Some(offset) = floor_adjust_offset {
+            request["floor_adjust_offset"] = json!(offset);
+        }
         let path = Path::new(&self.project_root())
             .join(".kaihenfactory/requests")
             .join(format!("{id}.json"));
@@ -1572,6 +1701,10 @@ impl App {
         self.items.clear();
         self.selections.retain(|key, _| key == avatar);
         self.compatible = false;
+        self.remove_objects_input.clear();
+        self.enable_floor_adjust = false;
+        self.floor_adjust_offset = 0.0;
+        self.overrides_draft.clear();
         Ok(format!("改変予約を保存しました: {id}"))
     }
 }
@@ -2129,6 +2262,97 @@ impl eframe::App for App {
                                 }
                             }
                         }
+                        egui::CollapsingHeader::new("改変オプション（除去・シェイプ・色・足元）")
+                            .id_salt("avatar-modifications")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("非表示にする既存オブジェクト（カンマ区切り）")
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.remove_objects_input)
+                                        .hint_text("例: BaseDress, Shoes")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.enable_floor_adjust, "足元高さ調整 (m)");
+                                    if self.enable_floor_adjust {
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.floor_adjust_offset)
+                                                .range(-2.0..=2.0)
+                                                .speed(0.005)
+                                                .suffix(" m"),
+                                        );
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("+ BlendShape").clicked() {
+                                        self.overrides_draft.push(OverrideDraft::new(OverrideKind::BlendShape));
+                                    }
+                                    if ui.button("+ Color").clicked() {
+                                        self.overrides_draft.push(OverrideDraft::new(OverrideKind::MaterialColor));
+                                    }
+                                    if ui.button("+ Toggle").clicked() {
+                                        self.overrides_draft.push(OverrideDraft::new(OverrideKind::Toggle));
+                                    }
+                                });
+                                let mut remove_override_idx = None;
+                                for (idx, ov) in self.overrides_draft.iter_mut().enumerate() {
+                                    ui.push_id(idx, |ui| {
+                                        theme::card_frame(false).show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let title = match ov.kind {
+                                                    OverrideKind::BlendShape => "BlendShape",
+                                                    OverrideKind::Toggle => "Toggle",
+                                                    OverrideKind::MaterialColor => "Material Color",
+                                                };
+                                                theme::badge(ui, theme::Tone::Neutral, title);
+                                                if ui.button("削除").clicked() {
+                                                    remove_override_idx = Some(idx);
+                                                }
+                                            });
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut ov.target_path)
+                                                    .hint_text(if ov.kind == OverrideKind::BlendShape {
+                                                        "対象Meshパス（省略時自動）"
+                                                    } else {
+                                                        "対象オブジェクト / パス"
+                                                    })
+                                                    .desired_width(f32::INFINITY),
+                                            );
+                                            match ov.kind {
+                                                OverrideKind::BlendShape => {
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(&mut ov.name)
+                                                            .hint_text("BlendShape名")
+                                                            .desired_width(f32::INFINITY),
+                                                    );
+                                                    ui.add(egui::Slider::new(&mut ov.value, 0.0..=100.0).text("重み"));
+                                                }
+                                                OverrideKind::Toggle => {
+                                                    ui.checkbox(&mut ov.enabled, "表示 (ON)");
+                                                }
+                                                OverrideKind::MaterialColor => {
+                                                    ui.horizontal(|ui| {
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(&mut ov.name)
+                                                                .hint_text("Shader Prop (_Color)")
+                                                                .desired_width(130.0),
+                                                        );
+                                                        ui.color_edit_button_srgba_unmultiplied(&mut ov.color);
+                                                    });
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                                if let Some(idx) = remove_override_idx {
+                                    self.overrides_draft.remove(idx);
+                                }
+                            });
+
                         let avatar_only = self.items.is_empty();
                         if avatar_only {
                             ui.label(
@@ -2921,5 +3145,26 @@ mod tests {
         assert_eq!(flags.upload_counts, [1, 1, 1, 1]);
         assert!(flags.needs_attention);
         assert_eq!(flags.open_issue_count, 1);
+    }
+
+    #[test]
+    fn serialize_modifications_validates_paths_and_overrides() {
+        let mut bs = OverrideDraft::new(OverrideKind::BlendShape);
+        bs.name = "BreastSmall".into();
+        bs.value = 50.0;
+        let mut mat = OverrideDraft::new(OverrideKind::MaterialColor);
+        mat.target_path = "Outfit/Body".into();
+        mat.color = [255, 128, 0, 255];
+
+        let (rems, floor, ovs) = serialize_modifications("BaseDress, Shoes", true, 0.05, &[bs, mat]).unwrap();
+        assert_eq!(rems, vec!["BaseDress", "Shoes"]);
+        assert_eq!(floor, Some(0.05));
+        assert_eq!(ovs.len(), 2);
+        assert_eq!(ovs[0]["kind"], "blendshape");
+        assert_eq!(ovs[1]["kind"], "material_color");
+
+        assert!(serialize_modifications("../escape", false, 0.0, &[]).is_err());
+        assert!(serialize_modifications("", true, 5.0, &[]).is_err());
+        assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
     }
 }

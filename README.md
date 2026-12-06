@@ -140,7 +140,7 @@ mise tasks
 
 ## 現在の対応範囲
 
-開発中です。対応衣装の改変、新規非公開アバター、確認済み既存アバターの更新、Windows・Quest・iOSのCAU設定とPlatform別記録を実装しています。非対応衣装の実際の変換と公開状態の変更は未対応です。Unityでの一連の動作、各PlatformのBuild・Upload、既存アバターの更新、Windowsのクリーンインストールは未確認です。
+開発中です。対応衣装の改変、新規非公開アバター、確認済み既存アバターの更新、Windows・Quest・iOSのCAU設定とPlatform別記録、`boothitemmanager` の無料対応BOOTH候補連携・OKF v0.3 Vault生成、および手動指定による `remove_objects`・`BlendShape`/`Toggle`/Copy-on-Write `MaterialColor` Overrides・足元高さオフセットを実装しています。非対応衣装の自動変換・足元高さの自動決定・公開状態の変更は未対応です。Unityでのコンパイルと一連の動作（`Batch.cs` の改変拡張を含む）、各PlatformのBuild・Upload、既存アバターの更新、Windowsのクリーンインストールは未確認です。
 
 [仕様・設計・開発方針](MISSION.md)
 
