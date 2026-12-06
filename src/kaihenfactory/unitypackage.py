@@ -168,10 +168,37 @@ def inspect_archive(tf, *, retain_meta=True):
     return entries, archive_paths, prefabs
 
 
-def list_prefabs(package):
+def list_prefabs(package, preview_dir=None):
+    previews = set()
     with tarfile.open(package, "r:gz") as tf:
         _, _, prefabs = inspect_archive(tf, retain_meta=False)
-    return [{"guid": guid, "path": path} for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
+        if preview_dir is not None:
+            for member in tf.getmembers():
+                name = member.name.lower()
+                if not name.endswith("/preview.png") or name.split("/")[0] not in prefabs:
+                    continue
+                if member.size > 4 * 1024 * 1024:
+                    continue
+                guid = name.split("/")[0]
+                raw = read_member(tf, member, 4 * 1024 * 1024)
+                # Bound decoded image dimensions as well as the archived byte size.
+                if (len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
+                        or not all(0 < int.from_bytes(raw[i:i+4], "big") <= 2048 for i in (16, 20))):
+                    continue
+                preview_dir.mkdir(parents=True, exist_ok=True)
+                target = safe(preview_dir, guid + ".png")
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=preview_dir, delete=False) as out:
+                        temporary = Path(out.name)
+                        out.write(raw)
+                    os.replace(temporary, target)
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+                previews.add(guid)
+    return [{"guid": guid, "path": path, "preview_png": guid in previews}
+            for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
 
 
 def package_path(booth, filename):
