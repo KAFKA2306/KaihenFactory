@@ -10,9 +10,11 @@ with dictionary_roles as (
 ), successful as (
     select r.*
     from {{ ref('stg_local__requests') }} r
-    join {{ ref('mart_uploads') }} u using (selection_id)
-    where r.decision = 'accepted' and u.platform = 'windows'
-      and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
+    where r.decision = 'accepted' and exists (
+        select 1 from {{ ref('mart_uploads') }} u
+        where u.selection_id = r.selection_id
+          and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
+    )
 ), packages as (
     select p.product_key, pkg.source as source, pkg.sha256 as sha256,
         pkg.prefabs as prefabs, pkg.inspection_error as inspection_error
