@@ -229,10 +229,70 @@ def import_prefabs(booth, unity, data, selections):
             if guid not in prefabs:
                 raise ValueError("Selected GUID is not a prefab in its package")
             selected.add(guid)
-        import_archives(unity, data, entries, archive_paths, selected, archives)
+        # Only search extra packages belonging to the explicitly selected products.
+        # Do not import unrelated archives or select a candidate by directory order.
+        product_roots = sorted({booth / package.relative_to(booth).parts[0] for package in archives})
+        candidates = None
+        def resolve_missing(guid):
+            nonlocal candidates
+            if candidates is None:
+                candidates = {}
+                for root in product_roots:
+                    for directory, dirs, names in os.walk(root, onerror=fail_walk):
+                        parent = Path(directory)
+                        dirs[:] = sorted(d for d in dirs if no_links(parent / d))
+                        for name in sorted(names):
+                            if not name.lower().endswith(".unitypackage"):
+                                continue
+                            package = package_path(booth, parent / name)
+                            if package in archives:
+                                continue
+                            stream = stack.enter_context(package.open("rb"))
+                            before = os.fstat(stream.fileno())
+                            expected = hashlib.file_digest(stream, "sha256").hexdigest()
+                            stream.seek(0)
+                            tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+                            items, paths, prefabs = inspect_archive(tf)
+                            archives[package] = (stream, before, expected, prefabs)
+                            for key, item in items.items():
+                                candidates.setdefault(key, []).append((item, tf, paths, items, package, expected))
+            matches = candidates.get(guid, [])
+            if not matches:
+                return False
+            item, tf, paths, items, package, expected = matches[0]
+            path, meta, asset = item
+            for other, other_tf, _, _, _, _ in matches[1:]:
+                other_path, other_meta, other_asset = other
+                if (other_path != path or other_meta != meta
+                        or member_hash(other_tf, other_asset) != member_hash(tf, asset)):
+                    raise ValueError("Conflicting dependency candidates for GUID: " + guid)
+            def include(key):
+                relative, metadata, payload = items[key]
+                existing = entries.get(key)
+                if existing:
+                    old_path, old_meta, old_asset, old_tf = existing
+                    if (old_path != relative or old_meta != metadata
+                            or member_hash(old_tf, old_asset) != member_hash(tf, payload)):
+                        raise ValueError("Conflicting dependency GUID: " + key)
+                    return
+                previous = archive_paths.get(relative.casefold())
+                if previous is not None and previous != key:
+                    raise ValueError("Conflicting dependency path: " + relative)
+                entries[key] = (relative, metadata, payload, tf)
+                archive_paths[relative.casefold()] = key
+            include(guid)
+            for parent in Path(path).parents:
+                key = paths.get(parent.as_posix().casefold())
+                if key is not None:
+                    include(key)
+            print("BOOTH dependency:", guid, "<-", package.relative_to(booth).as_posix(),
+                  "sha256:", expected, flush=True)
+            return True
+
+        import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing)
 
 
-def import_archives(unity, data, entries, archive_paths, selected, archives):
+def import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing=None):
     guids, paths = installed(unity)
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
@@ -249,9 +309,11 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
                 continue
             visited.add(guid)
             if guid not in entries:
-                if guid not in guids:
+                if guid in guids:
+                    continue
+                if resolve_missing is None or not resolve_missing(guid):
                     missing.add(guid)
-                continue
+                    continue
             closure.add(guid)
             path, meta, asset, tf = entries[guid]
             # Reuse installed packages rather than copying their code into Assets.
@@ -287,6 +349,9 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
                 guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
                 for guid in sorted(missing))
             raise ValueError("Missing dependency GUIDs (" + str(len(missing)) + "): " + details)
+        # An explicit folder from a supplemental package supersedes an implicit
+        # folder discovered earlier in the same dependency traversal.
+        implicit_folders = {path for path in implicit_folders if path.casefold() not in archive_paths}
         plan = []
         # Read asset payloads in archive order; commit directories before children.
         # Sorting by destination during extraction forces gzip to seek backwards.
