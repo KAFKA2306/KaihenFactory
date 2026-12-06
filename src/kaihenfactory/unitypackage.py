@@ -168,10 +168,12 @@ def inspect_archive(tf, *, retain_meta=True):
     return entries, archive_paths, prefabs
 
 
-def list_prefabs(package, preview_dir=None):
+def list_prefabs(package, preview_dir=None, asset_index=None):
     previews = set()
     with tarfile.open(package, "r:gz") as tf:
-        _, _, prefabs = inspect_archive(tf, retain_meta=False)
+        entries, _, prefabs = inspect_archive(tf, retain_meta=False)
+        if asset_index is not None:
+            asset_index.extend({"guid": guid, "path": entry[0]} for guid, entry in sorted(entries.items()))
         if preview_dir is not None:
             for member in tf.getmembers():
                 name = member.name.lower()
