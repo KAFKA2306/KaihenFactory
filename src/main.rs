@@ -724,8 +724,7 @@ impl eframe::App for App {
                     }
                 }
                 if !self.config_error && self.child.is_none() && self.retry_at.is_none()
-                    && self.paths.iter().all(|p| !p.is_empty())
-                    && (!self.ready || self.watch_error.is_some()) {
+                    && self.paths.iter().all(|p| !p.is_empty()) {
                     if ui.button("再同期").clicked() {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
@@ -881,7 +880,7 @@ impl eframe::App for App {
                     if missing > 0 {
                         ui.label(format!("未選択のPrefabが{missing}件あります。上の候補から選んでください。"));
                     } else {
-                        ui.label("対応未確認の衣装は予約できません。");
+                        ui.label("商品ページで対応が記載されていても、別アバター用のPrefabは選ばないでください。");
                     }
                 }
                 if self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed"))) {
@@ -1045,7 +1044,7 @@ impl eframe::App for App {
             let term = self.search.to_lowercase();
             let rows: Vec<usize> = self.catalog.products.iter().enumerate()
                 .filter(|(_, p)| p.in_filter(self.product_filter))
-                .filter(|(_, p)| !self.listed_only || (p.can_item() && selected_avatar_id.as_ref()
+                .filter(|(_, p)| !self.listed_only || p.role() == "avatar" || (p.can_item() && selected_avatar_id.as_ref()
                     .is_some_and(|id| p.listed_avatar_product_ids.contains(id))))
                 .filter(|(_, p)| term.is_empty() || p.name.to_lowercase().contains(&term) || p.product_key.to_lowercase().contains(&term)
                     || p.product_id.as_deref().is_some_and(|id| id.contains(&term))
@@ -1059,7 +1058,7 @@ impl eframe::App for App {
                 } else if !self.ready {
                     "商品一覧を更新できていません。上部の状態を確認してください。"
                 } else if self.listed_only {
-                    "公開対応表と現在の条件に一致する衣装がありません。絞り込みを解除すると他の候補も表示できます。"
+                    "公開対応表と現在の条件に一致する商品がありません。絞り込みを解除すると他の候補も表示できます。"
                 } else if !self.search.trim().is_empty() {
                     "検索条件に一致する商品がありません。"
                 } else if !self.catalog.products.is_empty() {
