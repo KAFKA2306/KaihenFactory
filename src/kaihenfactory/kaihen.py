@@ -851,10 +851,11 @@ def run(booth, unity, data):
                         "source": source})
             if source is not None:
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
+    changed = False
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
-            return False
+            return False, False
         old = read_json(active)
         result = safe(unity, ".kaihenfactory/results/" + identity(old) + ".json")
         if not result.exists():
@@ -863,6 +864,7 @@ def run(booth, unity, data):
                 if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
                     raise ValueError("Original selection changed")
                 save(result, completed_batch(unity, response, old))
+                changed = True
                 print("recovered:", identity(old), "CAU registered")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 problem(old, "crash", "Interrupted operation; preserve partial output: " + str(exc))
@@ -875,7 +877,6 @@ def run(booth, unity, data):
                   if r.get("decision") in ("accepted", "cancelled")}
     failed = False
     deployed = False
-    changed = False
     for row in accepted:
         id_ = identity(row)
         if id_ in superseded:
@@ -992,7 +993,7 @@ def run(booth, unity, data):
         print("Unity: Tools > KaihenFactory > Select pending CAU settings")
     if not changed and not failed:
         print("noop")
-    return not failed
+    return not failed, changed
 
 
 def vault(unity, target, documents):
@@ -1038,7 +1039,7 @@ if __name__ == "__main__":
                 cancel_pending(unity, data, args[1])
             elif args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
-            ok = run(booth, unity, data) if args == ["create-avatar"] else True
+            ok, changed = run(booth, unity, data) if args == ["create-avatar"] else (True, False)
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
@@ -1047,7 +1048,7 @@ if __name__ == "__main__":
                     # The published catalog remains usable even if Unity preparation fails.
                     print(f"stopped: Unity・VPMの準備: {exc}", file=sys.stderr, flush=True)
                     ok = False
-            if review and ok:
+            if review and (ok or changed):
                 try:
                     open_review(unity, data)
                 except (OSError, ValueError, RuntimeError) as exc:
