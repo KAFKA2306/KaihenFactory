@@ -116,7 +116,11 @@ impl Product {
 }
 
 #[derive(Clone, Deserialize)]
-struct PrefabCandidate { guid: String, path: String }
+struct PrefabCandidate {
+    guid: String,
+    path: String,
+    #[serde(default)] preview_png: Option<bool>,
+}
 
 #[derive(Clone, Deserialize)]
 struct PackageCandidate {
@@ -433,18 +437,46 @@ impl App {
 
     fn choose_package_prefab(&mut self, ui: &mut egui::Ui, key: &str, avatar: bool) {
         let mut selected = None;
-        let name = self.catalog.products.iter().find(|p| p.product_key == key)
-            .map(|p| p.name.as_str()).unwrap_or(key);
+        let Some(product) = self.catalog.products.iter().find(|p| p.product_key == key) else { return; };
+        let name = &product.name;
         egui::CollapsingHeader::new(format!("{name}：Prefab候補"))
             .id_salt((key, avatar)).default_open(!self.selections.contains_key(key)).show(ui, |ui| {
-            for package in self.catalog.products.iter().filter(|p| p.product_key == key)
-                .flat_map(|p| p.packages.iter()) {
-                ui.label(&package.source);
+            for package in &product.packages {
+                ui.label(package.source.rsplit('/').next().unwrap_or(&package.source))
+                    .on_hover_text(&package.source);
                 if let Some(error) = &package.inspection_error {
-                    ui.label(format!("Inspection stopped: {error}"));
+                    ui.label(format!("パッケージ解析停止: {error}"));
                 }
                 for prefab in &package.prefabs {
-                    if ui.button(&prefab.path).clicked() {
+                    let active = self.selections.get(key).is_some_and(|s| s.guid == prefab.guid
+                        && s.package.as_ref().and_then(|v| v["source"].as_str()) == Some(package.source.as_str()));
+                    let preview = (|| -> Option<String> {
+                        if prefab.preview_png != Some(true) || package.sha256.len() != 64 || prefab.guid.len() != 32
+                            || !package.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                            || !prefab.guid.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+                        let uri = format!("bytes://prefab-{}/{}.png", package.sha256, prefab.guid);
+                        if ui.ctx().try_load_bytes(&uri).is_err() {
+                            let root = self.catalog.duckdb_path.as_deref()?.parent()?.join("sources/previews");
+                            let root = root.canonicalize().ok()?;
+                            let path = root.join(&package.sha256).join(format!("{}.png", prefab.guid)).canonicalize().ok()?;
+                            if !path.starts_with(&root) || path.metadata().ok()?.len() > 4 * 1024 * 1024 { return None; }
+                            let raw = fs::read(path).ok()?;
+                            ui.ctx().include_bytes(uri.clone(), raw);
+                        }
+                        Some(uri)
+                    })();
+                    let clicked = ui.horizontal(|ui| {
+                        let image_clicked = if let Some(uri) = preview {
+                            ui.add(egui::Image::new(uri).fit_to_exact_size(egui::vec2(72.0, 72.0))
+                                .sense(egui::Sense::click())).on_hover_text("配布元のPrefabプレビュー").clicked()
+                        } else {
+                            ui.label("画像なし");
+                            false
+                        };
+                        let label = Path::new(&prefab.path).file_stem().and_then(|s| s.to_str()).unwrap_or(&prefab.path);
+                        ui.selectable_label(active, label).on_hover_text(&prefab.path).clicked() || image_clicked
+                    }).inner;
+                    if clicked {
                         selected = Some((prefab.guid.clone(), json!({"source": package.source, "sha256": package.sha256})));
                     }
                 }
