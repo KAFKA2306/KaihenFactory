@@ -506,29 +506,6 @@ BOOTHITEMMANAGER_ROLE_MAP = {
 }
 
 
-def free_booth_tool_status():
-    configured_raw = ""
-    try:
-        raw = read_json(ROOT / "config.json").get("free_downloader_exe")
-        if isinstance(raw, str):
-            configured_raw = raw.strip()
-    except (OSError, json.JSONDecodeError):
-        configured_raw = ""
-    exe_path, exe_ready = None, False
-    if configured_raw:
-        candidate = Path(configured_raw)
-        if candidate.is_absolute() and candidate.suffix.lower() == ".exe" and no_links(candidate) and candidate.is_file():
-            exe_path, exe_ready = str(candidate), True
-    collector_dir = Path.home() / ".booth-free-collector"
-    collector_present = collector_dir.is_dir() and no_links(collector_dir)
-    return {
-        "free_downloader_configured": bool(configured_raw),
-        "free_downloader_ready": exe_ready,
-        "free_downloader_exe": exe_path,
-        "collector_dir_present": collector_present,
-    }
-
-
 def _normalize_free_item(item):
     if not isinstance(item, dict) or item.get("price") != 0:
         return None
@@ -694,7 +671,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error, free_booth_tool_status()],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error],
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -815,7 +792,6 @@ def refresh_locked(booth, unity, data, db_dir, target):
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
                        "free_catalog_error": free_catalog_error,
-                       "free_booth_tools": free_booth_tool_status(),
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
@@ -841,10 +817,10 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     from main.mart_combinations group by avatar_product_key, item_product_key
                     order by avatar_product_key, used_before, item_product_key"""),
                 ("free_booth_candidates", """select product_id, title, category, selection_role,
-                    like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
+                    discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
                     matched_avatar_keys, matched_avatar_names, matched_count
                     from main.mart_free_candidates
-                    order by (matched_count > 0) desc, matched_count desc, like_count desc, product_id asc
+                    order by discovery_priority, matched_count desc, like_count desc, product_id asc
                     limit 120"""),
                 ("update_targets", """select selection_id, avatar_product_key, avatar_name, platforms
                     from main.mart_update_targets where pending_updates = 0

@@ -354,6 +354,8 @@ struct FreeBoothCandidate {
     #[serde(default)]
     selection_role: String,
     #[serde(default)]
+    discovery_class: String,
+    #[serde(default)]
     like_count: u64,
     #[serde(default)]
     quest_compatible: bool,
@@ -370,18 +372,6 @@ struct FreeBoothCandidate {
     matched_avatar_names: Vec<String>,
     #[serde(default)]
     matched_count: u64,
-}
-
-#[derive(Default, Clone, Deserialize)]
-struct FreeBoothTools {
-    #[serde(default)]
-    free_downloader_configured: bool,
-    #[serde(default)]
-    free_downloader_ready: bool,
-    #[serde(default)]
-    free_downloader_exe: Option<String>,
-    #[serde(default)]
-    collector_dir_present: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -401,8 +391,6 @@ struct Catalog {
     profile_error: Option<String>,
     #[serde(default)]
     free_catalog_error: Option<String>,
-    #[serde(default)]
-    free_booth_tools: FreeBoothTools,
     #[serde(default)]
     free_booth_candidates: Vec<FreeBoothCandidate>,
     #[serde(default)]
@@ -2987,7 +2975,7 @@ impl eframe::App for App {
                         }
                     });
 
-                // Step 4: Free BOOTH Catalog (boothitemmanager) & Free Downloader section
+                // Step 4: Free BOOTH Catalog (boothitemmanager)
                 egui::CollapsingHeader::new(format!(
                     "無料 BOOTH 対応候補（boothitemmanager {}件）",
                     self.catalog.free_booth_candidates.len()
@@ -2996,25 +2984,8 @@ impl eframe::App for App {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.free_show_all, "汎用/人気トップも表示")
-                            .on_hover_text("オフにすると選択中/所持アバターへ適合記載がある無料商品だけを表示します。");
-                            let exe = self.catalog.free_booth_tools.free_downloader_exe.as_deref();
-                            let launch_ready = self.catalog.free_booth_tools.free_downloader_ready && exe.is_some();
-                            if ui.add_enabled(launch_ready, egui::Button::new("Free Downloaderを起動"))
-                                .on_hover_text(if launch_ready { "設定済みの取得ツールを起動" } else { "取得ツールの実行ファイルを設定すると使えます" })
-                                .clicked()
-                            {
-                                if let Some(exe) = exe {
-                                    if let Err(e) = Command::new(exe).spawn() {
-                                        self.status = format!("Free Downloaderを起動できません: {e}");
-                                    }
-                                }
-                            }
-                        if self.catalog.free_booth_tools.collector_dir_present {
-                            theme::badge(ui, theme::Tone::Success, "✓ Free Collector設定検出済");
-                        } else if self.catalog.free_booth_tools.free_downloader_configured && !launch_ready {
-                            theme::badge(ui, theme::Tone::Warning, "▲ config.jsonのfree_downloader_exeを確認");
-                        }
+                        ui.checkbox(&mut self.free_show_all, "すべての無料候補")
+                            .on_hover_text("オフでは選択アバター対応の商品を表示します。未選択なら対応候補と無料アバターを表示します。");
                     });
                     if let Some(err) = &self.catalog.free_catalog_error {
                         theme::badge(ui, theme::Tone::Warning, &format!("▲ {err}"));
@@ -3030,14 +3001,14 @@ impl eframe::App for App {
                             } else if let Some(k) = av_key {
                                 c.matched_avatar_keys.iter().any(|mk| mk == k)
                             } else {
-                                c.matched_count > 0
+                                c.discovery_class == "matched_owned_avatar" || c.discovery_class == "free_avatar"
                             }
                         })
                         .take(24)
                         .collect();
                     if filtered_free.is_empty() {
                         ui.label(
-                            egui::RichText::new("条件に一致する未所持の無料BOOTH候補はありません。「汎用/人気トップも表示」やアバター選択で調整できます。")
+                            egui::RichText::new("条件に合う未所持の無料候補はありません。全候補を探す場合は「すべての無料候補」を選びます。")
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
                         );
