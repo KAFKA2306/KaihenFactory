@@ -441,6 +441,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
         yaml_hashes, implicit_folders = {}, set()
+        reused_yaml = []
         closure, visited, queue = set(), set(), sorted(selected)
         missing, referenced_by, script_referenced = set(), {}, set()
         def enqueue(dependencies, source, scripts=()):
@@ -548,6 +549,16 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                 else:
                     matches = dest.is_file() and hash_file(dest) == (
                         yaml_hashes[guid] if guid in yaml_hashes else member_hash(tf, asset))
+                    if (not matches and dest.is_file() and Path(path).suffix.lower() in YAML
+                            and yaml_hashes.get(guid) is not None):
+                        with dest.open("rb") as existing_asset:
+                            matches = existing_asset.read(5) == b"%YAML"
+                        if matches:
+                            reused_yaml.append({
+                                "guid": guid,
+                                "path": path,
+                                "importer": importer(meta).decode("ascii"),
+                            })
                 if not matches:
                     raise ValueError("Existing asset content conflict: " + path)
                 continue
@@ -577,11 +588,18 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
             with dest_meta.open("xb") as out:
                 out.write(meta)
         print("done" if plan else "noop", "selected prefabs", len(selected), "new assets", len(plan))
+        warnings = []
+        if reused_yaml:
+            warnings.append({
+                "error_code": "existing_yaml_asset_reused",
+                "reused_assets": sorted(reused_yaml, key=lambda item: (item["path"].casefold(), item["guid"])),
+            })
         if warning_guids:
-            return [{
+            warnings.append({
+                "error_code": "missing_non_script_dependency_guids",
                 "guids": sorted(warning_guids),
                 "referenced_by": {
                     guid: sorted(referenced_by.get(guid, ())) for guid in sorted(warning_guids)
                 },
-            }]
-        return []
+            })
+        return warnings

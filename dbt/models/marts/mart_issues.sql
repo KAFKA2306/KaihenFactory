@@ -40,6 +40,8 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
     case
         when l.event_type = 'warning' and l.error_code = 'missing_non_script_dependency_guids'
             then '旧SDK・非スクリプト依存の欠損を警告して取り込みました'
+        when l.event_type = 'warning' and l.error_code = 'existing_yaml_asset_reused'
+            then '同一GUID・パス・Importerの既存YAMLアセットを保持して再利用しました'
         when l.error_code = 'missing_script_dependency_guids'
             then 'Prefabのスクリプト依存が見つかりません'
         when l.error_code = 'missing_dependency_guids'
