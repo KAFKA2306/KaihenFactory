@@ -261,8 +261,37 @@ req_page_docs as (
         '| Avatar Prefab GUID | `' || coalesce(nullif(rp.avatar_prefab_guid, ''), '-') || '` |' || chr(10) ||
         '| 互換性確認 | ' || case when rp.compatibility_confirmed then '✅ 確認済み' else '⚠️ 未確認' end || ' (`' || coalesce(nullif(rp.compatibility_source, ''), '-') || '`) |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
+        case when coalesce(len(rp.remove_objects), 0) > 0
+            then '| 非表示オブジェクト | `' || array_to_string(rp.remove_objects, '`, `') || '` |' || chr(10)
+            else '' end ||
+        case when rp.floor_adjust_offset is not null
+            then '| 足元高さ調整 | `' || printf('%.4f', rp.floor_adjust_offset) || ' m` |' || chr(10)
+            else '' end ||
+        case when coalesce(len(rp.overrides), 0) > 0
+            then '| 改変Overrides | ' || len(rp.overrides)::varchar || '件 |' || chr(10)
+            else '' end ||
         '| Request Hash | `' || coalesce(nullif(rp.request_hash, ''), '-') || '` |' || chr(10) ||
         '| 更新日時 | ' || {{ vault_jst_datetime(vault_norm_epoch_ms('rp.saved_at_ns')) }} || ' |' || chr(10) || chr(10) ||
+        case when coalesce(len(rp.overrides), 0) > 0 then
+            '## 改変 Overrides (`#7`)' || chr(10) || chr(10) ||
+            '| 種別 | 対象 | 名称/プロパティ | 設定値 |' || chr(10) ||
+            '| --- | --- | --- | --- |' || chr(10) ||
+            coalesce((
+                select string_agg(
+                    '| `' || coalesce(ov.val.kind, '-') || '`' ||
+                    ' | ' || {{ vault_code_span("coalesce(nullif(ov.val.target_path, ''), '(auto)')") }} ||
+                    ' | ' || {{ vault_code_span("coalesce(nullif(ov.val.name, ''), '-')") }} ||
+                    ' | ' || case
+                        when ov.val.kind = 'toggle' then case when ov.val.enabled then 'ON (`true`)' else 'OFF (`false`)' end
+                        when ov.val.kind = 'blendshape' then coalesce(printf('%.1f', ov.val.value), '-')
+                        when ov.val.kind = 'material_color' then 'RGBA `[' || coalesce(array_to_string([printf('%.2f', c) for c in coalesce(ov.val.rgba, [])], ', '), '-') || ']`'
+                        else '-'
+                    end || ' |',
+                    chr(10) order by ov.ord
+                )
+                from unnest(rp.overrides) with ordinality as ov(val, ord)
+            ), '') || chr(10) || chr(10)
+        else '' end ||
         '## 選択アイテム一覧' || chr(10) || chr(10) ||
         '| # | 商品 | 役割 | ソース | Prefab GUID |' || chr(10) ||
         '| ---: | --- | --- | --- | --- |' || chr(10) ||
