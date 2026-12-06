@@ -758,6 +758,10 @@ def identity(row):
     return id_
 
 
+class CompatibilityUnconfirmed(ValueError):
+    pass
+
+
 def job_for(row, attempt):
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
@@ -767,12 +771,12 @@ def job_for(row, attempt):
                    and row.get("compatibility_confirmed") is False)
     if items and (row.get("compatibility_confirmed") is not True
                   or row.get("compatibility_source") not in ("manual", "previous_upload")):
-        raise ValueError("対応未確認の衣装です。予約を取り消して選び直してください")
+        raise CompatibilityUnconfirmed("対応未確認の衣装です。予約を取り消して選び直してください")
     if (row.get("platforms") != ["windows"] or row.get("visibility") != "private" or row.get("upload_mode") != "new"
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
-        or (not avatar_only and row.get("compatibility_confirmed") is not True) or not guid(row.get("avatar_prefab_guid"))
+        or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
-        or (not items and not avatar_only) or (items and row.get("compatibility_source") == "avatar_only")
+        or (not items and not avatar_only)
         or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
         raise ValueError("Only avatar-only or supported outfits, new private Windows avatar and no overrides supported")
     ids = [i["prefab_guid"].lower() for i in items]
@@ -855,7 +859,7 @@ def run(booth, unity, data):
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
-            return False, False
+            return False
         old = read_json(active)
         result = safe(unity, ".kaihenfactory/results/" + identity(old) + ".json")
         if not result.exists():
@@ -952,6 +956,10 @@ def run(booth, unity, data):
             except OSError as cleanup_error:
                 print("Unityログの削除に失敗:", cleanup_error, file=sys.stderr)
             print("done:", id_, "CAU registered")
+        except CompatibilityUnconfirmed as exc:
+            # The immutable request already records this state; do not create another failure event.
+            failed = True
+            print("stopped:", id_, str(exc), file=sys.stderr, flush=True)
         except Exception as exc:
             failed = True
             message = f"{stage}: {type(exc).__name__}: {exc}"
@@ -993,7 +1001,7 @@ def run(booth, unity, data):
         print("Unity: Tools > KaihenFactory > Select pending CAU settings")
     if not changed and not failed:
         print("noop")
-    return not failed, changed
+    return not failed
 
 
 def vault(unity, target, documents):
@@ -1039,7 +1047,7 @@ if __name__ == "__main__":
                 cancel_pending(unity, data, args[1])
             elif args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
-            ok, changed = run(booth, unity, data) if args == ["create-avatar"] else (True, False)
+            ok = run(booth, unity, data) if args == ["create-avatar"] else True
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
@@ -1048,7 +1056,7 @@ if __name__ == "__main__":
                     # The published catalog remains usable even if Unity preparation fails.
                     print(f"stopped: Unity・VPMの準備: {exc}", file=sys.stderr, flush=True)
                     ok = False
-            if review and (ok or changed):
+            if review:
                 try:
                     open_review(unity, data)
                 except (OSError, ValueError, RuntimeError) as exc:

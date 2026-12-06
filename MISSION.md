@@ -129,7 +129,7 @@ CLI・Editor・利用者のerror / crash / issue / resolution / uploadはevents�
 
 [mart_issues.sql](dbt/models/marts/mart_issues.sql) は種類・正規化コード/症状・工程・選択・対象GUID/Platformを問題キーとし、原因判明で変更しない。必要な環境差は適用範囲に含め、同一イベント・同一試行の重複を統合する。集約項目はSQLを正本とし、発生回数・時期・原因・対処・再開条件・根拠・状態・関連イベントを保持する。旧[既知の不具合](https://github.com/KAFKA2306/avatars2509/blob/main/KnownDefects/known-defects.json)と改変履歴は出典付きで取り込み、未確認の報告を区別する。
 
-差分処理直前にロック下でactive-attempt.jsonを原子的に保存し、終端結果の永続化後に削除する。次回ロック取得時は終端結果のない試行だけattempt_idから決めたIDでcrashを記録し、原因は根拠がある場合のみ補完する。noopは記録しない。解決はissue_id・occurrence_event_id・対象・入力・工程が一致する実際の成功根拠で確定する。再発すればopenに戻し、過去の解決は後続の再発を閉じない。既知の対処は適用条件が一致する場合に再利用し、コード・SQL・設定へ還元する。
+差分処理直前にロック下でactive-attempt.jsonを原子的に保存し、終端結果の永続化後に削除する。次回ロック取得時は終端結果のない試行だけattempt_idから決めたIDでcrashを記録し、原因は根拠がある場合のみ補完する。noopと、既存requestから判定できる対応未確認の再実行停止はeventsに重複記録しない。解決はissue_id・occurrence_event_id・対象・入力・工程が一致する実際の成功根拠で確定する。再発すればopenに戻し、過去の解決は後続の再発を閉じない。既知の対処は適用条件が一致する場合に再利用し、コード・SQL・設定へ還元する。
 
 問題一覧はmart_issuesから生成し、頻発する問題と再利用可能な対処を優先する。ログ全文・認証情報・非公開IDを台帳へ複製せず原本を参照する。GUIの失敗時は直近1件のCLI出力をローカルの `logs/last-failed-task.log` に保存し、再起動後も開ける。競合による再試行と成功ログは保存しない。自動送信・共有・新規台帳は設けない。
 
@@ -149,7 +149,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
-同一Unityプロジェクト・DuckDB・対応するVaultの書き込みはwriter.lockのOSロックで直列化する。 改変失敗は入力確認・依存準備・資産取込・Unity Batchmode・成果確定の実行段階、例外または終了コード、得られたUnityログの具体的なエラーと実パスを既存eventsと画面に残す。vrc-get等の失敗をUnity失敗と呼ばず、原因未取得の場合は推測しない。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。改変失敗後もカタログとVaultを正常更新できた場合は終了2とする。GUIは終了0または2とCLIの同期完了通知（KAIHEN_SYNC_COMPLETE）が揃った場合だけ新規操作を受け付け、停止理由を再読込する。実行基盤の終了コードだけで同期成功と判断しない。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ試行ID・入力ハッシュ・生成済みPrefabとCAU設定および各metaの内容ハッシュを含む結果を返し、対話型Editorはeventsを書く。中断後は同じ試行・入力・出力の一致を根拠に保存済み成果を採用する。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
+同一Unityプロジェクト・DuckDB・対応するVaultの書き込みはwriter.lockのOSロックで直列化する。 改変失敗は入力確認・依存準備・資産取込・Unity Batchmode・成果確定の実行段階、例外または終了コード、得られたUnityログの具体的なエラーと実パスを既存eventsと画面に残す。vrc-get等の失敗をUnity失敗と呼ばず、原因未取得の場合は推測しない。終了契約は共通規約（競合blocked=75、noop/done=0、stopped=非0）に従い、独立選択は継続し失敗を優先する。確認用Unity起動は一部の失敗で止めず、公開済みカタログの未Upload登録を対象とする。改変失敗後もカタログとVaultを正常更新できた場合は終了2とする。GUIは終了0または2とCLIの同期完了通知（KAIHEN_SYNC_COMPLETE）が揃った場合だけ新規操作を受け付け、停止理由を再読込する。実行基盤の終了コードだけで同期成功と判断しない。Pythonだけがresultsを更新し、Unity BatchmodeはLibraryへ試行ID・入力ハッシュ・生成済みPrefabとCAU設定および各metaの内容ハッシュを含む結果を返し、対話型Editorはeventsを書く。中断後は同じ試行・入力・出力の一致を根拠に保存済み成果を採用する。現行結果項目は [stg_local__results](dbt/models/staging/stg_local__results.sql) と実行処理を参照し、入力更新識別子・問題参照も保持する。CAU登録はUpload待ち、全指定Platformの成功根拠で完了とする。変更前の資産・meta・存在有無・操作対象をcheckpointsに退避し、異常終了時は実体と結果を照合して不完全な操作だけ復元する。利用者の後続変更があれば停止し、完了後は不要な退避物を削除する。履歴と発行済みIDは保全する。
 
 通常の資産取得・差分・選択・対象特定・定型改変・修復・Vault生成はLLM呼び出し0回。ローカルAIは参考画像・自由記述の解釈、自律提案、定型処理で解けない問題に限って使う。知見は出典・適用条件とともに原本に保持し、同じ問題を定型処理へ還元する。
 
