@@ -21,7 +21,8 @@ with requests as (
     select i.selection_id, e.request_hash, i.symptom, i.issue_id
     from {{ ref('mart_issues') }} i
     join {{ ref('stg_local__events') }} e on e.event_id = i.last_event_id
-    where i.state = 'open' and i.stage = 'kaihen' and i.event_type in ('error', 'crash')
+    where i.state = 'open' and i.selection_id is not null and e.request_hash is not null
+      and i.event_type in ('error', 'crash')
     qualify row_number() over (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
