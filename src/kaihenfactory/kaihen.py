@@ -232,12 +232,12 @@ def product_rows(booth, sources):
                     digest = package.get("sha256")
                     prefabs = package.get("prefabs")
                     if (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
-                            and isinstance(prefabs, list) and not package.get("inspection_error")
+                            and isinstance(prefabs, list) and isinstance(package.get("assets"), list) and not package.get("inspection_error")
                             and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
                                     and "preview_png" in p
                                     and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
                                     for p in prefabs)):
-                        by_hash[digest] = prefabs
+                        by_hash[digest] = (prefabs, package["assets"])
     for folder in sorted(booth.iterdir()):
         if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
             continue
@@ -278,18 +278,19 @@ def product_rows(booth, sources):
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
                     raise RuntimeError("A package changed during extraction; retry")
             if digest in by_hash:
-                prefabs, error = by_hash[digest], None
+                (prefabs, assets), error = by_hash[digest], None
             else:
                 try:
-                    prefabs, error = list_prefabs(file, safe(sources, "previews/" + digest)), None
-                    by_hash[digest] = prefabs
+                    assets = []
+                    prefabs, error = list_prefabs(file, safe(sources, "previews/" + digest), assets), None
+                    by_hash[digest] = (prefabs, assets)
                 except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
-                    prefabs, error = [], str(exc)
+                    prefabs, assets, error = [], [], str(exc)
             after = file.stat()
             if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
                 raise RuntimeError("A package changed during inspection; retry")
             packages.append({
-                "prefabs": prefabs, "inspection_error": error,
+                "prefabs": prefabs, "assets": assets, "inspection_error": error,
                 "package_path": relative, "sha256": digest,
                 "source": file.relative_to(booth).as_posix(), "identity": identity,
             })
