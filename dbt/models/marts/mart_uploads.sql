@@ -1,6 +1,7 @@
 with requests as (
     select r.*, unnest(platforms) as platform
     from {{ ref('stg_local__requests') }} r
+    where r.decision in ('accepted', 'cancelled') and r.is_current
 ), upload_evidence as (
     select *
     from {{ ref('stg_local__events') }}
@@ -27,12 +28,15 @@ with requests as (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
 ), joined as (
-    select r.selection_id, r.platform, r.avatar_name, r.decision,
+    select r.selection_id, r.platform, r.avatar_name, r.decision, r.visibility,
         coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload', 'mochifitter')) as unconfirmed_outfit,
         r.decision = 'accepted' and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
         result.current_cau_present is not true as cau_missing,
         result.output_prefab_guid, result.upload_setting_id,
+        result.requested_visibility, result.visibility_note,
+        result.preview_status, result.preview_reason, result.preview_paths,
+        result.scale_compensation, result.sdk_autofix_applied, result.validation_warnings,
         c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
         h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
         s.issue_id, s.symptom
@@ -76,6 +80,10 @@ select selection_id, platform, avatar_name, state,
         else '状態不明'
     end as progress_label,
     output_prefab_guid, upload_setting_id,
+    coalesce(nullif(requested_visibility, ''), nullif(visibility, ''), 'private') as visibility,
+    visibility_note,
+    preview_status, preview_reason, preview_paths,
+    scale_compensation, sdk_autofix_applied, validation_warnings,
     case when registered and prefab_missing
             then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
          when registered and cau_missing

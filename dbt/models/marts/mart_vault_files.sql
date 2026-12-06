@@ -313,6 +313,7 @@ req_page_docs as (
                  case when nullif(trim(coalesce(rp.profile_id, '')), '') is not null then ', Profile `' || rp.profile_id || '`' else '' end || ')'
             else '' end || ' |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
+        '| 公開設定 (Visibility) | `' || coalesce(nullif(res.requested_visibility, ''), nullif(rp.visibility, ''), 'private') || '` |' || chr(10) ||
         case when coalesce(len(rp.remove_objects), 0) > 0
             then '| 非表示オブジェクト | `' || array_to_string(rp.remove_objects, '`, `') || '` |' || chr(10)
             else '' end ||
@@ -387,6 +388,23 @@ req_page_docs as (
             '- 変換後 Outfit Prefab: ' || case when coalesce(len(res.converted_outfit_prefab_paths), 0) > 0
                 then '`' || array_to_string(res.converted_outfit_prefab_paths, '`, `') || '` (' || coalesce(array_to_string(res.converted_outfit_prefab_guids, ', '), '-') || ')'
                 else '未生成または記録なし' end || chr(10) || chr(10)
+        else '' end ||
+        case when res.selection_id is not null then
+            '## Preview・ビルド検証 (`#7` / `#8`)' || chr(10) || chr(10) ||
+            '- プレビュー状態: `' || coalesce(nullif(res.preview_status, ''), '未生成') || '`' ||
+            case when coalesce(len(res.preview_paths), 0) > 0
+                then ' (' || array_to_string(res.preview_paths, ', ') || ')'
+                when nullif(trim(coalesce(res.preview_reason, '')), '') is not null
+                then ' (' || {{ vault_table_cell('res.preview_reason') }} || ')'
+                else '' end || chr(10) ||
+            case when nullif(trim(coalesce(res.scale_compensation, '')), '') is not null
+                then '- スケール補正: `' || res.scale_compensation || '`' || chr(10) else '' end ||
+            case when res.sdk_autofix_applied is not null
+                then '- SDK AutoFix: `' || case when res.sdk_autofix_applied then '適用済み' else '未適用/対象なし' end || '`' || chr(10) else '' end ||
+            case when nullif(trim(coalesce(res.visibility_note, '')), '') is not null
+                then '- 公開設定注記: ' || {{ vault_table_cell('res.visibility_note') }} || chr(10) else '' end ||
+            case when coalesce(len(res.validation_warnings), 0) > 0
+                then '- 検証警告: ' || {{ vault_table_cell("array_to_string(res.validation_warnings, ' / ')") }} || chr(10) else '' end || chr(10)
         else '' end ||
         '## 関連 Issue' || chr(10) || chr(10) ||
         coalesce((
@@ -712,7 +730,21 @@ select
             order by discovery_priority, matched_count desc, like_count desc, product_id asc
             limit 40
         ) fc
-    ), '| - | 無料BOOTH候補は未取得または該当なしです | - | - | 0 | - | - |') || chr(10) as content
+    ), '| - | 無料BOOTH候補は未取得または該当なしです | - | - | 0 | - | - |') || chr(10) || chr(10) ||
+    '## 5. 自動生成コーデ提案 (`mart_proposals`)' || chr(10) || chr(10) ||
+    '| 状態 | アバター | アイテム | 適用方式 | 未確認条件 / 注記 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || pr.decision || '`' ||
+            ' | ' || {{ vault_table_cell('pr.avatar_display_name') }} ||
+            ' | ' || {{ vault_table_cell("coalesce(nullif(pr.item_display_name, ''), nullif(pr.avatar_name, ''), '-')") }} ||
+            ' | `' || coalesce(nullif(pr.fit_mode, ''), 'native') || case when pr.conversion_required then ' (要変換)' else '' end || '`' ||
+            ' | ' || {{ vault_table_cell("case when len(pr.caveats) > 0 then array_to_string(pr.caveats, ' / ') else coalesce(nullif(pr.proposal_reason, ''), '-') end") }} || ' |',
+            chr(10) order by (pr.decision = 'proposed') desc, pr.proposal_score desc, pr.selection_id
+        )
+        from {{ ref('mart_proposals') }} pr
+    ), '| - | `mise run propose` で提案を生成できます | - | - | - |') || chr(10) as content
 
 union all
 

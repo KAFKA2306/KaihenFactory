@@ -35,3 +35,11 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
 [tasks.cancel-avatar-request]
 description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"
+
+[tasks.check-setup]
+description = "Unity・VPM・MochiFitter・Build Supportの環境状態を確認する"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} check-setup"
+
+[tasks.propose]
+description = "所有済み未活用資産・履歴からLLM 0トークンで着せ替え提案を生成する"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} propose"

@@ -103,28 +103,37 @@ class MissingDependencies(ImportDependencyError):
         self.warning_referenced_by = {
             guid: sorted(referenced_by.get(guid, ())) for guid in self.warning_guids
         }
-        strict_refs = {
-            guid: sorted(referenced_by.get(guid, ())) for guid in self.strict_guids
+        all_refs = {
+            guid: sorted(referenced_by.get(guid, ()))
+            for guid in sorted(set(self.guids) | set(self.warning_guids))
         }
         prerequisites = [
             {
                 "kind": "missing_script_dependency",
                 "target": guid,
-                "summary": f"不足スクリプトGUID {guid}（参照元 {len(strict_refs[guid])}件）",
-                "referrers": strict_refs[guid],
+                "summary": f"不足スクリプトGUID {guid}（参照元 {len(all_refs[guid])}件）",
+                "referrers": all_refs[guid],
             }
             for guid in self.strict_guids
         ]
-        details = "; ".join(guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
-                            for guid in self.guids)
+        prerequisites.extend(
+            {
+                "kind": "missing_dependency",
+                "target": guid,
+                "summary": f"不足非スクリプトGUID {guid}（参照元 {len(all_refs[guid])}件）",
+                "referrers": all_refs[guid],
+            }
+            for guid in self.warning_guids
+        )
+        details = "; ".join(guid + " <- " + ", ".join(all_refs[guid]) for guid in self.guids)
         super().__init__(
             "Missing script dependency GUIDs (" + str(len(self.guids)) + "): " + details,
             error_code="missing_script_dependency_guids",
             target_guid=self.strict_guids[0] if len(self.strict_guids) == 1 else None,
             missing_guids=self.guids,
-            referenced_by=strict_refs,
+            referenced_by=all_refs,
             missing_prerequisites=prerequisites,
-            resume_condition="不足しているスクリプト依存GUIDをBOOTH商品またはVPMパッケージから導入・再同期してください。",
+            resume_condition="不足しているスクリプト・アセット依存GUIDをBOOTH商品またはVPMパッケージから導入・再同期してください。",
             details={"strict_guids": self.strict_guids, "warning_guids": self.warning_guids},
         )
 
@@ -1259,9 +1268,8 @@ def stage_prefab_inspection_closures(booth, unity, items):
         return
     inspect_root = safe(unity, "Assets/__KaihenInspect__")
     inspect_meta = safe(unity, "Assets/__KaihenInspect__.meta")
-    staging_ledger = safe(unity, "Library/KaihenFactory/inspect-staging.json")
 
-    for check_path in (unity / "Assets", inspect_root, inspect_meta, staging_ledger):
+    for check_path in (unity / "Assets", inspect_root, inspect_meta):
         if not no_links(check_path):
             raise ValueError("Unsafe link in staging path: " + str(check_path))
 
@@ -1274,18 +1282,6 @@ def stage_prefab_inspection_closures(booth, unity, items):
     created_dirs = []
     created_files = []
     run_tag = uuid.uuid4().hex[:8]
-
-    def _record_ledger():
-        staging_ledger.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "managed_by": "kaihenfactory_inspect",
-            "run_tag": run_tag,
-            "created_root": created_root,
-            "created_root_meta": created_root_meta,
-            "created_dirs": [p.relative_to(unity).as_posix() for p in created_dirs],
-            "created_files": [p.relative_to(unity).as_posix() for p in created_files],
-        }
-        staging_ledger.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     def _cleanup():
         unknown = []
@@ -1324,7 +1320,6 @@ def stage_prefab_inspection_closures(booth, unity, items):
                 "Unrecognized content remained in Assets/__KaihenInspect__ and was preserved: "
                 + ", ".join(sorted(set(unknown))[:10])
             )
-        staging_ledger.unlink(missing_ok=True)
 
     guids, _ = installed(unity)
     staged_paths = {}
@@ -1375,7 +1370,6 @@ def stage_prefab_inspection_closures(booth, unity, items):
                     "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
                     "  assetBundleName: \n  assetBundleVariant: \n"
                 ).encode("utf-8"))
-        _record_ledger()
         with ExitStack() as stack:
             for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
                 pkg_file = package_path(booth, pkg_source)
@@ -1441,7 +1435,6 @@ def stage_prefab_inspection_closures(booth, unity, items):
                         staged_guids[g] = rel_asset
                         if g == pg:
                             staged_paths[it["cache_key"]] = rel_asset
-        _record_ledger()
         yield staged_paths
     finally:
         _cleanup()
