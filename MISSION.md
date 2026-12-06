@@ -49,6 +49,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 | `mart_products` | product_key。確認済み商品ID、名称、商品種別、購入状況、保存状況、商品画像URL、出典、パッケージ一覧（相対パス・更新識別子・Prefab候補）、件数 |
 | `mart_assets` | Unityプロジェクト内の資産GUID。パス、型、依存参照、取得元。購入ファイル内のGUID・パスは商品staging内のパッケージ一覧からproduct_key・相対パス・GUIDをキーに結合する |
 | `mart_avatar_prefabs` | VRC Avatar Descriptorを持つPrefab GUID。product_key、確認済み商品ID、PrefabAssetType、継承元GUID、配布元、改変元としての指定 |
+| `mart_product_compatibility` | 衣装product ID × アバターproduct ID × 出典revision。根拠種別、出典URL、対象粒度を1行に保持する。商品ページ記載の関係と実際のPrefab適用結果を混ぜない |
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |
 | `mart_uploads` | 選択ID × 指定Platform。選択ID単位のPrefab生成・CAU登録結果と、Platform単位のBuild・Upload結果をstagingから結合する。入力・出力GUID、入力更新識別子、Blueprint ID、根拠を保持する |
 | `mart_issues` | 問題の識別子 × 適用範囲。エラー・クラッシュ・不具合の発生履歴、原因、対処、再発条件、解決根拠、現在の状態を1つのtableに集約する |
@@ -66,7 +67,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 商品画像はBOOTH Library Managerのbooth_items.thumbnail_urlと[BOOTH Item Manager](https://github.com/KAFKA2306/boothitemmanager/blob/main/src/boothitemmanager2/api_generator.py)に従い、商品IDが一致するBOOTH公式CDNの元画像のみ使う。[egui_extras](https://docs.rs/crate/egui_extras/0.31.1/source/Cargo.toml)で画面内を遅延読込・メモリ再利用し、欠損時は名称を表示する。
 
-分類・公開対応表は [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）の固定Parquetをハッシュ照合してローカル取得し、BOOTHカテゴリ・成功履歴とSQLで結合する。分類はmart_products.selection_role、公開対応はlisted_avatar_product_idsを正本とする。曖昧な分類は要確認、補助ツール・対象外は通常候補から除外する。verified=trueの公開対応は商品ページ上の関係であり、適合・適用可否・購入・成功とは区別する。分類辞書の失敗時はBOOTHカテゴリ、対応表の失敗時は絞り込み無効とし、理由を表示する。利用者データは送信しない。所有・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
+分類・公開対応表は [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data)（2026-10-31、CC BY 4.0、revision 11b210d032985195b43ada47d728df3c3d97a21c）の固定Parquetをハッシュ照合してローカル取得し、BOOTHカテゴリ・成功履歴とSQLで結合する。分類はmart_products.selection_role、商品ペアの根拠付き正本はmart_product_compatibilityとし、listed_avatar_product_idsはGUI用の派生配列とする。verified=trueはVRCatalogueの定義上、商品ページとの対応を確認したという意味であり、BOOTHの保証・UnityでのPrefab適合・適用可否・購入・成功とは区別する。Prefab単位の実物適用結果はpackage SHA-256とPrefab GUIDを含む利用者履歴として分離する。GUIの手動確認は利用者の実行許可であり、公式根拠や独立した適合確認としては扱わない。分類辞書の失敗時はBOOTHカテゴリ、対応表の失敗時は絞り込み無効とし、理由を表示する。利用者データは送信しない。所有・対応・適用可否で絞り込み、複数資産・置換Object・改変元の指定、複製・取消・修正・再開を提供する。
 
 入力は画像付き選択、Color・BlendShapesの数値・Toggles等の構造化指定、参考画像、自然言語の順に優先する。変更可能な項目と範囲は実際のPrefab・Material等から取得する。未指定項目は現状を保持する。自然言語は最後の手段とし、ローカルAIが構造化候補へ変換する。
 

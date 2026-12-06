@@ -3,10 +3,11 @@ with dictionary_roles as (
            case when count(*) = 1 then min(role) end as role
     from {{ ref('stg_vrcatalogue__items') }} group by product_id
 ), listed_compatibility as (
-    select product_id, list(avatar_product_id order by avatar_product_id) as avatar_product_ids
-    from {{ ref('stg_vrcatalogue__compatibility') }}
-    where product_id in (select product_id from {{ ref('stg_booth__products') }})
-    group by product_id
+    select outfit_product_id as product_id,
+           list(avatar_product_id order by avatar_product_id) as avatar_product_ids
+    from {{ ref('mart_product_compatibility') }}
+    where outfit_product_id in (select product_id from {{ ref('stg_booth__products') }})
+    group by outfit_product_id
 ), successful as (
     select r.*
     from {{ ref('stg_local__requests') }} r
