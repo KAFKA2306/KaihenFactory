@@ -33,11 +33,13 @@ request_pages as (
 role_order as (
     select role_key, sort_rank, role_ja from (values
         ('avatar', 1, 'アバター (Avatar)'),
-        ('outfit', 2, '衣装 (Outfit)'),
+        ('clothing', 2, '衣装 (Clothing)'),
         ('hair', 3, '髪型 (Hair)'),
         ('accessory', 4, 'アクセサリ (Accessory)'),
-        ('tool', 5, 'ツール・ギミック (Tool)'),
-        ('unknown', 6, '未分類 (Unknown)')
+        ('item', 5, '汎用アイテム (Item)'),
+        ('tool', 6, 'ツール・ギミック (Tool)'),
+        ('unknown', 7, '未分類 (Unknown)'),
+        ('excluded', 8, '対象外 (Excluded)')
     ) t(role_key, sort_rank, role_ja)
 ),
 product_stats as (
@@ -343,6 +345,10 @@ select
         ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
     '| Issue（未解決 / 解決済み） | ' || (select count(*) from open_issues)::varchar || ' / ' || (select count(*) from resolved_issues)::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
     '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
+    '| 未所持の無料BOOTH候補（所持アバター適合 / 全体） | ' ||
+        (select count(*) from {{ ref('mart_free_candidates') }} where matched_count > 0)::varchar || ' / ' ||
+        (select count(*) from {{ ref('mart_free_candidates') }})::varchar ||
+        ' | [無料候補](wiki/combinations.md) |' || chr(10) ||
     '| MochiFitterプロファイル | ' || (select count(*) from {{ ref('stg_mochifitter__profiles') }})::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) || chr(10) ||
     '## 要対応アクション' || chr(10) || chr(10) ||
     coalesce((
@@ -465,6 +471,8 @@ select
     '    resource: ''kaihen://duckdb/mart_combinations''' || chr(10) ||
     '  - id: ''mochifitter''' || chr(10) ||
     '    resource: ''kaihen://duckdb/stg_mochifitter__profiles''' || chr(10) ||
+    '  - id: ''boothitemmanager''' || chr(10) ||
+    '    resource: ''https://boothitemmanager.pages.dev/api/v1/manifest.json''' || chr(10) ||
     'generated:' || chr(10) ||
     '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
     coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
@@ -528,7 +536,29 @@ select
         )
         from {{ ref('stg_mochifitter__profiles') }} mp
         left join product_by_id pbi on pbi.product_id = mp.avatar_product_id
-    ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | - | - |') || chr(10) as content
+    ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | - | - |') || chr(10) || chr(10) ||
+    '## 4. 未所持の無料対応 BOOTH 候補 (`boothitemmanager` 上位40件)' || chr(10) || chr(10) ||
+    '> [!note] 導入手順' || chr(10) ||
+    '> KaihenFactory 自体は自動ダウンロードを行いません。気になる無料アイテムは BOOTH で確認し、利用者の操作または BOOTH Free Downloader 経由で BOOTH Library Manager へ取り込んだあと「カタログ更新」を実行してください。' || chr(10) || chr(10) ||
+    '| 区分 | 商品タイトル | 適合する所持アバター | Quest | いいね | 作者 | BOOTH |' || chr(10) ||
+    '| --- | --- | --- | --- | ---: | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || coalesce(nullif(fc.selection_role, ''), 'other') || '`' ||
+            ' | ' || {{ vault_table_cell('fc.title') }} ||
+            ' | ' || {{ vault_table_cell("case when fc.matched_count > 0 then array_to_string(fc.matched_avatar_names, ', ') else coalesce(nullif(array_to_string(fc.compatible_avatars[1:3], ', '), ''), '汎用') end") }} ||
+            ' | ' || case when fc.quest_compatible then 'Quest対応' else '-' end ||
+            ' | ' || fc.like_count::varchar ||
+            ' | ' || {{ vault_table_cell('fc.author') }} ||
+            ' | ' || case
+                when lower(coalesce(fc.booth_url, '')) like 'http://%' or lower(coalesce(fc.booth_url, '')) like 'https://%'
+                    then '[BOOTH](' || replace(fc.booth_url, ' ', '%20') || ')'
+                else {{ vault_booth_link('fc.product_id') }}
+            end || ' |',
+            chr(10) order by (fc.matched_count > 0) desc, fc.matched_count desc, fc.like_count desc, fc.product_id asc
+        )
+        from (select * from {{ ref('mart_free_candidates') }} limit 40) fc
+    ), '| - | 無料BOOTH候補は未取得または該当なしです | - | - | 0 | - | - |') || chr(10) as content
 
 union all
 
@@ -736,7 +766,8 @@ select
     '## 対応確認と未活用探索' || chr(10) || chr(10) ||
     '- **所持資産間の対応探索**: VRCatalogue辞書・過去の利用済み履歴・パッケージ内対応表記を組み合わせて、まだ組んでいない所持アイテム候補を [組み合わせ探索](../combinations.md) に出力します。' || chr(10) ||
     '- **MochiFitter プロファイル一覧**: `MochiFitter_Profiles` キャッシュから対象アバターの変換プロファイル有無・配布元・公式区分を表示します（プロファイルの自動ダウンロードや変換実行自体は現在手動・別工程です）。' || chr(10) ||
-    '- **BOOTH 無料配布・自動DLとの棲み分け**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager および利用者操作ツールに委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
+    '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
+    '- **BOOTH 無料配布・自動DLとの棲み分け**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager および利用者操作ツール（BOOTH Free Downloader 等）に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
 
 union all
 

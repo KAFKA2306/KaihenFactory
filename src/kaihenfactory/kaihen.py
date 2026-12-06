@@ -494,7 +494,197 @@ def mochifitter_rows(db_dir):
     return rows, None
 
 
-def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error):
+BOOTHITEMMANAGER_MANIFEST_URL = "https://boothitemmanager.pages.dev/api/v1/manifest.json"
+BOOTHITEMMANAGER_HOST = "boothitemmanager.pages.dev"
+BOOTHITEMMANAGER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) KaihenFactory/0.1"
+BOOTHITEMMANAGER_ROLE_MAP = {
+    "AVATAR": "avatar",
+    "OUTFIT": "clothing",
+    "HAIRSTYLE": "hair",
+    "ACCESSORY": "accessory",
+    "GIMMICK_TOOL": "tool",
+}
+
+
+def free_booth_tool_status():
+    configured_raw = ""
+    try:
+        raw = read_json(ROOT / "config.json").get("free_downloader_exe")
+        if isinstance(raw, str):
+            configured_raw = raw.strip()
+    except (OSError, json.JSONDecodeError):
+        configured_raw = ""
+    exe_path, exe_ready = None, False
+    if configured_raw:
+        candidate = Path(configured_raw)
+        if candidate.is_absolute() and candidate.suffix.lower() == ".exe" and no_links(candidate) and candidate.is_file():
+            exe_path, exe_ready = str(candidate), True
+    collector_dir = Path.home() / ".booth-free-collector"
+    collector_present = collector_dir.is_dir() and no_links(collector_dir)
+    return {
+        "free_downloader_configured": bool(configured_raw),
+        "free_downloader_ready": exe_ready,
+        "free_downloader_exe": exe_path,
+        "collector_dir_present": collector_present,
+    }
+
+
+def _normalize_free_item(item):
+    if not isinstance(item, dict) or item.get("price") != 0:
+        return None
+    category = str(item.get("category") or "").strip().upper()
+    role = BOOTHITEMMANAGER_ROLE_MAP.get(category)
+    pid = str(item.get("id") or "").strip()
+    title = str(item.get("title") or "").strip()
+    if role is None or not re.fullmatch(r"[0-9]+", pid) or not title:
+        return None
+    avail = str(item.get("availability") or "")
+    if avail and avail.endswith(("OutOfStock", "Discontinued")):
+        return None
+    booth_url = str(item.get("booth_url") or "").strip()
+    if not (booth_url.startswith("https://booth.pm/") or booth_url.startswith("http://booth.pm/")):
+        booth_url = f"https://booth.pm/ja/items/{pid}"
+    compat = [str(v).strip() for v in (item.get("compatible_avatars") or []) if isinstance(v, str) and v.strip()]
+    tags = [str(v).strip() for v in (item.get("tags") or [])[:10] if isinstance(v, str) and v.strip()]
+    try:
+        likes = int(item.get("like_count") or 0)
+    except (TypeError, ValueError):
+        likes = 0
+    return {
+        "product_id": pid,
+        "title": title,
+        "category": category,
+        "selection_role": role,
+        "price": 0,
+        "like_count": max(0, likes),
+        "compatible_avatars": compat,
+        "tags": tags,
+        "quest_compatible": bool(item.get("quest_compatible")),
+        "author": str(item.get("author") or "").strip(),
+        "thumbnail_url": str(item.get("thumbnail") or "").strip(),
+        "booth_url": booth_url,
+    }
+
+
+def boothitemmanager_free_rows(db_dir):
+    import urllib.error
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import urljoin, urlsplit
+
+    cache_dir = safe(db_dir, "boothitemmanager")
+    shards_dir = safe(cache_dir, "shards")
+    manifest_cache = safe(cache_dir, "manifest.json")
+    if not no_links(cache_dir) or not no_links(shards_dir):
+        raise ValueError("Unsafe boothitemmanager cache directory")
+
+    def fetch_json_bytes(url, max_bytes, timeout=8):
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc != BOOTHITEMMANAGER_HOST:
+            raise ValueError(f"Disallowed boothitemmanager URL: {url}")
+        req = urllib.request.Request(
+            url, headers={"User-Agent": BOOTHITEMMANAGER_USER_AGENT, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            payload = response.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise ValueError(f"Payload exceeds limit ({max_bytes} bytes): {url}")
+        return payload
+
+    manifest_err = None
+    manifest = None
+    try:
+        raw_manifest = fetch_json_bytes(BOOTHITEMMANAGER_MANIFEST_URL, 1_000_000)
+        parsed = json.loads(raw_manifest.decode("utf-8"))
+        if not isinstance(parsed, dict) or parsed.get("schema_version") != 1 or not isinstance(parsed.get("source_shards"), list):
+            raise ValueError("Unexpected boothitemmanager manifest schema")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        write_atomic(manifest_cache, raw_manifest)
+        manifest = parsed
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
+        manifest_err = str(exc)
+        if manifest_cache.is_file():
+            try:
+                cached_manifest = read_json(manifest_cache)
+                if isinstance(cached_manifest, dict) and isinstance(cached_manifest.get("source_shards"), list):
+                    manifest = cached_manifest
+            except (OSError, json.JSONDecodeError):
+                manifest = None
+        if manifest is None:
+            return [], manifest_err
+
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    shard_errors = []
+    source_shards = manifest.get("source_shards") or []
+    valid_parts = {s.get("part") for s in source_shards if isinstance(s, dict) and isinstance(s.get("part"), int)}
+
+    def load_shard(shard):
+        part = shard.get("part")
+        sha = str(shard.get("sha256") or "").lower()
+        rel = shard.get("url") or shard.get("path") or ""
+        if not isinstance(part, int) or part < 1 or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            return [], "invalid shard descriptor"
+        shard_file = safe(shards_dir, f"part{part}.free.json")
+        cached_items = None
+        if shard_file.is_file():
+            try:
+                cached = read_json(shard_file)
+                if isinstance(cached, dict) and isinstance(cached.get("items"), list):
+                    cached_items = cached["items"]
+                    if cached.get("sha256") == sha:
+                        return cached_items, None
+            except (OSError, json.JSONDecodeError):
+                cached_items = None
+        if manifest_err is not None:
+            if cached_items is not None:
+                return cached_items, None
+            return [], f"part{part} uncached offline"
+        shard_url = urljoin(BOOTHITEMMANAGER_MANIFEST_URL, str(rel))
+        try:
+            payload = fetch_json_bytes(shard_url, 20_000_000)
+            if digest(payload) != sha:
+                raise ValueError(f"sha256 mismatch for part{part}")
+            entries = json.loads(payload.decode("utf-8"))
+            if not isinstance(entries, list):
+                raise ValueError(f"part{part} is not a JSON list")
+            filtered = [norm for norm in (_normalize_free_item(it) for it in entries) if norm is not None]
+            save(shard_file, {"sha256": sha, "items": filtered})
+            return filtered, None
+        except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
+            if cached_items is not None:
+                return cached_items, f"part{part} cache fallback: {exc}"
+            return [], f"part{part}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(load_shard, source_shards))
+
+    dedup = {}
+    for items, err in results:
+        if err:
+            shard_errors.append(err)
+        for item in items:
+            pid = item["product_id"]
+            if pid not in dedup:
+                dedup[pid] = item
+
+    for old_file in shards_dir.glob("part*.free.json"):
+        m = re.fullmatch(r"part([0-9]+)\.free\.json", old_file.name)
+        if m and int(m.group(1)) not in valid_parts:
+            old_file.unlink(missing_ok=True)
+
+    rows = [dedup[pid] for pid in sorted(dedup)]
+    if manifest_err and shard_errors:
+        err_msg = f"キャッシュを使用中（取得失敗: {manifest_err}; {', '.join(shard_errors[:2])}）"
+    elif manifest_err:
+        err_msg = f"キャッシュを使用中（取得失敗: {manifest_err}）"
+    elif shard_errors:
+        err_msg = "; ".join(shard_errors[:3])
+    else:
+        err_msg = None
+    return rows, err_msg
+
+
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error, free_catalog_error=None):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -504,7 +694,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error, free_booth_tool_status()],
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -571,18 +761,23 @@ def refresh_locked(booth, unity, data, db_dir, target):
                 extract("events", current_events(unity, local / "events")),
             ]
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             dictionary_job = pool.submit(public_dictionary, db_dir)
             profile_job = pool.submit(mochifitter_rows, db_dir)
+            free_job = pool.submit(boothitemmanager_free_rows, db_dir)
             history_job = pool.submit(extract_history)
             product_hash = extract("products", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             source_hashes = [product_hash, *history_job.result()]
             dictionary, dictionary_error, compatibility_error = dictionary_job.result()
             profiles, profile_error = profile_job.result()
+            free_rows, free_catalog_error = free_job.result()
             source_hashes.append(extract("mochifitter_profiles", profiles))
+            source_hashes.append(extract("free_candidates", free_rows))
             if profile_error:
                 print("MochiFitter公開一覧の取得失敗: " + profile_error, file=sys.stderr)
+            if free_catalog_error:
+                print("無料BOOTH公開カタログの取得警告: " + free_catalog_error, file=sys.stderr)
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -596,7 +791,10 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         catalog_path = safe(data, "catalog.json")
-        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error)
+        fingerprint = sync_fingerprint(
+            booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
+            free_catalog_error=free_catalog_error,
+        )
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
@@ -616,6 +814,8 @@ def refresh_locked(booth, unity, data, db_dir, target):
         with duckdb.connect(str(db_path)) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
+                       "free_catalog_error": free_catalog_error,
+                       "free_booth_tools": free_booth_tool_status(),
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
@@ -637,6 +837,12 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     bool_or(used_before) as used_before, count(*) as prefab_count
                     from main.mart_combinations group by avatar_product_key, item_product_key
                     order by avatar_product_key, used_before, item_product_key"""),
+                ("free_booth_candidates", """select product_id, title, category, selection_role,
+                    like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
+                    matched_avatar_keys, matched_avatar_names, matched_count
+                    from main.mart_free_candidates
+                    order by (matched_count > 0) desc, matched_count desc, like_count desc, product_id asc
+                    limit 120"""),
                 ("update_targets", """select selection_id, avatar_product_key, avatar_name, platforms
                     from main.mart_update_targets where pending_updates = 0
                     order by saved_at_ns desc nulls last, selection_id"""),

@@ -20,7 +20,7 @@
 
 公開ソースcheckoutをBOOTH・Unity・Vaultから分離する。公開範囲の正本は [.gitignore](.gitignore)（既定拒否）。強制解除・利用者データの追跡登録・利用者のUnity checkoutからのpushは禁止する。許可パス内も汎用コード・仕様に限定し、`.meta` は全件除外する。配布用metaは公開ソースだけから生成する。
 
-設定の正本はGit管理外の `config.json`、導入と操作は [README](README.md)、タスク・依存は [mise.toml](mise.toml) とする。入力は `paths.BOOTH_ROOT`・`paths.UNITY_PROJECT_ROOT` の絶対パス、2階層の `workspace`、任意の `booth_library_db`・`unity_editor`。既定値・保存処理は [GUI](src/main.rs)・[CLI](src/kaihenfactory/kaihen.py) を正本とする。初回導入以外は再インストールしない。不足時は公式導入先と再開方法を示す。ログイン・ライセンス・UACは本人が操作する。現行はWindows・Quest・iOSのCAU設定、新規private・更新時preserve、予算0・AI呼出0回。各Platformの実際のUploadは未確認。AIはループバックのOpenAI互換APIのみ、外部リダイレクト不可。未実装の設定は実装時に定義する。
+設定の正本はGit管理外の `config.json`、導入と操作は [README](README.md)、タスク・依存は [mise.toml](mise.toml) とする。入力は `paths.BOOTH_ROOT`・`paths.UNITY_PROJECT_ROOT` の絶対パス、2階層の `workspace`、任意の `booth_library_db`・`unity_editor`・`free_downloader_exe`。既定値・保存処理は [GUI](src/main.rs)・[CLI](src/kaihenfactory/kaihen.py) を正本とする。初回導入以外は再インストールしない。不足時は公式導入先と再開方法を示す。ログイン・ライセンス・UACは本人が操作する。現行はWindows・Quest・iOSのCAU設定、新規private・更新時preserve、予算0・AI呼出0回。各Platformの実際のUploadは未確認。AIはループバックのOpenAI互換APIのみ、外部リダイレクト不可。未実装の設定は実装時に定義する。
 
 | 入力 | 正本 |
 | --- | --- |
