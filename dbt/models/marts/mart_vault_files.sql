@@ -48,9 +48,9 @@ select 'wiki/issues.md', '# Local issues' || chr(10) || chr(10) ||
         from (
             select * exclude (stage, symptom, cause, resolution, evidence, occurrence_source),
                 {% for column in ['stage', 'symptom', 'cause', 'resolution', 'evidence', 'occurrence_source'] %}
-                left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
+                {% if column != 'symptom' %}left({% endif %}regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
         '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
-        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'), 600) as {{ column }}{% if not loop.last %},{% endif %}
+        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'){% if column != 'symptom' %}, 600){% endif %} as {{ column }}{% if not loop.last %},{% endif %}
                 {% endfor %}
             from {{ ref('mart_issues') }}
         )), 'No recorded issues') || chr(10)
