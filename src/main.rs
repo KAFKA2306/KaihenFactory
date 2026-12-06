@@ -120,6 +120,7 @@ struct PrefabCandidate {
     guid: String,
     path: String,
     #[serde(default)] preview_png: Option<bool>,
+    #[serde(default)] role_hint: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -443,13 +444,17 @@ impl App {
         let name = &product.name;
         egui::CollapsingHeader::new(format!("{name}：Prefab候補"))
             .id_salt((key, avatar)).default_open(!self.selections.contains_key(key)).show(ui, |ui| {
-            for package in &product.packages {
+            let mut packages: Vec<_> = product.packages.iter().collect();
+            packages.sort_by_key(|p| p.prefabs.iter().any(|f| f.role_hint.as_deref() == Some("descriptor_candidate")) != avatar);
+            for package in packages {
                 ui.label(package.source.rsplit('/').next().unwrap_or(&package.source))
                     .on_hover_text(&package.source);
                 if let Some(error) = &package.inspection_error {
                     ui.label(format!("パッケージ解析停止: {error}"));
                 }
-                for prefab in &package.prefabs {
+                let mut candidates: Vec<_> = package.prefabs.iter().collect();
+                candidates.sort_by_key(|f| (f.role_hint.as_deref() == Some("descriptor_candidate")) != avatar);
+                for prefab in candidates {
                     let active = self.selections.get(key).is_some_and(|s| s.guid == prefab.guid
                         && s.package.as_ref().and_then(|v| v["source"].as_str()) == Some(package.source.as_str()));
                     let preview = (|| -> Option<String> {
@@ -476,7 +481,14 @@ impl App {
                             false
                         };
                         let label = Path::new(&prefab.path).file_stem().and_then(|s| s.to_str()).unwrap_or(&prefab.path);
-                        ui.selectable_label(active, label).on_hover_text(&prefab.path).clicked() || image_clicked
+                        let response = ui.vertical(|ui| {
+                            let clicked = ui.selectable_label(active, label).on_hover_text(&prefab.path).clicked();
+                            ui.label(if prefab.role_hint.as_deref() == Some("descriptor_candidate") {
+                                "アバター本体候補（Unity未確認）"
+                            } else { "用途未確定" });
+                            clicked
+                        }).inner;
+                        response || image_clicked
                     }).inner;
                     if clicked {
                         selected = Some((prefab.guid.clone(), json!({"source": package.source, "sha256": package.sha256})));
@@ -1224,20 +1236,26 @@ fn install_japanese_font(ctx: &egui::Context) -> bool {
             PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
             PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
         ]);
-    for path in candidates {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut loaded = false;
+    let korean = std::env::var_os("WINDIR").into_iter()
+        .map(|root| PathBuf::from(root).join("Fonts/malgun.ttf"))
+        .chain([PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                PathBuf::from("/System/Library/Fonts/AppleSDGothicNeo.ttc")]);
+    for (name, path) in candidates.map(|p| ("local-japanese", p)).chain(korean.map(|p| ("local-korean", p))) {
+        if fonts.font_data.contains_key(name) { continue; }
         if let Ok(bytes) = fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
-            let name = "local-japanese".to_owned();
+            let name = name.to_owned();
             // The system TTC's default face is used; keep the bundled Latin faces.
             fonts.font_data.insert(name.clone(), egui::FontData::from_owned(bytes).into());
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                 fonts.families.entry(family).or_default().push(name.clone());
             }
-            ctx.set_fonts(fonts);
-            return true;
+            loaded = true;
         }
     }
-    false
+    if loaded { ctx.set_fonts(fonts); }
+    loaded
 }
 
 fn main() -> eframe::Result<()> {
