@@ -6,12 +6,14 @@ import re
 import shutil
 import tarfile
 import tempfile
+import uuid
 from contextlib import ExitStack
 
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
 META = re.compile(rb"^guid:\s*([0-9a-fA-F]{32})\s*$", re.M)
 BUILTIN = {"0" * 32, "0000000000000000e000000000000000",
            "0000000000000000f000000000000000"}
+IMPLICIT_FOLDER_NAMESPACE = uuid.UUID("55d9b0aa-63cb-5e41-8851-206187a8b26a")
 YAML = {".prefab", ".mat", ".asset", ".anim", ".controller", ".overridecontroller",
         ".mask", ".playable", ".physicmaterial", ".physicsmaterial2d"}
 MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif",
@@ -97,6 +99,13 @@ def installed(unity):
                 path = parent / name
                 asset = path.with_suffix("")
                 if not asset.exists():
+                    # VPM-managed Packages can ship sidecar metadata for files
+                    # that are absent from the installed package. Such GUIDs
+                    # are not valid dependency targets; keep them unresolved
+                    # so an archive that actually references one still fails
+                    # closed in import_archives().
+                    if root == unity / "Packages":
+                        continue
                     raise ValueError("Orphan meta: " + asset.relative_to(unity).as_posix())
                 guid = meta_guid(path.read_bytes())
                 if guid in by_guid:
@@ -227,7 +236,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
     guids, paths = installed(unity)
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
-        yaml_hashes = {}
+        yaml_hashes, implicit_folders = {}, set()
         closure, queue = set(), sorted(selected)
         while queue:
             guid = queue.pop()
@@ -266,12 +275,26 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
                 if key in archive_paths:
                     queue.append(archive_paths[key])
                 elif parent.as_posix() not in {"Assets", "."} and key not in paths:
-                    raise ValueError("Missing ancestor folder metadata: " + parent.as_posix())
+                    implicit_folders.add(parent.as_posix())
         plan = []
         # Read asset payloads in archive order; commit directories before children.
         # Sorting by destination during extraction forces gzip to seek backwards.
         archive_order = {id(tf): index for index, tf in enumerate(
             dict.fromkeys(entries[g][3] for g in sorted(closure)))}
+        for relative in sorted(implicit_folders, key=lambda value: (value.count("/"), value.casefold())):
+            dest = safe(unity, relative)
+            dest_meta = safe(unity, Path(str(dest) + ".meta"))
+            if dest.exists() or dest_meta.exists():
+                raise ValueError("Unowned ancestor folder collision: " + relative)
+            guid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, relative.casefold()).hex
+            if guid in guids or guid in entries:
+                raise ValueError("Generated ancestor folder GUID collision: " + relative)
+            folder_meta = (
+                f"fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\n"
+                "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
+                "  assetBundleName: \n  assetBundleVariant: \n"
+            ).encode()
+            plan.append((dest, dest_meta, None, folder_meta))
         for guid in sorted(closure, key=lambda g: (
                 archive_order[id(entries[g][3])],
                 entries[g][2].offset_data if entries[g][2] is not None else -1)):
