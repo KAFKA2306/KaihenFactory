@@ -473,7 +473,6 @@ struct CachedFlags {
     unity_editor_missing: bool,
     upload_counts: [usize; 4], // [pending, attention, cau_registered, confirmed]
     needs_attention: bool,
-    open_issue_count: usize,
     open_actionable_issue_count: usize,
     role_counts: [usize; 9],
 }
@@ -548,7 +547,6 @@ fn compute_cached_flags(
         overview_count(catalog, "upload_group", "confirmed"),
     ];
     flags.needs_attention = flags.upload_counts[1] > 0;
-    flags.open_issue_count = overview_count(catalog, "issue_state", "open");
     flags.open_actionable_issue_count = overview_count(catalog, "issue_kind", "actionable");
     for (idx, (key, _)) in ROLE_FILTERS.iter().enumerate() {
         flags.role_counts[idx] = overview_count(catalog, "product_filter", key);
@@ -2424,17 +2422,15 @@ impl eframe::App for App {
                         theme::badge(ui, tone, &format!("{label}: {n}"));
                     }
                 }
-                if self.cached_flags.open_issue_count > 0 {
-                    theme::badge(
-                        ui,
-                        if self.cached_flags.open_actionable_issue_count > 0 {
-                            theme::Tone::Danger
-                        } else {
-                            theme::Tone::Warning
-                        },
-                        &format!("! 未解決: {}", self.cached_flags.open_issue_count),
-                    );
-                }
+                theme::badge(
+                    ui,
+                    if self.cached_flags.open_actionable_issue_count > 0 {
+                        theme::Tone::Danger
+                    } else {
+                        theme::Tone::Neutral
+                    },
+                    &format!("要対応: {}", self.cached_flags.open_actionable_issue_count),
+                );
             });
             ui.add_space(theme::SPACE_1);
         });

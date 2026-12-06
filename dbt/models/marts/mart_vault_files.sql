@@ -202,6 +202,12 @@ open_issues as (
     left join request_pages rp on rp.selection_id = i.selection_id
     where i.state = 'open'
 ),
+actionable_issues as (
+    select * from open_issues where coalesce(event_type, '') != 'warning'
+),
+warning_issues as (
+    select * from open_issues where event_type = 'warning'
+),
 resolved_issues as (
     select
         i.*,
@@ -438,14 +444,14 @@ select
     '---' || chr(10) || chr(10) ||
     '# KaihenFactory Vault' || chr(10) || chr(10) ||
     case
-        when (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open') > 0
+        when (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable') > 0
           or (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention') > 0 then
             '> [!warning] 要確認事項があります' || chr(10) ||
-            '> 未解決Issue **' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open')::varchar || '件** / 要確認Upload **' ||
+            '> 要対応Issue **' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable')::varchar || '件** / 要確認Upload **' ||
             (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention')::varchar || '件** を確認してください。詳細は [wiki/issues](wiki/issues.md) を参照。' || chr(10) || chr(10)
         else
-            '> [!tip] すべての記録済みジョブは正常です' || chr(10) ||
-            '> 未解決のIssue・停止状態のリクエストはありません。[組み合わせ候補](wiki/combinations.md) から次の改変を選べます。' || chr(10) || chr(10)
+            '> [!tip] 改変を止める問題はありません' || chr(10) ||
+            '> 要対応Issue・停止状態のリクエストはありません。記録済み警告 **' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'warning')::varchar || '件** は [Issue台帳](wiki/issues.md) に残しています。' || chr(10) || chr(10)
     end ||
     '## 全体サマリー' || chr(10) || chr(10) ||
     '| 指標 | 件数 | 詳細ページ |' || chr(10) ||
@@ -463,7 +469,7 @@ select
         ((select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'pending') +
          (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'cau_registered'))::varchar ||
         ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
-    '| Issue（未解決 / 解決済み） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
+    '| Issue（要対応 / 警告記録 / 解決済み） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'warning')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
     '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
     '| 未所持の無料BOOTH候補（所持アバター適合 / 全体） | ' ||
         (select count(*) from {{ ref('mart_free_candidates') }} where matched_count > 0)::varchar || ' / ' ||
@@ -478,7 +484,7 @@ select
             {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }},
             chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
         )
-        from (select * from open_issues order by occurrences desc, last_seen desc, issue_id limit 10) i
+        from (select * from actionable_issues order by occurrences desc, last_seen desc, issue_id limit 10) i
     ), '- 未解決Issueはありません。次の着せ替え候補は [組み合わせ探索](wiki/combinations.md) で確認できます。') || chr(10) || chr(10) ||
     '## ナビゲーション' || chr(10) || chr(10) ||
     '| ページ | 種別 | 内容 |' || chr(10) ||
@@ -854,12 +860,13 @@ select
     '## 概要' || chr(10) || chr(10) ||
     '| 区分 | 件数 | 発生回数合計 |' || chr(10) ||
     '| --- | ---: | ---: |' || chr(10) ||
-    '| 未解決 (`open`) | ' || (select count(*) from open_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from open_issues)::varchar || ' |' || chr(10) ||
+    '| 要対応 Issue (`open`) | ' || (select count(*) from actionable_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from actionable_issues)::varchar || ' |' || chr(10) ||
+    '| 記録済み警告 (`warning`) | ' || (select count(*) from warning_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from warning_issues)::varchar || ' |' || chr(10) ||
     '| 解決済み (`resolved`) | ' || (select count(*) from resolved_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from resolved_issues)::varchar || ' |' || chr(10) || chr(10) ||
-    '## 未解決の Issue (`open`)' || chr(10) || chr(10) ||
+    '## 未解決の Issue と警告記録' || chr(10) || chr(10) ||
     coalesce((
         select string_agg(
-            '### ' || coalesce(nullif(i.stage_label, ''), '-') || ' / ' || coalesce(nullif(i.platform, ''), '-') || chr(10) || chr(10) ||
+            '### ' || case when i.event_type = 'warning' then '⚠ 警告' else '要対応' end || ' / ' || coalesce(nullif(i.stage_label, ''), '-') || ' / ' || coalesce(nullif(i.platform, ''), '-') || chr(10) || chr(10) ||
             '- リクエスト: ' || case when i.req_slug is not null then '[選択記録](requests/' || i.req_slug || '.md)' else '選択記録なし' end ||
             ' · 発生回数: **' || coalesce(i.occurrences, 0)::varchar || '回**' ||
             ' · 初回/最終: `' || coalesce(nullif(i.first_seen::varchar, ''), '-') || '` 〜 `' || coalesce(nullif(i.last_seen::varchar, ''), '-') || '`' || chr(10) ||
