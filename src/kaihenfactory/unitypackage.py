@@ -1253,50 +1253,80 @@ def import_archives(
 
 @contextmanager
 def stage_prefab_inspection_closures(booth, unity, items):
-    """Temporarily stage unimported non-script prefab closures under Assets/__KaihenInspect__."""
+    """Temporarily stage unimported non-script prefab closures with strict ownership tracking."""
     if not items:
         yield {}
         return
     inspect_root = safe(unity, "Assets/__KaihenInspect__")
     inspect_meta = safe(unity, "Assets/__KaihenInspect__.meta")
-    marker = inspect_root / ".kaihen-staging.json"
+    staging_ledger = safe(unity, "Library/KaihenFactory/inspect-staging.json")
+
+    for check_path in (unity / "Assets", inspect_root, inspect_meta, staging_ledger):
+        if not no_links(check_path):
+            raise ValueError("Unsafe link in staging path: " + str(check_path))
+
+    if inspect_root.exists():
+        if not inspect_root.is_dir() or any(inspect_root.iterdir()):
+            raise ValueError("Unmanaged content exists inside Assets/__KaihenInspect__; preserve it")
+
+    created_root = not inspect_root.exists()
+    created_root_meta = not inspect_meta.exists()
+    created_dirs = []
+    created_files = []
+    run_tag = uuid.uuid4().hex[:8]
+
+    def _record_ledger():
+        staging_ledger.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "managed_by": "kaihenfactory_inspect",
+            "run_tag": run_tag,
+            "created_root": created_root,
+            "created_root_meta": created_root_meta,
+            "created_dirs": [p.relative_to(unity).as_posix() for p in created_dirs],
+            "created_files": [p.relative_to(unity).as_posix() for p in created_files],
+        }
+        staging_ledger.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     def _cleanup():
+        unknown = []
+        root_resolved = inspect_root.resolve()
+        for fpath in reversed(created_files):
+            if not no_links(fpath):
+                unknown.append(str(fpath))
+                continue
+            if fpath.is_file() and fpath.resolve().is_relative_to(root_resolved):
+                fpath.unlink()
+        for dpath in sorted(created_dirs, key=lambda p: len(p.parts), reverse=True):
+            if not dpath.exists():
+                continue
+            if not no_links(dpath) or not dpath.is_dir():
+                unknown.append(str(dpath))
+                continue
+            leftovers = list(dpath.iterdir())
+            if leftovers:
+                unknown.extend(p.relative_to(unity).as_posix() for p in leftovers)
+                continue
+            dpath.rmdir()
         if inspect_root.exists():
-            if not marker.is_file():
-                raise ValueError("Unmanaged Assets/__KaihenInspect__ folder exists; preserve it")
-            shutil.rmtree(inspect_root)
-        inspect_meta.unlink(missing_ok=True)
+            if not no_links(inspect_root) or not inspect_root.is_dir():
+                unknown.append("Assets/__KaihenInspect__")
+            else:
+                leftovers = list(inspect_root.iterdir())
+                if leftovers:
+                    unknown.extend(p.relative_to(unity).as_posix() for p in leftovers)
+                elif created_root:
+                    inspect_root.rmdir()
+        if not unknown and created_root_meta and inspect_meta.is_file() and no_links(inspect_meta):
+            if not inspect_root.exists():
+                inspect_meta.unlink()
+        if unknown:
+            raise ValueError(
+                "Unrecognized content remained in Assets/__KaihenInspect__ and was preserved: "
+                + ", ".join(sorted(set(unknown))[:10])
+            )
+        staging_ledger.unlink(missing_ok=True)
 
-    _cleanup()
     guids, _ = installed(unity)
-    inspect_root.mkdir(parents=True, exist_ok=True)
-    marker.write_text('{"managed_by":"kaihenfactory_inspect"}\n', encoding="utf-8")
-    root_folder_guid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, "assets/__kaiheninspect__").hex
-    inspect_meta.write_text(
-        f"fileFormatVersion: 2\nguid: {root_folder_guid}\nfolderAsset: yes\n"
-        "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
-        "  assetBundleName: \n  assetBundleVariant: \n",
-        encoding="utf-8",
-    )
-
-    def _ensure_dir_chain(target_dir):
-        rel_dir = target_dir.relative_to(unity)
-        current = inspect_root
-        for part in target_dir.relative_to(inspect_root).parts:
-            current = current / part
-            if not current.exists():
-                current.mkdir()
-                mpath = Path(str(current) + ".meta")
-                if not mpath.exists():
-                    fguid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, current.relative_to(unity).as_posix().casefold()).hex
-                    mpath.write_text(
-                        f"fileFormatVersion: 2\nguid: {fguid}\nfolderAsset: yes\n"
-                        "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
-                        "  assetBundleName: \n  assetBundleVariant: \n",
-                        encoding="utf-8",
-                    )
-
     staged_paths = {}
     staged_guids = {}
     by_pkg = {}
@@ -1307,7 +1337,45 @@ def stage_prefab_inspection_closures(booth, unity, items):
             continue
         by_pkg.setdefault((it["source"], it["sha256"]), []).append(it)
 
+    if not by_pkg:
+        yield staged_paths
+        return
+
+    def _ensure_dir_chain(target_dir):
+        current = inspect_root
+        for part in target_dir.relative_to(inspect_root).parts:
+            current = current / part
+            if not no_links(current):
+                raise ValueError("Unsafe link in staging subdirectory: " + str(current))
+            if not current.exists():
+                current.mkdir(exist_ok=False)
+                created_dirs.append(current)
+                mpath = Path(str(current) + ".meta")
+                if not no_links(mpath):
+                    raise ValueError("Unsafe link in staging folder meta: " + str(mpath))
+                if mpath.exists():
+                    raise ValueError("Preexisting folder meta in staging path: " + str(mpath))
+                fguid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, current.relative_to(unity).as_posix().casefold()).hex
+                with mpath.open("xb") as out:
+                    created_files.append(mpath)
+                    out.write((
+                        f"fileFormatVersion: 2\nguid: {fguid}\nfolderAsset: yes\n"
+                        "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
+                        "  assetBundleName: \n  assetBundleVariant: \n"
+                    ).encode("utf-8"))
+
     try:
+        if created_root:
+            inspect_root.mkdir(parents=False, exist_ok=False)
+        if created_root_meta:
+            root_folder_guid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, "assets/__kaiheninspect__").hex
+            with inspect_meta.open("xb") as out:
+                out.write((
+                    f"fileFormatVersion: 2\nguid: {root_folder_guid}\nfolderAsset: yes\n"
+                    "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
+                    "  assetBundleName: \n  assetBundleVariant: \n"
+                ).encode("utf-8"))
+        _record_ledger()
         with ExitStack() as stack:
             for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
                 pkg_file = package_path(booth, pkg_source)
@@ -1317,7 +1385,7 @@ def stage_prefab_inspection_closures(booth, unity, items):
                 stream.seek(0)
                 tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
                 entries, _, prefabs = inspect_archive(tf)
-                pkg_tag = expected[:12]
+                scope_tag = f"{run_tag}_{expected[:12]}"
                 for it in pkg_items:
                     pg = it["prefab_guid"].lower()
                     if pg not in prefabs:
@@ -1353,20 +1421,27 @@ def stage_prefab_inspection_closures(booth, unity, items):
                         else:
                             continue
                         rel_inside = path[len("Assets/"):] if path.startswith("Assets/") else path
-                        dest = safe(inspect_root, f"{pkg_tag}/{rel_inside}")
+                        dest = safe(inspect_root, f"{scope_tag}/{rel_inside}")
                         _ensure_dir_chain(dest.parent)
-                        dest_meta = safe(inspect_root, f"{pkg_tag}/{rel_inside}.meta")
-                        if not dest.exists() and not dest_meta.exists():
-                            if payload is not None:
-                                dest.write_bytes(payload)
-                            else:
-                                with tf.extractfile(asset) as src, dest.open("wb") as out:
-                                    shutil.copyfileobj(src, out)
-                            dest_meta.write_bytes(meta)
+                        dest_meta = safe(inspect_root, f"{scope_tag}/{rel_inside}.meta")
+                        if dest.exists() or dest_meta.exists():
+                            raise ValueError("Preexisting file or meta in staging path; preserve it: " + str(dest))
+                        if payload is not None:
+                            with dest.open("xb") as out:
+                                created_files.append(dest)
+                                out.write(payload)
+                        else:
+                            with tf.extractfile(asset) as src, dest.open("xb") as out:
+                                created_files.append(dest)
+                                shutil.copyfileobj(src, out)
+                        with dest_meta.open("xb") as out:
+                            created_files.append(dest_meta)
+                            out.write(meta)
                         rel_asset = dest.relative_to(unity).as_posix()
                         staged_guids[g] = rel_asset
                         if g == pg:
                             staged_paths[it["cache_key"]] = rel_asset
+        _record_ledger()
         yield staged_paths
     finally:
         _cleanup()
