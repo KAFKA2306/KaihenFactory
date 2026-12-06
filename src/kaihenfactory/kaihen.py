@@ -632,6 +632,10 @@ def refresh_locked(booth, unity, data, db_dir, target):
                       and starts_with(p.product_key, 'local:')) as product_saved
                     from main.stg_mochifitter__profiles m
                     order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"""),
+                ("outfit_suggestions", """select avatar_product_key, item_product_key,
+                    bool_or(used_before) as used_before, count(*) as prefab_count
+                    from main.mart_combinations group by avatar_product_key, item_product_key
+                    order by avatar_product_key, used_before, item_product_key"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id, occurrence_source
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
