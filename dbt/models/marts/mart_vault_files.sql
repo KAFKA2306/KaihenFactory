@@ -134,6 +134,39 @@ asset_role_sections as (
     from product_stats ps
     group by ps.role_rank, ps.role_label_ja
 ),
+asset_origin_rows as (
+    select
+        origin_kind,
+        count(*) as asset_count,
+        count(*) filter (where missing_dependency_count > 0) as missing_dep_assets,
+        count(*) filter (where len(missing_script_guids) > 0) as missing_script_assets
+    from {{ ref('mart_assets') }}
+    group by origin_kind
+),
+asset_package_rows as (
+    select
+        source_scope,
+        coalesce(nullif(package_name, ''), '-') as package_name,
+        coalesce(nullif(package_version, ''), '-') as package_version,
+        count(*) as asset_count
+    from {{ ref('mart_assets') }}
+    where source_scope in ('packages', 'package_cache')
+    group by source_scope, package_name, package_version
+),
+asset_gap_rows as (
+    select
+        asset_guid,
+        asset_path,
+        asset_type,
+        provenance_summary,
+        missing_dependency_guids,
+        resolvable_from_booth_guids,
+        guid_path_mismatch_packages
+    from {{ ref('mart_assets') }}
+    where missing_dependency_count > 0 or len(guid_path_mismatch_packages) > 0
+    order by len(guid_path_mismatch_packages) desc, missing_dependency_count desc, asset_path
+    limit 100
+),
 product_lookup as (
     select
         product_key,
@@ -330,7 +363,10 @@ req_page_docs as (
         coalesce((
             select string_agg(
                 '- ' || case when i.event_type = 'warning' then '⚠ ' else '' end || '`' || i.issue_id || '` **[' || i.state || ']** `' || i.stage_label || '` (' || coalesce(nullif(i.platform, ''), '-') || ') · 発生' || i.occurrences::varchar || '回: ' ||
-                {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }},
+                {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }} ||
+                case when i.state = 'open' and nullif(trim(coalesce(i.resume_condition, '')), '') is not null
+                    then chr(10) || '  - 再開条件: ' || {{ vault_table_cell(vault_scrub_ids('i.resume_condition')) }}
+                    else '' end,
                 chr(10) order by (i.state = 'open') desc, i.last_seen desc, i.issue_id
             )
             from {{ ref('mart_issues') }} i
@@ -369,6 +405,7 @@ select
     '| 保存済みBOOTH商品 | ' || (select count(*) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| Unityパッケージ | ' || (select coalesce(sum(package_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| 検出Prefab総数 | ' || (select coalesce(sum(prefab_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| Unityプロジェクト内資産GUID | ' || (select count(*) from {{ ref('mart_assets') }})::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| 選択可能なアバター・衣装 | ' || (select count from {{ ref('mart_overview') }} where metric = 'product_readiness' and category = 'selectable')::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| UnityPackage / Prefab待ち | ' || (select count from {{ ref('mart_overview') }} where metric = 'product_readiness' and category = 'package_or_prefab_wait')::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| 現在リクエスト (Selection) | ' || (select count(*) from request_pages)::varchar || ' | [Wiki索引](wiki/index.md) |' || chr(10) ||
@@ -469,12 +506,50 @@ select
     'sources:' || chr(10) ||
     '  - id: ''products''' || chr(10) ||
     '    resource: ''kaihen://duckdb/mart_products''' || chr(10) ||
+    '  - id: ''assets''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_assets''' || chr(10) ||
     'generated:' || chr(10) ||
     '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
     coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
     '---' || chr(10) || chr(10) ||
     '# 保存済みアセット・Prefab台帳' || chr(10) || chr(10) ||
     '[トップ](../index.md) · [Wiki索引](index.md) · [組み合わせ探索](combinations.md)' || chr(10) || chr(10) ||
+    '## Unity プロジェクト内資産 (`mart_assets`)' || chr(10) || chr(10) ||
+    '| 来歴区分 (`origin_kind`) | 資産GUID数 | 依存欠損あり | スクリプト欠損あり |' || chr(10) ||
+    '| --- | ---: | ---: | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || origin_kind || '` | ' || asset_count::varchar || ' | ' || missing_dep_assets::varchar || ' | ' || missing_script_assets::varchar || ' |',
+            chr(10) order by asset_count desc, origin_kind
+        )
+        from asset_origin_rows
+    ), '| - | 0 | 0 | 0 |') || chr(10) || chr(10) ||
+    '<details><summary>導入済み VPM / PackageCache 来歴一覧</summary>' || chr(10) || chr(10) ||
+    '| 取得範囲 | パッケージ名 | バージョン | 資産数 |' || chr(10) ||
+    '| --- | --- | --- | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || source_scope || '` | `' || package_name || '` | `' || package_version || '` | ' || asset_count::varchar || ' |',
+            chr(10) order by source_scope, package_name, package_version
+        )
+        from asset_package_rows
+    ), '| - | - | - | 0 |') || chr(10) || chr(10) ||
+    '</details>' || chr(10) || chr(10) ||
+    '<details><summary>依存欠損・GUIDパス相違のあるプロジェクト資産</summary>' || chr(10) || chr(10) ||
+    '| GUID | パス | 種別 | 来歴 | 欠損GUID / BOOTH解決候補 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || g.asset_guid || '`' ||
+            ' | ' || {{ vault_code_span('g.asset_path') }} ||
+            ' | `' || coalesce(nullif(g.asset_type, ''), '-') || '`' ||
+            ' | ' || {{ vault_table_cell('g.provenance_summary') }} ||
+            ' | ' || {{ vault_table_cell("'欠損 ' || len(g.missing_dependency_guids)::varchar || '件 (BOOTH候補 ' || len(g.resolvable_from_booth_guids)::varchar || '件)' || case when len(g.guid_path_mismatch_packages) > 0 then ' / パス相違 ' || len(g.guid_path_mismatch_packages)::varchar || '件' else '' end") }} || ' |',
+            chr(10) order by g.asset_path, g.asset_guid
+        )
+        from asset_gap_rows g
+    ), '| - | 欠損・パス相違のある資産はありません | - | - | - |') || chr(10) || chr(10) ||
+    '</details>' || chr(10) || chr(10) ||
     '## 役割別サマリー' || chr(10) || chr(10) ||
     '| 役割 | 商品数 | パッケージ数 | 検出Prefab数 |' || chr(10) ||
     '| --- | ---: | ---: | ---: |' || chr(10) ||
@@ -717,10 +792,40 @@ select
             ' · 発生回数: **' || coalesce(i.occurrences, 0)::varchar || '回**' ||
             ' · 初回/最終: `' || coalesce(nullif(i.first_seen::varchar, ''), '-') || '` 〜 `' || coalesce(nullif(i.last_seen::varchar, ''), '-') || '`' || chr(10) ||
             '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }} || chr(10) ||
+            case when nullif(trim(coalesce(i.resume_condition, '')), '') is not null
+                then '- **再開条件**: ' || {{ vault_table_cell(vault_scrub_ids('i.resume_condition')) }} || chr(10)
+                else '' end ||
             '<details><summary>診断詳細</summary>' || chr(10) || chr(10) ||
             '- 問題キー: `' || i.issue_id || '` · エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '` · Target GUID: `' || coalesce(nullif(i.target_guid, ''), '-') || '`' || chr(10) ||
-            '- 選択ID: `' || coalesce(nullif(i.selection_id, ''), '-') || '`' || chr(10) || chr(10) ||
+            '- 選択ID: `' || coalesce(nullif(i.selection_id, ''), '-') || '`' ||
+            case when nullif(trim(coalesce(i.condition_hash, '')), '') is not null
+                then ' · 条件ハッシュ: `' || substr(i.condition_hash, 1, 12) || '`'
+                else '' end || chr(10) || chr(10) ||
             {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_detail, ''), '診断詳細なし')")) }} || chr(10) || chr(10) ||
+            case when coalesce(len(i.missing_prerequisites), 0) > 0 then
+                '- **不足前提条件**:' || chr(10) || coalesce((
+                    select string_agg(
+                        '  - `' || coalesce(nullif(mp.kind, ''), 'prerequisite') || '` (`' || coalesce(nullif(mp.target, ''), '-') || '`): ' ||
+                        {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(mp.summary, ''), '-')")) }} ||
+                        case when coalesce(len(mp.referrers), 0) > 0
+                            then ' <- 参照元: `' || array_to_string(mp.referrers, '`, `') || '`'
+                            else '' end,
+                        chr(10)
+                    )
+                    from unnest(i.missing_prerequisites) as mp_t(mp)
+                ), '') || chr(10)
+            else '' end ||
+            case when coalesce(len(i.referenced_by), 0) > 0 then
+                '- **欠損・衝突GUIDと全参照元**:' || chr(10) || coalesce((
+                    select string_agg(
+                        '  - `' || rb.guid || '` <- `' || coalesce(nullif(array_to_string(rb.referrers, '`, `'), ''), '-') || '`',
+                        chr(10) order by rb.guid
+                    )
+                    from unnest(i.referenced_by) as rb_t(rb)
+                ), '') || chr(10)
+            when coalesce(len(i.missing_guids), 0) > 0 then
+                '- **対象GUID一覧**: `' || array_to_string(i.missing_guids, '`, `') || '`' || chr(10)
+            else '' end ||
             case when nullif(trim(coalesce(i.cause, '')), '') is not null
                 then '- **原因**: ' || {{ vault_table_cell(vault_scrub_ids('i.cause')) }} || chr(10)
                 else '' end ||
