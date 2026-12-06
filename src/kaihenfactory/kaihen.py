@@ -17,12 +17,15 @@ from unitypackage import (
     MissingDependencies,
     fail_walk,
     hash_file,
+    import_mochifitter_packages,
     import_prefabs,
     installed,
+    is_mochifitter_package,
     list_prefabs,
     no_links,
     safe,
     scan_unity_assets,
+    stage_prefab_inspection_closures,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -247,6 +250,7 @@ def product_rows(booth, sources):
                             and isinstance(prefabs, list) and isinstance(package.get("assets"), list) and not package.get("inspection_error")
                             and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
                                     and "preview_png" in p and "role_hint" in p
+                                    and "has_mesh_hint" in p and "has_ma_or_vf_hint" in p
                                     and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
                                     for p in prefabs)):
                         by_hash[digest] = (prefabs, package["assets"])
@@ -493,6 +497,7 @@ def mochifitter_rows(db_dir):
             continue
         rows.append({
             "avatar_product_id": avatar_id,
+            "avatar_name": str(profile.get("avatarName") or ""),
             "profile_id": str(profile["id"]),
             "profile_version": str(profile.get("profileVersion") or ""),
             "download_product_id": download_id,
@@ -717,6 +722,280 @@ def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
     return len(catalog["products"]), len(files)
 
 
+INSPECTOR_VERSION = 1
+
+
+def _unity_output_dir_files(unity, selection_id):
+    short_id = selection_id[:8]
+    roots = [safe(unity, f"Assets/KaihenFactory/Materials/{selection_id}")]
+    for base_rel in ("Assets/OutfitRetargetingSystem", "Assets/OutfitRetargetingSystem/Outputs"):
+        mf_out = safe(unity, base_rel)
+        if mf_out.is_dir() and no_links(mf_out):
+            for entry in mf_out.iterdir():
+                if entry.is_dir() and (entry.name == f"Kaihen_{short_id}" or entry.name.startswith(f"Kaihen_{short_id}_")):
+                    roots.append(entry)
+    rels = []
+    for root_dir in roots:
+        if not root_dir.is_dir() or not no_links(root_dir):
+            continue
+        for directory, dirs, names in os.walk(root_dir, onerror=fail_walk):
+            parent = Path(directory)
+            for name in dirs + names:
+                p = parent / name
+                if not no_links(p):
+                    raise ValueError("Link in derived output path: " + str(p))
+                rels.append(p.relative_to(unity).as_posix())
+        rels.append(root_dir.relative_to(unity).as_posix())
+        meta_file = Path(str(root_dir) + ".meta")
+        if meta_file.is_file() and no_links(meta_file):
+            rels.append(meta_file.relative_to(unity).as_posix())
+    return rels
+
+
+def sync_prefab_inspections(booth, unity, data, db_dir, sources, product_rows_list, asset_rows_list):
+    """Incrementally inspect BOOTH package and local project prefabs in Unity Batchmode."""
+    cache_path = safe(sources, "prefab_inspection_cache.json")
+    ndjson_path = safe(sources, "prefab_inspections.ndjson")
+    cached_entries = {}
+    if cache_path.is_file():
+        try:
+            cached_obj = read_json(cache_path)
+            if isinstance(cached_obj, dict) and cached_obj.get("inspector_version") == INSPECTOR_VERSION:
+                raw_entries = cached_obj.get("entries")
+                if isinstance(raw_entries, dict):
+                    cached_entries = dict(raw_entries)
+        except (OSError, json.JSONDecodeError, ValueError):
+            cached_entries = {}
+
+    targets = {}
+    for row in product_rows_list:
+        ptype = row.get("product_type") or ""
+        high_prio = ptype in ("3Dモデル（その他）", "3D小道具")
+        for pkg in row.get("packages") or []:
+            if pkg.get("inspection_error"):
+                continue
+            sha = pkg.get("sha256")
+            src = pkg.get("source")
+            if not isinstance(sha, str) or not isinstance(src, str):
+                continue
+            for pf in pkg.get("prefabs") or []:
+                guid = str(pf.get("guid") or "").lower()
+                if not re.fullmatch(r"[0-9a-f]{32}", guid):
+                    continue
+                ck = f"pkg:{sha}:{guid}"
+                prev_file = safe(sources, f"previews/{sha}/{guid}.png")
+                need_prev = not prev_file.is_file()
+                existing = targets.get(ck)
+                if existing is None:
+                    targets[ck] = {
+                        "cache_key": ck,
+                        "source_kind": "package",
+                        "source": src,
+                        "sha256": sha,
+                        "package_sha256": sha,
+                        "prefab_guid": guid,
+                        "prefab_path": pf.get("path") or "",
+                        "need_preview": need_prev,
+                        "preview_output_path": str(prev_file),
+                        "priority": 0 if (need_prev or high_prio) else 1,
+                    }
+                elif high_prio and existing["priority"] > 0:
+                    existing["priority"] = 0
+
+    for arow in asset_rows_list:
+        if arow.get("source_scope") != "assets":
+            continue
+        apath = str(arow.get("asset_path") or "")
+        if not apath.lower().endswith(".prefab") or apath.startswith("Assets/__KaihenInspect__/"):
+            continue
+        guid = str(arow.get("guid") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", guid):
+            continue
+        asha = str(arow.get("asset_sha256") or "")
+        ck = f"asset:{guid}:{asha}"
+        prev_file = safe(sources, f"previews/assets/{guid}.png")
+        targets[ck] = {
+            "cache_key": ck,
+            "source_kind": "asset",
+            "source": "assets",
+            "sha256": "",
+            "package_sha256": "",
+            "prefab_guid": guid,
+            "prefab_path": apath,
+            "need_preview": not prev_file.is_file(),
+            "preview_output_path": str(prev_file),
+            "priority": 0,
+        }
+
+    pending = []
+    for ck, item in targets.items():
+        cached = cached_entries.get(ck)
+        if not isinstance(cached, dict):
+            pending.append(item)
+            continue
+        err_str = cached.get("error") or ""
+        if err_str and not err_str.startswith("Prefab not found"):
+            pending.append(item)
+            continue
+        if item["need_preview"] and not cached.get("preview_png") and cached.get("preview_source") == "none" and not cached.get("preview_reason"):
+            pending.append(item)
+            continue
+        if cached.get("preview_png") and not Path(item["preview_output_path"]).is_file():
+            pending.append(item)
+            continue
+
+    if pending:
+        if (unity / "Temp/UnityLockfile").exists():
+            print("KAIHEN_PROGRESS: Unity起動中のため未検査PrefabのUnity解析をスキップします", flush=True)
+        else:
+            deploy(unity, data)
+            exe = editor(unity)
+            asset_pending = [t for t in pending if t["source_kind"] == "asset"]
+            pkg_pending = [t for t in pending if t["source_kind"] == "package"]
+            by_pkg = {}
+            for t in pkg_pending:
+                by_pkg.setdefault((t["priority"], t["source"], t["sha256"]), []).append(t)
+
+            batches = []
+            if asset_pending:
+                batches.append((list(asset_pending), []))
+            cur_pkgs = []
+            cur_prefab_cnt = 0
+            cur_pkg_cnt = 0
+            for key in sorted(by_pkg):
+                group = by_pkg[key]
+                if cur_pkgs and (cur_pkg_cnt >= 15 or cur_prefab_cnt + len(group) > 100):
+                    batches.append(([], cur_pkgs))
+                    cur_pkgs = []
+                    cur_prefab_cnt = 0
+                    cur_pkg_cnt = 0
+                cur_pkgs.extend(group)
+                cur_pkg_cnt += 1
+                cur_prefab_cnt += len(group)
+            if cur_pkgs:
+                batches.append(([], cur_pkgs))
+
+            inspect_req_path = safe(data, "inspect-request.json")
+            inspect_res_path = safe(data, "inspect-result.json")
+            inspect_logs = safe(db_dir, "logs")
+            inspect_logs.mkdir(parents=True, exist_ok=True)
+            total = len(batches)
+            abort_batches = False
+            for b_idx, (b_assets, b_pkgs) in enumerate(batches, 1):
+                if abort_batches:
+                    break
+                print(
+                    f"KAIHEN_PROGRESS: UnityでPrefab構造・サムネイルを検査中 ({b_idx}/{total}: "
+                    f"Assets {len(b_assets)}件 / BOOTH {len(b_pkgs)}件)",
+                    flush=True,
+                )
+                try:
+                    with stage_prefab_inspection_closures(booth, unity, b_pkgs) as staged_map:
+                        send_targets = []
+                        missing_stage = []
+                        for item in b_assets:
+                            send_targets.append({
+                                "cache_key": item["cache_key"],
+                                "source_kind": "asset",
+                                "package_sha256": "",
+                                "prefab_guid": item["prefab_guid"],
+                                "prefab_path": item["prefab_path"],
+                                "asset_path": item["prefab_path"],
+                                "preview_output_path": item["preview_output_path"],
+                                "need_preview": item["need_preview"],
+                            })
+                        for item in b_pkgs:
+                            staged_rel = staged_map.get(item["cache_key"])
+                            if not staged_rel:
+                                missing_stage.append(item)
+                                continue
+                            send_targets.append({
+                                "cache_key": item["cache_key"],
+                                "source_kind": "package",
+                                "package_sha256": item["package_sha256"],
+                                "prefab_guid": item["prefab_guid"],
+                                "prefab_path": item["prefab_path"],
+                                "asset_path": staged_rel,
+                                "preview_output_path": item["preview_output_path"],
+                                "need_preview": item["need_preview"],
+                            })
+                        for item in missing_stage:
+                            cached_entries[item["cache_key"]] = {
+                                "cache_key": item["cache_key"],
+                                "source_kind": "package",
+                                "package_sha256": item["package_sha256"],
+                                "prefab_guid": item["prefab_guid"],
+                                "prefab_path": item["prefab_path"],
+                                "prefab_asset_type": "",
+                                "has_avatar_descriptor": False,
+                                "has_pipeline_manager": False,
+                                "has_animator": False,
+                                "is_humanoid": False,
+                                "has_skinned_mesh": False,
+                                "has_mesh_renderer": False,
+                                "has_modular_avatar": False,
+                                "has_vrcfury": False,
+                                "preview_png": False,
+                                "missing_scripts": 0,
+                                "preview_source": "none",
+                                "preview_reason": "検査用ステージング対象外のPrefabです",
+                                "error": "staging_skipped",
+                                "source_prefab_chain": [],
+                                "nested_prefabs": [],
+                                "blendshapes": [],
+                                "materials": [],
+                                "attachable_paths": [],
+                            }
+                        if send_targets:
+                            need_gpu = any(t["need_preview"] for t in send_targets)
+                            save(inspect_req_path, {"targets": send_targets})
+                            inspect_res_path.unlink(missing_ok=True)
+                            inspect_log = safe(inspect_logs, "unity-inspect.log")
+                            cmd = [str(exe), "-batchmode"]
+                            if not need_gpu:
+                                cmd.append("-nographics")
+                            cmd.extend([
+                                "-projectPath", str(unity),
+                                "-executeMethod", "KaihenFactory.Batch.InspectPrefabs",
+                                "-quit",
+                                "-logFile", str(inspect_log),
+                            ])
+                            proc = subprocess.run(
+                                cmd,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=600,
+                            )
+                            if proc.returncode == 0 and inspect_res_path.is_file():
+                                res_obj = read_json(inspect_res_path)
+                                for entry in res_obj.get("items") or []:
+                                    ck = entry.get("cache_key")
+                                    if ck:
+                                        cached_entries[ck] = entry
+                                save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
+                            else:
+                                log_text = inspect_log.read_text(encoding="utf-8", errors="replace") if inspect_log.is_file() else ""
+                                if "Scripts have compiler errors." in log_text or "No valid Unity Editor license" in log_text:
+                                    abort_batches = True
+                                print(
+                                    f"Prefab詳細検査バッチ {b_idx}/{total} が終了コード {proc.returncode} で停止しました（ログ: {inspect_log}）",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    print(f"Prefab詳細検査バッチ {b_idx}/{total} エラー: {exc}", file=sys.stderr, flush=True)
+            save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
+
+    active_rows = [
+        cached_entries[ck]
+        for ck in sorted(targets)
+        if ck in cached_entries
+    ]
+    return str(ndjson_path), ndjson(ndjson_path, active_rows)
+
+
 def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         from concurrent.futures import ThreadPoolExecutor
         print(f"KAIHEN_PROGRESS: DB保存先を準備中: {db_dir}", flush=True)
@@ -731,7 +1010,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             save(owner, {"unity_project_root": str(unity)})
         db_path = safe(db_dir, "kaihen.duckdb")
         sources = safe(db_dir, "sources")
-        for name in ("products", "assets", "requests", "results", "events"):
+        for name in ("products", "assets", "requests", "results", "events", "prefab_inspections"):
             safe(sources, name + ".ndjson")
         print(f"Unity: {unity}\nDuckDB: {db_path}\nVault: {target}", flush=True)
         local = unity / ".kaihenfactory"
@@ -759,10 +1038,13 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                 free_job = pool.submit(boothitemmanager_free_rows, db_dir)
             history_job = pool.submit(extract_history)
             asset_job = pool.submit(
-                extract, "assets", scan_unity_assets(unity, safe(sources, "assets.ndjson"))
+                lambda: list(scan_unity_assets(unity, safe(sources, "assets.ndjson")))
             )
-            product_hash = extract("products", product_rows(booth, sources))
-            source_hashes = [product_hash, asset_job.result(), *history_job.result()]
+            product_rows_list = list(product_rows(booth, sources))
+            asset_rows_list = asset_job.result()
+            product_hash = extract("products", product_rows_list)
+            asset_hash = extract("assets", asset_rows_list)
+            source_hashes = [product_hash, asset_hash, *history_job.result()]
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
@@ -772,6 +1054,10 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                                  profile_error, free_catalog_error,
                                  [extract("mochifitter_profiles", profiles),
                                   extract("free_candidates", free_rows)])
+        inspection_hash = sync_prefab_inspections(
+            booth, unity, data, db_dir, sources, product_rows_list, asset_rows_list
+        )
+        source_hashes.append(inspection_hash)
         dictionary, dictionary_error, compatibility_error, profile_error, free_catalog_error, public_hashes = public_inputs
         source_hashes.extend(public_hashes)
         if profile_error:
@@ -838,9 +1124,19 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.stg_mochifitter__profiles m
                     order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"""),
                 ("outfit_suggestions", """select avatar_product_key, item_product_key,
-                    bool_or(used_before) as used_before, count(*) as prefab_count
+                    bool_or(used_before) as used_before, count(*) as prefab_count,
+                    min(case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as tier_rank,
+                    arg_min(compatibility_tier, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as compatibility_tier,
+                    arg_min(compatibility_label, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as compatibility_label,
+                    arg_min(fit_mode, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as fit_mode,
+                    arg_min(source_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as source_character,
+                    arg_min(target_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as target_character,
+                    arg_min(profile_id, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as profile_id,
+                    arg_min(evidence, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as evidence,
+                    bool_or(coalesce(mochifitter_profiles_owned, false)) as mochifitter_profiles_owned,
+                    bool_or(coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) as mochifitter_profiles_free
                     from main.mart_combinations group by avatar_product_key, item_product_key
-                    order by avatar_product_key, used_before, item_product_key"""),
+                    order by avatar_product_key, tier_rank, used_before desc, item_product_key"""),
                 ("free_booth_candidates", """select product_id, title, category, selection_role,
                     discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
                     matched_avatar_keys, matched_avatar_names, matched_count
@@ -924,21 +1220,24 @@ VPM_REPOSITORIES = (
     "https://vpm.limitex.dev/index.json",
     "https://azukimochi.github.io/vpm-repos/index.json",
     "https://vpm.narazaka.net/index.json",
+    "https://vcc.vrcfury.com/",
+    "https://suzuryg.github.io/vpm-repos/vpm.json",
+    "https://kurotu.github.io/vpm-repos/vpm.json",
 )
 
 
-def vrc_get(unity, *args):
+def vrc_get(unity, *args, check=True):
     try:
         result = subprocess.run(["vrc-get", *args], cwd=unity, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace")
     except FileNotFoundError as exc:
         raise RuntimeError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal") from exc
-    if result.returncode:
+    if check and result.returncode:
         details = " / ".join(line.strip() for line in result.stdout.splitlines() if line.strip())[-2000:]
         raise RuntimeError(f"vrc-get {' '.join(args)} 失敗（終了コード {result.returncode}）: "
                            f"{details or '診断出力なし'}")
-    return result.stdout
+    return result.stdout if check else (result.returncode, result.stdout)
 
 
 def resolve_vpm(unity):
@@ -955,10 +1254,17 @@ def resolve_vpm(unity):
     if not marker.is_file() or not read_json(marker).get("template"):
         raise ValueError("管理外のプロジェクトはVPMで依存を準備してください: " + ", ".join(missing))
     print("KAIHEN_PROGRESS: VPM依存を準備中: " + ", ".join(missing), flush=True)
-    registered = vrc_get(unity, "repo", "list")
+    registered_rc, registered = vrc_get(unity, "repo", "list", check=False)
+    if registered_rc and not registered.strip():
+        raise RuntimeError("vrc-get repo list failed")
     for url in VPM_REPOSITORIES:
-        if f"(from {url})" not in registered:
-            print(vrc_get(unity, "repo", "add", url), flush=True)
+        norm = url.rstrip("/")
+        if f"(from {norm})" not in registered and f"(from {norm}/)" not in registered:
+            rc, out = vrc_get(unity, "repo", "add", url, check=False)
+            if rc and "already repository added" not in out:
+                raise RuntimeError(f"vrc-get repo add {url} 失敗: {out.strip()}")
+            if out.strip():
+                print(out.strip(), flush=True)
 
     # A bare VPM project dependency version means >=, not exact.
     locked = manifest.get("locked", {})
@@ -981,7 +1287,12 @@ def resolve_vpm(unity):
                    else "install")
         print(vrc_get(unity, command, name, version, "--yes"), flush=True)
     if vpm_missing(unity, expected, read_json(manifest_path)):
-        print(vrc_get(unity, "resolve"), flush=True)
+        rc, out = vrc_get(unity, "resolve", check=False)
+        if rc:
+            # Dead third-party repos can break remote metadata refresh; retry using local repo cache if present.
+            print(vrc_get(unity, "resolve", "--no-update"), flush=True)
+        elif out.strip():
+            print(out.strip(), flush=True)
         if missing := vpm_missing(unity, expected, read_json(manifest_path)):
             raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
 
@@ -1129,19 +1440,42 @@ def _validate_overrides(raw):
     return validated
 
 
+def _norm_char_key(value):
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
 def job_for(row, attempt, blueprint_id=None):
     import math
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
         raise ValueError("Invalid item list")
+    raw_fit_mode = row.get("fit_mode")
+    fit_mode = "native" if raw_fit_mode is None or raw_fit_mode == "" else str(raw_fit_mode).strip().lower()
+    if fit_mode not in ("native", "mochifitter"):
+        raise ValueError(f"Unsupported fit_mode: {fit_mode!r}")
+    source_character = str(row.get("source_character") or "").strip()
+    target_character = str(row.get("target_character") or "").strip()
+    profile_id = str(row.get("profile_id") or "").strip()
+
     avatar_only = (not items and row.get("compatibility_source") == "avatar_only"
                    and row.get("compatibility_confirmed") is False)
+    if avatar_only and fit_mode != "native":
+        raise ValueError("MochiFitter requires at least one outfit item")
     if items and (row.get("compatibility_confirmed") is not True
-                  or row.get("compatibility_source") not in ("manual", "previous_upload")):
+                  or row.get("compatibility_source") not in ("manual", "previous_upload", "mochifitter")):
         raise CompatibilityUnconfirmed(
             "この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください"
         )
+    if fit_mode == "mochifitter":
+        if not source_character or not target_character:
+            raise ValueError("MochiFitter fit_mode requires non-empty source_character and target_character")
+        if row.get("compatibility_source") not in ("mochifitter", "manual", "previous_upload"):
+            raise ValueError("Invalid compatibility_source for MochiFitter request")
+    elif row.get("compatibility_source") == "mochifitter":
+        raise ValueError("compatibility_source='mochifitter' requires fit_mode='mochifitter'")
     platforms = row.get("platforms")
     if (not isinstance(platforms, list) or not platforms
             or any(p not in ("windows", "quest", "ios") for p in platforms)
@@ -1190,6 +1524,8 @@ def job_for(row, attempt, blueprint_id=None):
     return {**attempt, "avatar_name": row["avatar_name"],
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "platforms": platforms, "blueprint_id": blueprint_id,
+            "fit_mode": fit_mode, "source_character": source_character,
+            "target_character": target_character, "profile_id": profile_id,
             "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
             "item_removals": item_removals, "overrides": overrides,
             "has_floor_adjust_offset": has_floor_offset, "floor_adjust_offset": floor_offset}
@@ -1323,19 +1659,150 @@ def mark_checkpoint_import_complete(cp_dir):
     save(manifest_path, manifest)
 
 
-def _unity_material_dir_files(unity, selection_id):
-    mat_dir = safe(unity, f"Assets/KaihenFactory/Materials/{selection_id}")
-    if not mat_dir.is_dir() or not no_links(mat_dir):
+def resolve_mochifitter_package_specs(unity, db, source_character, target_character, profile_id=None):
+    """Locate any missing MochiFitter core or profile packages among owned BOOTH assets."""
+    src_key = _norm_char_key(source_character)
+    dst_key = _norm_char_key(target_character)
+    if not src_key or not dst_key:
+        raise ImportDependencyError(
+            "MochiFitter requires valid source_character and target_character",
+            error_code="invalid_mochifitter_character",
+            resume_condition="元アバター・変換先アバターの文字キーを確認してください。",
+        )
+
+    src_cfg_re = re.compile(rf"^assets/outfitretargetingsystem/editor/config_{re.escape(src_key)}[a-z0-9_]*2template\.json$")
+    dst_cfg_re = re.compile(rf"^assets/outfitretargetingsystem/editor/config_templatel?2{re.escape(dst_key)}[a-z0-9_]*\.json$")
+    core_dll_re = re.compile(r"^assets/outfitretargetingsystem/editor/outfitretargetingsystem\.dll$")
+    core_omochi_re = re.compile(r"^assets/outfitretargetingsystem/editor/template\.omochi$")
+    core_exe_re = re.compile(r"^assets/outfitretargetingsystem/(?:supermochifitter/)?editor/outfitretargetingsystem\.exe$")
+
+    ors_dir = unity / "Assets/OutfitRetargetingSystem"
+    local_paths = set()
+    if ors_dir.is_dir():
+        for root_dir, _, names in os.walk(ors_dir, onerror=fail_walk):
+            rp = Path(root_dir)
+            for name in names:
+                p = rp / name
+                if no_links(p) and p.is_file():
+                    local_paths.add(p.relative_to(unity).as_posix().lower())
+
+    have_core = (
+        any(core_dll_re.match(p) for p in local_paths)
+        and any(core_omochi_re.match(p) for p in local_paths)
+        and any(core_exe_re.match(p) for p in local_paths)
+    )
+    have_src = any(src_cfg_re.match(p) for p in local_paths)
+    have_dst = any(dst_cfg_re.match(p) for p in local_paths)
+    if have_core and have_src and have_dst:
         return []
-    rels = []
-    for directory, dirs, names in os.walk(mat_dir, onerror=fail_walk):
-        parent = Path(directory)
-        for name in dirs + names:
-            p = parent / name
-            if not no_links(p):
-                raise ValueError("Link in derived materials path")
-            rels.append(p.relative_to(unity).as_posix())
-    return rels
+
+    rows = db.execute("""
+        select pkg.source, pkg.sha256, [lower(coalesce(a.path, '')) for a in coalesce(pkg.assets, [])]
+        from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg)
+        where p.saved is true and pkg.inspection_error is null
+        order by pkg.source desc, pkg.sha256
+    """).fetchall()
+
+    candidates = []
+    for pkg_source, pkg_sha, asset_paths in rows:
+        path_set = [p for p in (asset_paths or []) if p]
+        if is_mochifitter_package(path_set):
+            candidates.append((pkg_source, pkg_sha, path_set))
+
+    selected = []
+    seen_sha = set()
+
+    def pick(predicate):
+        for pkg_source, pkg_sha, path_set in candidates:
+            if predicate(path_set):
+                if pkg_sha not in seen_sha:
+                    seen_sha.add(pkg_sha)
+                    selected.append((pkg_source, pkg_sha))
+                return True
+        return False
+
+    missing_items = []
+    if not have_core:
+        if not pick(lambda ps: any(core_dll_re.match(p) for p in ps)
+                    and any(core_omochi_re.match(p) for p in ps)
+                    and any(core_exe_re.match(p) for p in ps)):
+            missing_items.append({
+                "kind": "mochifitter_core",
+                "target": "Assets/OutfitRetargetingSystem",
+                "summary": "MochiFitter本体（OutfitRetargetingSystem.dll / .exe / Template.omochi）がUnityにも所持BOOTH商品にもありません",
+                "referrers": [],
+            })
+    if not have_src:
+        # Prefer standard non-FC profile first when multiple exist for the same base character.
+        src_matched = (
+            pick(lambda ps: any(src_cfg_re.match(p) and "fc" not in Path(p).name for p in ps))
+            or pick(lambda ps: any(src_cfg_re.match(p) for p in ps))
+        )
+        if not src_matched:
+            missing_items.append({
+                "kind": "mochifitter_source_profile",
+                "target": f"config_{src_key}*2template.json",
+                "summary": f"MochiFitter元キャラ設定 ({source_character} -> Template) がUnityにも所持BOOTH商品にもありません",
+                "referrers": [],
+            })
+    if not have_dst:
+        dst_matched = (
+            pick(lambda ps: any(dst_cfg_re.match(p) and "fc" not in Path(p).name for p in ps))
+            or pick(lambda ps: any(dst_cfg_re.match(p) for p in ps))
+        )
+        if not dst_matched:
+            missing_items.append({
+                "kind": "mochifitter_target_profile",
+                "target": f"config_template2{dst_key}.json",
+                "summary": f"MochiFitter変換先キャラ設定 (Template -> {target_character}) がUnityにも所持BOOTH商品にもありません",
+                "referrers": [],
+            })
+
+    if missing_items:
+        raise ImportDependencyError(
+            "; ".join(m["summary"] for m in missing_items),
+            error_code="missing_mochifitter_profile",
+            missing_prerequisites=missing_items,
+            resume_condition="必要なMochiFitter本体・変換プロファイルをBOOTHから取得・保存したうえで「カタログ更新」後に再実行してください。",
+        )
+    return selected
+
+
+def run_check_setup(unity, data, *, fix=False):
+    """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, and MochiFitter readiness."""
+    expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
+    expected = {"com.vrchat.base": expected["com.vrchat.avatars"], **expected}
+    manifest_path = safe(unity, "Packages/vpm-manifest.json")
+    manifest = read_json(manifest_path) if manifest_path.is_file() else {}
+    if fix:
+        deploy(unity, data)
+        manifest = read_json(manifest_path) if manifest_path.is_file() else {}
+    missing = vpm_missing(unity, expected, manifest)
+    try:
+        ed_path = str(editor(unity))
+        ed_error = None
+    except (OSError, ValueError) as exc:
+        ed_path = None
+        ed_error = str(exc)
+    ors_ed = unity / "Assets/OutfitRetargetingSystem/Editor"
+    mf_core = (
+        (ors_ed / "OutfitRetargetingSystem.dll").is_file()
+        and (ors_ed / "Template.omochi").is_file()
+        and ((unity / "Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/OutfitRetargetingSystem.exe").is_file()
+             or (ors_ed / "OutfitRetargetingSystem.exe").is_file())
+    )
+    status = {
+        "unity_project": str(unity),
+        "unity_editor": ed_path,
+        "unity_editor_error": ed_error,
+        "vpm_repositories": list(VPM_REPOSITORIES),
+        "vpm_missing": missing,
+        "vpm_ok": len(missing) == 0,
+        "mochifitter_core_installed": mf_core,
+        "ok": len(missing) == 0 and ed_error is None,
+    }
+    print(json.dumps(status, ensure_ascii=False, indent=2), flush=True)
+    return status["ok"]
 
 
 def record_checkpoint_failure_snapshot(unity, cp_dir):
@@ -1344,7 +1811,7 @@ def record_checkpoint_failure_snapshot(unity, cp_dir):
         return
     manifest = read_json(manifest_path)
     tracked = {entry["relative_path"] for entry in manifest.get("entries", [])}
-    tracked.update(_unity_material_dir_files(unity, manifest["selection_id"]))
+    tracked.update(_unity_output_dir_files(unity, manifest["selection_id"]))
     manifest["failure_snapshot"] = {
         rel: _entry_disk_state(unity, rel) for rel in sorted(tracked)
     }
@@ -1440,7 +1907,7 @@ def restore_checkpoint(
     if allow_unity_rollback:
         scopes.add("unity_output")
 
-    # Remove incomplete derived materials directory created during an unfinished Unity run.
+    # Remove incomplete derived materials and MochiFitter outputs created during an unfinished Unity run.
     if "unity_output" in scopes:
         mat_entry = next(
             (e for e in manifest.get("entries", [])
@@ -1449,7 +1916,7 @@ def restore_checkpoint(
             None,
         )
         if mat_entry is not None and not mat_entry.get("existed_before"):
-            mat_rels = _unity_material_dir_files(unity, manifest["selection_id"])
+            mat_rels = _unity_output_dir_files(unity, manifest["selection_id"])
             for rel in sorted(mat_rels, key=lambda p: (len(Path(p).parts), p), reverse=True):
                 p = safe(unity, rel)
                 if p.is_file():
@@ -1751,6 +2218,7 @@ def run(
     *,
     db_dir=None,
     lookup_existing_provenance=None,
+    lookup_mochifitter=None,
 ):
     import datetime as dt
     active = safe(data, "active-attempt.json")
@@ -2007,6 +2475,30 @@ def run(
                     })
                 create_checkpoint(unity, cp_dir, attempt, "import", targets)
 
+            if job.get("fit_mode") == "mochifitter" and lookup_mochifitter is not None:
+                mf_specs = lookup_mochifitter(
+                    job.get("source_character", ""),
+                    job.get("target_character", ""),
+                    job.get("profile_id"),
+                )
+                if mf_specs:
+                    print(
+                        "KAIHEN_PROGRESS: MochiFitter変換設定・本体を安全取り込み中: "
+                        + ", ".join(src for src, _ in mf_specs),
+                        flush=True,
+                    )
+                    mf_warnings = import_mochifitter_packages(
+                        booth,
+                        unity,
+                        data,
+                        mf_specs,
+                        lookup_dependencies,
+                        before_write=snapshot_import_plan,
+                        lookup_existing_provenance=lookup_existing_provenance,
+                    )
+                    for warning in mf_warnings:
+                        record_import_warning(attempt, warning)
+
             import_warnings = import_prefabs(
                 booth,
                 unity,
@@ -2043,6 +2535,13 @@ def run(
                 {"relative_path": cau, "is_dir": False},
                 {"relative_path": cau + ".meta", "is_dir": False},
             ]
+            if job.get("fit_mode") == "mochifitter":
+                unity_targets.extend([
+                    {"relative_path": "Assets/OutfitRetargetingSystem", "is_dir": True},
+                    {"relative_path": "Assets/OutfitRetargetingSystem.meta", "is_dir": False},
+                    {"relative_path": "Assets/OutfitRetargetingSystem/Outputs", "is_dir": True},
+                    {"relative_path": "Assets/OutfitRetargetingSystem/Outputs.meta", "is_dir": False},
+                ])
             create_checkpoint(unity, cp_dir, attempt, "unity_output", unity_targets)
             logs = attempt_logs(attempt)
             logs.mkdir(parents=True, exist_ok=False)
@@ -2051,9 +2550,44 @@ def run(
             # Keep each failed or interrupted attempt outside Unity's regenerable Library.
             # Launcher output also survives failures before Unity creates its own log.
             with launcher_log.open("xb") as launch:
-                subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
-                                "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
-                                "-logFile", str(unity_log)], stdout=launch, stderr=subprocess.STDOUT, check=True)
+                if job.get("fit_mode") == "mochifitter":
+                    import time
+                    cmd = [str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
+                           "-executeMethod", "KaihenFactory.Batch.Run", "-logFile", str(unity_log)]
+                    proc = subprocess.Popen(cmd, stdout=launch, stderr=subprocess.STDOUT)
+                    deadline = time.monotonic() + 360.0
+                    aborted_reason = None
+                    while proc.poll() is None:
+                        if time.monotonic() > deadline:
+                            aborted_reason = "Unity Batchmode MochiFitter timed out (360s)"
+                            break
+                        if unity_log.is_file():
+                            try:
+                                text = unity_log.read_text(encoding="utf-8", errors="replace")
+                                if ("Scripts have compiler errors." in text
+                                        or "Aborting batchmode due to" in text
+                                        or "executeMethod method 'KaihenFactory.Batch.Run'" in text):
+                                    time.sleep(1.5)
+                                    if proc.poll() is None:
+                                        aborted_reason = "Unity Batchmode aborted during MochiFitter launch"
+                                    break
+                            except OSError:
+                                pass
+                        time.sleep(0.5)
+                    if aborted_reason is not None and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait()
+                        raise RuntimeError(aborted_reason)
+                    if proc.returncode:
+                        raise subprocess.CalledProcessError(proc.returncode, cmd)
+                else:
+                    subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
+                                    "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
+                                    "-logFile", str(unity_log)], stdout=launch, stderr=subprocess.STDOUT, check=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
@@ -2179,12 +2713,20 @@ if __name__ == "__main__":
                 "Usage: kaihen.py <command> [options]\n"
                 "Commands:\n"
                 "  refresh-catalog                 Refresh the local catalog and Vault\n"
+                "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
                 "  create-avatar [--review]        Create saved avatar modifications\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "Options:\n"
                 "  -h, --help                      Show this help without changing local data"
             )
             raise SystemExit(0)
+        if args in (["check-setup"], ["check-setup", "--fix"]):
+            _, unity, _, _ = paths(create=False)
+            data = safe(unity, "Library/KaihenFactory")
+            data.mkdir(parents=True, exist_ok=True)
+            with writer_lock(safe(data, "writer.lock")):
+                ok = run_check_setup(unity, data, fix=("--fix" in args))
+            raise SystemExit(0 if ok else 2)
         review = args == ["create-avatar", "--review"]
         if review:
             args = ["create-avatar"]
@@ -2253,6 +2795,8 @@ if __name__ == "__main__":
                         if len(targets) != 1 or targets[0][1] != 1:
                             raise ValueError("Update target is unconfirmed, stale or has conflicting reservations")
                         return targets[0][0]
+                    def lookup_mochifitter(src_char, dst_char, profile_id=None):
+                        return resolve_mochifitter_package_specs(unity, db, src_char, dst_char, profile_id)
                     ok = run(
                         booth,
                         unity,
@@ -2262,6 +2806,7 @@ if __name__ == "__main__":
                         lookup_update,
                         db_dir=db_dir,
                         lookup_existing_provenance=lookup_existing_provenance,
+                        lookup_mochifitter=lookup_mochifitter,
                     )
             refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():

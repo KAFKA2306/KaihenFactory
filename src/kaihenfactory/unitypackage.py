@@ -8,7 +8,7 @@ import shutil
 import tarfile
 import tempfile
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
 SCRIPT_GUID = re.compile(
@@ -23,6 +23,45 @@ YAML = {".prefab", ".mat", ".asset", ".anim", ".controller", ".overridecontrolle
 MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif",
          ".tiff", ".fbx", ".obj", ".wav", ".ogg", ".mp3"}
 SAFE_RAW = MEDIA | {".shader"}
+MOCHIFITTER_ROOT = "assets/outfitretargetingsystem/"
+MOCHIFITTER_RAW = {
+    ".cs", ".dll", ".exe", ".py", ".omochi", ".json", ".npz",
+    ".blend", ".dylib", ".txt", ".md", ".pyc",
+}
+MOCHIFITTER_EXACT_NOEXT = {
+    "assets/outfitretargetingsystem/supermochifitter/editor/linux-x64/outfitretargetingsystem",
+    "assets/outfitretargetingsystem/supermochifitter/editor/mac-arm64/outfitretargetingsystem",
+}
+_MOCHIFITTER_MARKERS = re.compile(
+    r"^assets/outfitretargetingsystem/editor/(?:"
+    r"outfitretargetingsystem\.dll|outfitretargetingsettings\.cs|template\.omochi|"
+    r"(?:config|avatar_data|pose_basis|posediff)_[^/]+\.json|deformation_[^/]+\.npz)$",
+    re.I,
+)
+
+
+def is_mochifitter_package(archive_paths):
+    """Return True only when an archive looks like an authentic MochiFitter tool/profile package."""
+    has_marker = any(_MOCHIFITTER_MARKERS.match(p) for p in archive_paths)
+    if not has_marker:
+        return False
+    for p in archive_paths:
+        if p.startswith(MOCHIFITTER_ROOT):
+            continue
+        suf = Path(p).suffix.lower()
+        if suf and suf not in YAML and suf not in SAFE_RAW:
+            return False
+    return True
+
+
+def _is_allowed_mochifitter_asset(path):
+    folded = path.casefold()
+    if not folded.startswith(MOCHIFITTER_ROOT):
+        return False
+    suf = Path(folded).suffix
+    if suf in MOCHIFITTER_RAW:
+        return True
+    return folded in MOCHIFITTER_EXACT_NOEXT
 
 
 class ImportDependencyError(ValueError):
@@ -528,7 +567,7 @@ def inspect_archive(tf, *, retain_meta=True):
 
 
 def list_prefabs(package, preview_dir=None, asset_index=None):
-    previews, hints = set(), {}
+    previews, hints, mesh_hints, ma_hints = set(), {}, set(), set()
     with tarfile.open(package, "r:gz") as tf:
         entries, _, prefabs = inspect_archive(tf, retain_meta=False)
         if asset_index is not None:
@@ -540,6 +579,10 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
             if name == "asset" and member.size <= 16 * 1024 * 1024:
                 payload = read_member(tf, member)
                 if payload.startswith(b"%YAML"):
+                    if re.search(rb"(?m)^--- !u!(?:137|23)\b", payload):
+                        mesh_hints.add(guid)
+                    if b"ModularAvatar" in payload or b"VRCFury" in payload:
+                        ma_hints.add(guid)
                     # A serialized descriptor is only a candidate hint. Unity
                     # resolves inherited/stripped components and actual SDK types.
                     for block in re.split(rb"(?m)^--- !u!", payload):
@@ -572,7 +615,9 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
                         temporary.unlink(missing_ok=True)
                 previews.add(guid)
     return [{"guid": guid, "path": path, "preview_png": guid in previews,
-             "role_hint": hints.get(guid, "unknown")}
+             "role_hint": hints.get(guid, "unknown"),
+             "has_mesh_hint": guid in mesh_hints,
+             "has_ma_or_vf_hint": guid in ma_hints}
             for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
 
 
@@ -595,6 +640,160 @@ def member_hash(tf, member):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
+def _open_selected_packages(booth, stack, package_specs):
+    """Open package archives once, verify SHA-256, and detect GUID/path conflicts."""
+    archives, entries, archive_paths, entry_sources = {}, {}, {}, {}
+    mochifitter_sources = set()
+    for filename, expected in package_specs:
+        package = package_path(booth, filename)
+        pkg_source = package.relative_to(booth).as_posix()
+        if package in archives:
+            _, _, original_expected, _ = archives[package]
+            if expected != original_expected:
+                raise ValueError("Different package versions selected")
+            continue
+        stream = stack.enter_context(package.open("rb"))
+        before = os.fstat(stream.fileno())
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError("Selected BOOTH package changed; refresh and reselect")
+        stream.seek(0)
+        tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+        items, local_paths, prefabs = inspect_archive(tf)
+        if is_mochifitter_package(local_paths):
+            mochifitter_sources.add(pkg_source)
+        archives[package] = (stream, before, expected, prefabs)
+        for key, (path, meta, asset) in items.items():
+            existing = entries.get(key)
+            if existing:
+                old_path, old_meta, old_asset, old_tf = existing
+                if old_path != path or old_meta != meta or member_hash(old_tf, old_asset) != member_hash(tf, asset):
+                    raise ImportDependencyError(
+                        "Conflicting GUID across selected packages: " + path,
+                        error_code="conflicting_selected_guid",
+                        target_guid=key,
+                        missing_guids=[key],
+                        resume_condition=f"選択した複数パッケージ間でGUID {key} ({path}) の内容が衝突しています。パッケージの組み合わせを確認してください。",
+                    )
+            else:
+                if path.casefold() in archive_paths:
+                    raise ImportDependencyError(
+                        "Conflicting path across selected packages: " + path,
+                        error_code="conflicting_selected_path",
+                        resume_condition=f"選択した複数パッケージ間で出力先パス '{path}' が衝突しています。パッケージの組み合わせを確認してください。",
+                    )
+                entries[key] = (path, meta, asset, tf)
+                archive_paths[path.casefold()] = key
+                entry_sources[key] = {"source": pkg_source, "sha256": expected}
+    return archives, entries, archive_paths, entry_sources, mochifitter_sources
+
+
+def _make_dependency_resolver(
+    booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+):
+    product_roots = {package.relative_to(booth).parts[0] for package in archives}
+    supplemental = {}
+
+    def resolve_missing(guid):
+        if lookup_dependencies is None:
+            return False
+        rows = lookup_dependencies(guid)
+        preferred = [row for row in rows if row[0].split("/", 1)[0] in product_roots]
+        rows = preferred or rows
+        matches = []
+        for source, expected in rows:
+            package = package_path(booth, source)
+            if package in archives and package not in supplemental:
+                continue
+            if package not in supplemental:
+                stream = stack.enter_context(package.open("rb"))
+                before = os.fstat(stream.fileno())
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
+                stream.seek(0)
+                tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+                items, paths, prefabs = inspect_archive(tf)
+                if is_mochifitter_package(paths):
+                    mochifitter_sources.add(source)
+                archives[package] = (stream, before, expected, prefabs)
+                supplemental[package] = (items, paths, tf)
+            items, paths, tf = supplemental[package]
+            if archives[package][2] != expected or guid not in items:
+                raise ValueError("Dependency catalog no longer matches package; refresh catalog: " + source)
+            matches.append((items[guid], tf, paths, items, package, expected))
+        if not matches:
+            return False
+        item, tf, paths, items, package, expected = matches[0]
+        path, meta, asset = item
+        for other, other_tf, _, _, _, _ in matches[1:]:
+            other_path, other_meta, other_asset = other
+            if (other_path != path or other_meta != meta
+                    or member_hash(other_tf, other_asset) != member_hash(tf, asset)):
+                candidates = [
+                    {
+                        "source": cand_pkg.relative_to(booth).as_posix(),
+                        "sha256": cand_exp,
+                        "path": cand_item[0],
+                    }
+                    for cand_item, _, _, _, cand_pkg, cand_exp in matches
+                ]
+                candidate_summary = ", ".join(
+                    f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in candidates
+                )
+                raise ConflictingDependencyCandidates(
+                    f"Conflicting dependency candidates for GUID: {guid} ({candidate_summary})",
+                    error_code="conflicting_dependency_candidates",
+                    target_guid=guid,
+                    missing_guids=[guid],
+                    missing_prerequisites=[{
+                        "kind": "conflicting_dependency_candidates",
+                        "target": guid,
+                        "summary": f"GUID {guid} に内容の異なる依存パッケージ候補が {len(candidates)}件あります: {candidate_summary}",
+                        "referrers": [],
+                    }],
+                    resume_condition=f"依存GUID {guid} の候補パッケージが複数あり内容が一致しません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
+                    details={"candidates": candidates},
+                )
+        pkg_source = package.relative_to(booth).as_posix()
+
+        def include(key):
+            relative, metadata, payload = items[key]
+            existing = entries.get(key)
+            if existing:
+                old_path, old_meta, old_asset, old_tf = existing
+                if (old_path != relative or old_meta != metadata
+                        or member_hash(old_tf, old_asset) != member_hash(tf, payload)):
+                    raise ImportDependencyError(
+                        "Conflicting dependency GUID: " + key,
+                        error_code="conflicting_dependency_guid",
+                        target_guid=key,
+                        missing_guids=[key],
+                        resume_condition=f"補完パッケージのGUID {key} ({relative}) が選択済みパッケージと衝突しています。",
+                    )
+                return
+            previous = archive_paths.get(relative.casefold())
+            if previous is not None and previous != key:
+                raise ImportDependencyError(
+                    "Conflicting dependency path: " + relative,
+                    error_code="conflicting_dependency_path",
+                    target_guid=key,
+                    resume_condition=f"補完パッケージのパス '{relative}' が選択済みパッケージと衝突しています。",
+                )
+            entries[key] = (relative, metadata, payload, tf)
+            archive_paths[relative.casefold()] = key
+            entry_sources[key] = {"source": pkg_source, "sha256": expected}
+
+        include(guid)
+        for parent in Path(path).parents:
+            key = paths.get(parent.as_posix().casefold())
+            if key is not None:
+                include(key)
+        print("BOOTH dependency:", guid, "<-", pkg_source,
+              "sha256:", expected, flush=True)
+        return True
+
+    return resolve_missing
+
+
 def import_prefabs(
     booth,
     unity,
@@ -614,151 +813,21 @@ def import_prefabs(
             resume_condition="Unity Editor を閉じてから再実行してください。",
         )
     with ExitStack() as stack:
-        archives, entries, archive_paths, selected = {}, {}, {}, set()
-        entry_sources = {}
-        for filename, guid, expected in selections:
+        archives, entries, archive_paths, entry_sources, mochifitter_sources = _open_selected_packages(
+            booth, stack, [(filename, expected) for filename, _, expected in selections]
+        )
+        selected = set()
+        for filename, guid, _ in selections:
             package = package_path(booth, filename)
-            pkg_source = package.relative_to(booth).as_posix()
-            if package not in archives:
-                stream = stack.enter_context(package.open("rb"))
-                before = os.fstat(stream.fileno())
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                    raise ValueError("Selected BOOTH package changed; refresh and reselect")
-                stream.seek(0)
-                tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-                items, _, prefabs = inspect_archive(tf)
-                archives[package] = (stream, before, expected, prefabs)
-                for key, (path, meta, asset) in items.items():
-                    existing = entries.get(key)
-                    if existing:
-                        old_path, old_meta, old_asset, old_tf = existing
-                        if old_path != path or old_meta != meta or member_hash(old_tf, old_asset) != member_hash(tf, asset):
-                            raise ImportDependencyError(
-                                "Conflicting GUID across selected packages: " + path,
-                                error_code="conflicting_selected_guid",
-                                target_guid=key,
-                                missing_guids=[key],
-                                resume_condition=f"選択した複数パッケージ間でGUID {key} ({path}) の内容が衝突しています。パッケージの組み合わせを確認してください。",
-                            )
-                    else:
-                        if path.casefold() in archive_paths:
-                            raise ImportDependencyError(
-                                "Conflicting path across selected packages: " + path,
-                                error_code="conflicting_selected_path",
-                                resume_condition=f"選択した複数パッケージ間で出力先パス '{path}' が衝突しています。パッケージの組み合わせを確認してください。",
-                            )
-                        entries[key] = (path, meta, asset, tf)
-                        archive_paths[path.casefold()] = key
-                        entry_sources[key] = {"source": pkg_source, "sha256": expected}
-            _, _, original_expected, prefabs = archives[package]
-            if expected != original_expected:
-                raise ValueError("Different package versions selected")
+            _, _, _, prefabs = archives[package]
             guid = guid.lower()
             if guid not in prefabs:
                 raise ValueError("Selected GUID is not a prefab in its package")
             selected.add(guid)
-        # The synchronized DuckDB catalog identifies archives containing a GUID.
-        # Prefer explicitly selected products, and only open candidate archives.
-        product_roots = {package.relative_to(booth).parts[0] for package in archives}
-        supplemental = {}
-
-        def resolve_missing(guid):
-            if lookup_dependencies is None:
-                return False
-            rows = lookup_dependencies(guid)
-            preferred = [row for row in rows if row[0].split("/", 1)[0] in product_roots]
-            rows = preferred or rows
-            matches = []
-            for source, expected in rows:
-                package = package_path(booth, source)
-                if package in archives and package not in supplemental:
-                    continue
-                if package not in supplemental:
-                    stream = stack.enter_context(package.open("rb"))
-                    before = os.fstat(stream.fileno())
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                        raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
-                    stream.seek(0)
-                    tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-                    items, paths, prefabs = inspect_archive(tf)
-                    archives[package] = (stream, before, expected, prefabs)
-                    supplemental[package] = (items, paths, tf)
-                items, paths, tf = supplemental[package]
-                if archives[package][2] != expected or guid not in items:
-                    raise ValueError("Dependency catalog no longer matches package; refresh catalog: " + source)
-                matches.append((items[guid], tf, paths, items, package, expected))
-            if not matches:
-                return False
-            item, tf, paths, items, package, expected = matches[0]
-            path, meta, asset = item
-            for other, other_tf, _, _, _, _ in matches[1:]:
-                other_path, other_meta, other_asset = other
-                if (other_path != path or other_meta != meta
-                        or member_hash(other_tf, other_asset) != member_hash(tf, asset)):
-                    candidates = [
-                        {
-                            "source": cand_pkg.relative_to(booth).as_posix(),
-                            "sha256": cand_exp,
-                            "path": cand_item[0],
-                        }
-                        for cand_item, _, _, _, cand_pkg, cand_exp in matches
-                    ]
-                    candidate_summary = ", ".join(
-                        f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in candidates
-                    )
-                    raise ConflictingDependencyCandidates(
-                        f"Conflicting dependency candidates for GUID: {guid} ({candidate_summary})",
-                        error_code="conflicting_dependency_candidates",
-                        target_guid=guid,
-                        missing_guids=[guid],
-                        missing_prerequisites=[{
-                            "kind": "conflicting_dependency_candidates",
-                            "target": guid,
-                            "summary": f"GUID {guid} に内容の異なる依存パッケージ候補が {len(candidates)}件あります: {candidate_summary}",
-                            "referrers": [],
-                        }],
-                        resume_condition=f"依存GUID {guid} の候補パッケージが複数あり内容が一致しません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
-                        details={"candidates": candidates},
-                    )
-            pkg_source = package.relative_to(booth).as_posix()
-
-            def include(key):
-                relative, metadata, payload = items[key]
-                existing = entries.get(key)
-                if existing:
-                    old_path, old_meta, old_asset, old_tf = existing
-                    if (old_path != relative or old_meta != metadata
-                            or member_hash(old_tf, old_asset) != member_hash(tf, payload)):
-                        raise ImportDependencyError(
-                            "Conflicting dependency GUID: " + key,
-                            error_code="conflicting_dependency_guid",
-                            target_guid=key,
-                            missing_guids=[key],
-                            resume_condition=f"補完パッケージのGUID {key} ({relative}) が選択済みパッケージと衝突しています。",
-                        )
-                    return
-                previous = archive_paths.get(relative.casefold())
-                if previous is not None and previous != key:
-                    raise ImportDependencyError(
-                        "Conflicting dependency path: " + relative,
-                        error_code="conflicting_dependency_path",
-                        target_guid=key,
-                        resume_condition=f"補完パッケージのパス '{relative}' が選択済みパッケージと衝突しています。",
-                    )
-                entries[key] = (relative, metadata, payload, tf)
-                archive_paths[relative.casefold()] = key
-                entry_sources[key] = {"source": pkg_source, "sha256": expected}
-
-            include(guid)
-            for parent in Path(path).parents:
-                key = paths.get(parent.as_posix().casefold())
-                if key is not None:
-                    include(key)
-            print("BOOTH dependency:", guid, "<-", pkg_source,
-                  "sha256:", expected, flush=True)
-            return True
-
-        warnings = import_archives(
+        resolve_missing = _make_dependency_resolver(
+            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+        )
+        return import_archives(
             unity,
             data,
             entries,
@@ -767,10 +836,65 @@ def import_prefabs(
             archives,
             resolve_missing,
             entry_sources=entry_sources,
+            allowed_mochifitter_sources=mochifitter_sources,
             before_write=before_write,
             lookup_existing_provenance=lookup_existing_provenance,
         )
-        return warnings
+
+
+def import_mochifitter_packages(
+    booth,
+    unity,
+    data,
+    package_specs,
+    lookup_dependencies=None,
+    *,
+    before_write=None,
+    lookup_existing_provenance=None,
+):
+    """Safely import verified MochiFitter core and profile assets under Assets/OutfitRetargetingSystem."""
+    if not package_specs:
+        return []
+    if (unity / "Temp/UnityLockfile").exists():
+        raise ImportDependencyError(
+            "Close Unity Editor first",
+            error_code="unity_editor_open",
+            resume_condition="Unity Editor を閉じてから再実行してください。",
+        )
+    with ExitStack() as stack:
+        archives, entries, archive_paths, entry_sources, mochifitter_sources = _open_selected_packages(
+            booth, stack, package_specs
+        )
+        for filename, _ in package_specs:
+            pkg_source = package_path(booth, filename).relative_to(booth).as_posix()
+            if pkg_source not in mochifitter_sources:
+                raise ImportDependencyError(
+                    "Not a recognized MochiFitter package: " + pkg_source,
+                    error_code="invalid_mochifitter_package",
+                    resume_condition="選択されたMochiFitterプロファイル・本体パッケージの構成を確認してください。",
+                )
+        selected = {
+            guid for guid, (path, _, _, _) in entries.items()
+            if path.casefold().startswith(MOCHIFITTER_ROOT)
+        }
+        if not selected:
+            return []
+        resolve_missing = _make_dependency_resolver(
+            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+        )
+        return import_archives(
+            unity,
+            data,
+            entries,
+            archive_paths,
+            selected,
+            archives,
+            resolve_missing,
+            entry_sources=entry_sources,
+            allowed_mochifitter_sources=mochifitter_sources,
+            before_write=before_write,
+            lookup_existing_provenance=lookup_existing_provenance,
+        )
 
 
 def import_archives(
@@ -783,11 +907,13 @@ def import_archives(
     resolve_missing=None,
     *,
     entry_sources=None,
+    allowed_mochifitter_sources=(),
     before_write=None,
     lookup_existing_provenance=None,
 ):
     guids, paths = installed(unity)
     entry_sources = entry_sources or {}
+    allowed_mochifitter_sources = set(allowed_mochifitter_sources)
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
         yaml_hashes, implicit_folders = {}, set()
@@ -842,12 +968,14 @@ def import_archives(
                             out.write(payload)
                     del payload
                 elif suffix not in SAFE_RAW:
-                    unsupported_assets.append({
-                        "guid": guid,
-                        "path": path,
-                        "suffix": suffix or "(no extension)",
-                        "package": entry_sources.get(guid),
-                    })
+                    pkg_src = (entry_sources.get(guid) or {}).get("source")
+                    if not (pkg_src in allowed_mochifitter_sources and _is_allowed_mochifitter_asset(path)):
+                        unsupported_assets.append({
+                            "guid": guid,
+                            "path": path,
+                            "suffix": suffix or "(no extension)",
+                            "package": entry_sources.get(guid),
+                        })
             for parent in Path(path).parents:
                 key = parent.as_posix().casefold()
                 if key in archive_paths:
@@ -1121,3 +1249,124 @@ def import_archives(
                 },
             })
         return warnings
+
+
+@contextmanager
+def stage_prefab_inspection_closures(booth, unity, items):
+    """Temporarily stage unimported non-script prefab closures under Assets/__KaihenInspect__."""
+    if not items:
+        yield {}
+        return
+    inspect_root = safe(unity, "Assets/__KaihenInspect__")
+    inspect_meta = safe(unity, "Assets/__KaihenInspect__.meta")
+    marker = inspect_root / ".kaihen-staging.json"
+
+    def _cleanup():
+        if inspect_root.exists():
+            if not marker.is_file():
+                raise ValueError("Unmanaged Assets/__KaihenInspect__ folder exists; preserve it")
+            shutil.rmtree(inspect_root)
+        inspect_meta.unlink(missing_ok=True)
+
+    _cleanup()
+    guids, _ = installed(unity)
+    inspect_root.mkdir(parents=True, exist_ok=True)
+    marker.write_text('{"managed_by":"kaihenfactory_inspect"}\n', encoding="utf-8")
+    root_folder_guid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, "assets/__kaiheninspect__").hex
+    inspect_meta.write_text(
+        f"fileFormatVersion: 2\nguid: {root_folder_guid}\nfolderAsset: yes\n"
+        "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
+        "  assetBundleName: \n  assetBundleVariant: \n",
+        encoding="utf-8",
+    )
+
+    def _ensure_dir_chain(target_dir):
+        rel_dir = target_dir.relative_to(unity)
+        current = inspect_root
+        for part in target_dir.relative_to(inspect_root).parts:
+            current = current / part
+            if not current.exists():
+                current.mkdir()
+                mpath = Path(str(current) + ".meta")
+                if not mpath.exists():
+                    fguid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, current.relative_to(unity).as_posix().casefold()).hex
+                    mpath.write_text(
+                        f"fileFormatVersion: 2\nguid: {fguid}\nfolderAsset: yes\n"
+                        "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
+                        "  assetBundleName: \n  assetBundleVariant: \n",
+                        encoding="utf-8",
+                    )
+
+    staged_paths = {}
+    staged_guids = {}
+    by_pkg = {}
+    for it in items:
+        pg = it["prefab_guid"].lower()
+        if pg in guids and guids[pg].is_relative_to(unity / "Assets"):
+            staged_paths[it["cache_key"]] = guids[pg].relative_to(unity).as_posix()
+            continue
+        by_pkg.setdefault((it["source"], it["sha256"]), []).append(it)
+
+    try:
+        with ExitStack() as stack:
+            for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
+                pkg_file = package_path(booth, pkg_source)
+                stream = stack.enter_context(pkg_file.open("rb"))
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    continue
+                stream.seek(0)
+                tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+                entries, _, prefabs = inspect_archive(tf)
+                pkg_tag = expected[:12]
+                for it in pkg_items:
+                    pg = it["prefab_guid"].lower()
+                    if pg not in prefabs:
+                        continue
+                    visited, queue = set(), [pg]
+                    while queue:
+                        g = queue.pop()
+                        if g in visited or g in guids:
+                            continue
+                        visited.add(g)
+                        if g not in entries:
+                            continue
+                        path, meta, asset = entries[g]
+                        if g in staged_guids:
+                            if g == pg:
+                                staged_paths[it["cache_key"]] = staged_guids[g]
+                            continue
+                        if asset is None:
+                            continue
+                        suffix = Path(path).suffix.lower()
+                        if suffix in YAML:
+                            if asset.size <= 64 * 1024 * 1024:
+                                payload = read_member(tf, asset, 64 * 1024 * 1024)
+                                if payload.startswith(b"%YAML"):
+                                    for dep in references(payload) - {g}:
+                                        queue.append(dep)
+                                else:
+                                    payload = None
+                            else:
+                                payload = None
+                        elif suffix in SAFE_RAW:
+                            payload = None
+                        else:
+                            continue
+                        rel_inside = path[len("Assets/"):] if path.startswith("Assets/") else path
+                        dest = safe(inspect_root, f"{pkg_tag}/{rel_inside}")
+                        _ensure_dir_chain(dest.parent)
+                        dest_meta = safe(inspect_root, f"{pkg_tag}/{rel_inside}.meta")
+                        if not dest.exists() and not dest_meta.exists():
+                            if payload is not None:
+                                dest.write_bytes(payload)
+                            else:
+                                with tf.extractfile(asset) as src, dest.open("wb") as out:
+                                    shutil.copyfileobj(src, out)
+                            dest_meta.write_bytes(meta)
+                        rel_asset = dest.relative_to(unity).as_posix()
+                        staged_guids[g] = rel_asset
+                        if g == pg:
+                            staged_paths[it["cache_key"]] = rel_asset
+        yield staged_paths
+    finally:
+        _cleanup()

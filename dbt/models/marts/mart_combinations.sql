@@ -1,22 +1,113 @@
 with used_pairs as (
-    select distinct r.avatar_product_key, item.product_key as item_product_key
+    select
+        r.avatar_product_key,
+        item.product_key as item_product_key,
+        min(nullif(r.avatar_prefab_guid, '')) as used_avatar_prefab_guid,
+        min(nullif(item.prefab_guid, '')) as used_item_prefab_guid,
+        max(coalesce(nullif(r.fit_mode, ''), 'native')) as used_fit_mode,
+        max(r.source_character) as used_source_character,
+        max(r.target_character) as used_target_character,
+        max(r.profile_id) as used_profile_id
     from {{ ref('stg_local__requests') }} r
     join {{ ref('mart_uploads') }} u using (selection_id),
          unnest(r.items) as t(item)
     where u.state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual', 'upload_review_required')
-), listed as (
-    select a.product_key as avatar_product_key, i.product_key as item_product_key,
-        c.relation_scope, c.evidence_type,
-        case c.evidence_type
-            when 'verified_listing_match' then 'VRCatalogue公開データ: 商品掲載との一致確認（Unity適用未確認）'
+    group by r.avatar_product_key, item.product_key
+),
+owned_products as (
+    select distinct product_id
+    from {{ ref('mart_products') }}
+    where saved is true and nullif(trim(coalesce(product_id, '')), '') is not null
+),
+mochifitter_core_owned as (
+    select count(*) > 0 as core_owned
+    from {{ ref('stg_booth__products') }} p
+    cross join unnest(coalesce(p.packages, [])) as t(pkg)
+    cross join unnest(coalesce(pkg.assets, [])) as a(asset)
+    where p.saved is true
+      and lower(coalesce(asset.path, '')) like 'assets/outfitretargetingsystem/%outfitretargetingsystem.dll'
+),
+local_asset_files as (
+    select distinct lower(asset_path) as asset_path_low
+    from {{ ref('stg_local__assets') }}
+    where source_scope = 'assets'
+      and starts_with(lower(asset_path), 'assets/outfitretargetingsystem/editor/')
+),
+avatar_names as (
+    select
+        product_id,
+        slug,
+        name_en,
+        name_ja,
+        nullif(regexp_replace(lower(coalesce(nullif(slug, ''), nullif(name_en, ''), name_ja, '')), '[^a-z0-9]+', '', 'g'), '') as char_key
+    from {{ ref('stg_vrcatalogue__avatars') }}
+),
+profile_best as (
+    select
+        mp.*,
+        (mp.download_product_id is not null and op.product_id is not null) as is_owned_profile,
+        coalesce(
+            nullif(regexp_replace(lower(coalesce(av.slug, av.name_en, mp.avatar_name, '')), '[^a-z0-9]+', '', 'g'), ''),
+            mp.profile_id
+        ) as derived_char_key
+    from {{ ref('stg_mochifitter__profiles') }} mp
+    left join owned_products op on op.product_id = mp.download_product_id
+    left join avatar_names av on av.product_id = mp.avatar_product_id
+),
+reverse_profiles as (
+    select *
+    from profile_best
+    where reverse is true
+    qualify row_number() over (
+        partition by avatar_product_id
+        order by is_owned_profile desc, free desc, official desc, profile_id
+    ) = 1
+),
+forward_profiles as (
+    select *
+    from profile_best
+    where forward is true
+    qualify row_number() over (
+        partition by avatar_product_id
+        order by is_owned_profile desc, free desc, official desc, profile_id
+    ) = 1
+),
+listed as (
+    select a.product_key as avatar_product_key,
+        i.product_key as item_product_key,
+        c.relation_scope,
+        case when used.item_product_key is not null then 'prior_upload_verified' else c.evidence_type end as evidence_type,
+        case
+            when used.item_product_key is not null then '過去実績・商品記載の一致（適合確定）'
+            when c.evidence_type = 'verified_listing_match' then 'VRCatalogue公開データ: 商品掲載との一致確認（Unity適用未確認）'
             else c.evidence_type
         end as evidence,
         c.evidence_source,
-        c.source_record_url, c.source_revision,
-        c.outfit_listing_url, c.avatar_listing_url,
-        pkg.source as item_package_source, pkg.sha256 as item_package_sha256,
-        prefab.guid as item_prefab_guid, prefab.path as item_prefab_path,
-        case when used.item_product_key is null then false else true end as used_before
+        c.source_record_url,
+        c.source_revision,
+        c.outfit_listing_url,
+        c.avatar_listing_url,
+        pkg.source as item_package_source,
+        pkg.sha256 as item_package_sha256,
+        prefab.guid as item_prefab_guid,
+        prefab.path as item_prefab_path,
+        (used.item_product_key is not null) as used_before,
+        used.used_avatar_prefab_guid as avatar_prefab_guid,
+        case when used.item_product_key is not null then 'confirmed' else 'unconfirmed' end as applicability,
+        case when used.item_product_key is not null then 'confirmed' else 'listed' end as compatibility_tier,
+        case when used.item_product_key is not null then '適合確定' else '商品記載' end as compatibility_label,
+        coalesce(used.used_fit_mode, 'native') as fit_mode,
+        used.used_source_character as source_character,
+        used.used_target_character as target_character,
+        used.used_profile_id as profile_id,
+        cast(null as varchar) as source_avatar_product_id,
+        cast(null as varchar) as source_profile_id,
+        cast(null as varchar) as target_profile_id,
+        cast(null as boolean) as source_profile_owned,
+        cast(null as boolean) as target_profile_owned,
+        cast(null as boolean) as source_profile_free,
+        cast(null as boolean) as target_profile_free,
+        cast(null as boolean) as mochifitter_profiles_owned
     from {{ ref('mart_product_compatibility') }} c
     join {{ ref('mart_products') }} a on a.product_id = c.avatar_product_id
     join {{ ref('mart_products') }} i on i.product_id = c.outfit_product_id
@@ -29,7 +120,142 @@ with used_pairs as (
       and i.selection_role in ('clothing', 'hair', 'accessory', 'item')
       and a.product_key <> i.product_key
       and pkg.inspection_error is null
+      and coalesce(prefab.prefab_role, 'unknown') <> 'utility'
+),
+direct_pairs as (
+    select distinct avatar_product_key, item_product_key from listed
+),
+used_unlisted as (
+    select a.product_key as avatar_product_key,
+        i.product_key as item_product_key,
+        'local_request' as relation_scope,
+        'prior_upload_verified' as evidence_type,
+        '過去実績: ローカル改変・Upload履歴で確認済み' as evidence,
+        'local_history' as evidence_source,
+        cast(null as varchar) as source_record_url,
+        cast(null as varchar) as source_revision,
+        case when regexp_matches(coalesce(i.product_id, ''), '^[0-9]+$') then 'https://booth.pm/ja/items/' || i.product_id end as outfit_listing_url,
+        case when regexp_matches(coalesce(a.product_id, ''), '^[0-9]+$') then 'https://booth.pm/ja/items/' || a.product_id end as avatar_listing_url,
+        pkg.source as item_package_source,
+        pkg.sha256 as item_package_sha256,
+        prefab.guid as item_prefab_guid,
+        prefab.path as item_prefab_path,
+        true as used_before,
+        used.used_avatar_prefab_guid as avatar_prefab_guid,
+        'confirmed' as applicability,
+        'confirmed' as compatibility_tier,
+        '適合確定' as compatibility_label,
+        used.used_fit_mode as fit_mode,
+        used.used_source_character as source_character,
+        used.used_target_character as target_character,
+        used.used_profile_id as profile_id,
+        cast(null as varchar) as source_avatar_product_id,
+        cast(null as varchar) as source_profile_id,
+        cast(null as varchar) as target_profile_id,
+        cast(null as boolean) as source_profile_owned,
+        cast(null as boolean) as target_profile_owned,
+        cast(null as boolean) as source_profile_free,
+        cast(null as boolean) as target_profile_free,
+        cast(null as boolean) as mochifitter_profiles_owned
+    from used_pairs used
+    join {{ ref('mart_products') }} a on a.product_key = used.avatar_product_key
+    join {{ ref('mart_products') }} i on i.product_key = used.item_product_key
+    cross join unnest(i.packages) as t(pkg)
+    cross join unnest(pkg.prefabs) as f(prefab)
+    where not exists (
+        select 1 from direct_pairs dp
+        where dp.avatar_product_key = used.avatar_product_key
+          and dp.item_product_key = used.item_product_key
+    )
+      and pkg.inspection_error is null
+      and coalesce(prefab.prefab_role, 'unknown') <> 'utility'
+      and (used.used_item_prefab_guid is null or lower(prefab.guid) = lower(used.used_item_prefab_guid))
+),
+convertible_candidates as (
+    select
+        dst.product_key as avatar_product_key,
+        i.product_key as item_product_key,
+        'mochifitter_cross_avatar' as relation_scope,
+        'mochifitter_profile_pair' as evidence_type,
+        'MochiFitter変換可能 (' || coalesce(nullif(src_av.name_ja, ''), src_mp.avatar_name, src_mp.derived_char_key) ||
+        ' → ' || coalesce(nullif(dst_av.name_ja, ''), dst_mp.avatar_name, dst_mp.derived_char_key) ||
+        ', Profile #' || src_mp.profile_id || '→#' || dst_mp.profile_id || ')' as evidence,
+        'mochifitter_list' as evidence_source,
+        dst_mp.source as source_record_url,
+        cast(null as varchar) as source_revision,
+        case when regexp_matches(coalesce(i.product_id, ''), '^[0-9]+$') then 'https://booth.pm/ja/items/' || i.product_id end as outfit_listing_url,
+        case when regexp_matches(coalesce(dst.product_id, ''), '^[0-9]+$') then 'https://booth.pm/ja/items/' || dst.product_id end as avatar_listing_url,
+        pkg.source as item_package_source,
+        pkg.sha256 as item_package_sha256,
+        prefab.guid as item_prefab_guid,
+        prefab.path as item_prefab_path,
+        false as used_before,
+        cast(null as varchar) as avatar_prefab_guid,
+        'mochifitter_convertible' as applicability,
+        'convertible' as compatibility_tier,
+        '変換可能' as compatibility_label,
+        'mochifitter' as fit_mode,
+        src_mp.derived_char_key as source_character,
+        dst_mp.derived_char_key as target_character,
+        src_mp.profile_id || '->' || dst_mp.profile_id as profile_id,
+        src_c.avatar_product_id as source_avatar_product_id,
+        src_mp.profile_id as source_profile_id,
+        dst_mp.profile_id as target_profile_id,
+        (src_mp.is_owned_profile or exists (
+            select 1 from local_asset_files la where la.asset_path_low like '%config_' || src_mp.derived_char_key || '%2template.json'
+        )) as source_profile_owned,
+        (dst_mp.is_owned_profile or exists (
+            select 1 from local_asset_files la where la.asset_path_low like '%config_template%' || dst_mp.derived_char_key || '.json'
+        )) as target_profile_owned,
+        src_mp.free as source_profile_free,
+        dst_mp.free as target_profile_free,
+        (
+            coalesce((select core_owned from mochifitter_core_owned), false)
+            and (src_mp.is_owned_profile or exists (
+                select 1 from local_asset_files la where la.asset_path_low like '%config_' || src_mp.derived_char_key || '%2template.json'
+            ))
+            and (dst_mp.is_owned_profile or exists (
+                select 1 from local_asset_files la where la.asset_path_low like '%config_template%' || dst_mp.derived_char_key || '.json'
+            ))
+        ) as mochifitter_profiles_owned
+    from {{ ref('mart_products') }} dst
+    join forward_profiles dst_mp on dst_mp.avatar_product_id = dst.product_id
+    left join avatar_names dst_av on dst_av.product_id = dst.product_id
+    cross join {{ ref('mart_products') }} i
+    join {{ ref('mart_product_compatibility') }} src_c on src_c.outfit_product_id = i.product_id
+    join reverse_profiles src_mp on src_mp.avatar_product_id = src_c.avatar_product_id
+    left join avatar_names src_av on src_av.product_id = src_c.avatar_product_id
+    cross join unnest(i.packages) as t(pkg)
+    cross join unnest(pkg.prefabs) as f(prefab)
+    where starts_with(dst.product_key, 'local:') and dst.saved is true and dst.selection_role = 'avatar'
+      and starts_with(i.product_key, 'local:') and i.saved is true
+      and i.selection_role in ('clothing', 'hair', 'accessory', 'item')
+      and dst.product_key <> i.product_key
+      and src_c.avatar_product_id <> dst.product_id
+      and pkg.inspection_error is null
+      and coalesce(prefab.prefab_role, 'unknown') <> 'utility'
+      and not exists (
+          select 1 from direct_pairs dp
+          where dp.avatar_product_key = dst.product_key
+            and dp.item_product_key = i.product_key
+      )
+      and not exists (
+          select 1 from used_pairs up
+          where up.avatar_product_key = dst.product_key
+            and up.item_product_key = i.product_key
+      )
+    qualify row_number() over (
+        partition by dst.product_key, i.product_key, pkg.sha256, prefab.guid
+        order by
+            (src_mp.is_owned_profile and dst_mp.is_owned_profile) desc,
+            src_mp.is_owned_profile desc,
+            (src_mp.free and dst_mp.free) desc,
+            src_mp.official desc,
+            src_mp.profile_id
+    ) = 1
 )
-select *, cast(null as varchar) as avatar_prefab_guid,
-       'unconfirmed' as applicability
-from listed
+select * from listed
+union all
+select * from used_unlisted
+union all
+select * from convertible_candidates

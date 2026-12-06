@@ -16,7 +16,7 @@ const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_UPLOAD_BUDGET_PER_FRAME: usize = 24;
-const MAX_PREVIEW_CACHE_ENTRIES: usize = 32;
+const MAX_PREVIEW_CACHE_ENTRIES: usize = 128;
 const MAX_PENDING_PREVIEWS: usize = 16;
 const PREVIEW_THUMBNAIL_SIZE: (u32, u32) = (248, 216);
 
@@ -328,14 +328,34 @@ fn default_listed_only(compatibility_available: bool, avatar: Option<&Product>) 
     compatibility_available && avatar.is_some_and(|product| product.listed_outfit_count > 0)
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
 struct PrefabCandidate {
     guid: String,
     path: String,
-    #[serde(default)]
     preview_png: Option<bool>,
-    #[serde(default)]
     role_hint: Option<String>,
+    has_mesh_hint: bool,
+    has_ma_or_vf_hint: bool,
+    inspected: bool,
+    prefab_asset_type: Option<String>,
+    has_avatar_descriptor: bool,
+    has_pipeline_manager: bool,
+    has_animator: bool,
+    is_humanoid: bool,
+    has_skinned_mesh: bool,
+    has_mesh_renderer: bool,
+    has_modular_avatar: bool,
+    has_vrcfury: bool,
+    missing_scripts: i64,
+    prefab_role: Option<String>,
+    preview_source: Option<String>,
+    preview_reason: Option<String>,
+    source_prefab_chain: Vec<String>,
+    nested_prefabs: Vec<String>,
+    blendshapes: Vec<String>,
+    materials: Vec<String>,
+    attachable_paths: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -451,15 +471,16 @@ struct CachedFlags {
     needs_attention: bool,
     open_issue_count: usize,
     open_actionable_issue_count: usize,
-    role_counts: [usize; 8],
+    role_counts: [usize; 9],
 }
 
-const ROLE_FILTERS: [(&str, &str); 8] = [
+const ROLE_FILTERS: [(&str, &str); 9] = [
     ("candidates", "改変候補"),
     ("avatar", "アバター"),
     ("clothing", "衣装・靴"),
     ("hair", "髪型"),
     ("accessory", "装飾品"),
+    ("item", "小道具"),
     ("unknown", "要確認"),
     ("tool", "補助ツール"),
     ("excluded", "対象外"),
@@ -905,6 +926,12 @@ enum OverrideKind {
     MaterialColor,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FitMode {
+    Native,
+    MochiFitter,
+}
+
 #[derive(Clone)]
 struct OverrideDraft {
     kind: OverrideKind,
@@ -1047,6 +1074,10 @@ struct App {
     items: Vec<String>,
     name: String,
     compatible: bool,
+    fit_mode: FitMode,
+    mochifitter_source: String,
+    mochifitter_target: String,
+    mochifitter_profile_id: String,
     platforms: [bool; 3],
     update_target: Option<String>,
 }
@@ -1123,6 +1154,10 @@ impl App {
             items: vec![],
             name: String::new(),
             compatible: false,
+            fit_mode: FitMode::Native,
+            mochifitter_source: String::new(),
+            mochifitter_target: String::new(),
+            mochifitter_profile_id: String::new(),
             platforms: [true, false, false],
             update_target: None,
         };
@@ -1382,10 +1417,15 @@ impl App {
                 let prefab_term = self.prefab_search.get(key).map(|s| s.trim().to_lowercase()).unwrap_or_default();
 
                 let mut packages: Vec<_> = product.packages.iter().collect();
+                let is_avatar_prefab = |f: &PrefabCandidate| {
+                    f.has_avatar_descriptor
+                        || f.prefab_role.as_deref() == Some("avatar")
+                        || f.role_hint.as_deref() == Some("descriptor_candidate")
+                };
                 packages.sort_by_key(|p| {
-                    p.prefabs.iter().any(|f| f.role_hint.as_deref() == Some("descriptor_candidate")) != avatar
+                    p.prefabs.iter().any(is_avatar_prefab) != avatar
                 });
-                let card_w = 152.0_f32;
+                let card_w = 164.0_f32;
                 let cols = ((ui.available_width() + theme::SPACE_2) / (card_w + theme::SPACE_2))
                     .floor()
                     .max(1.0) as usize;
@@ -1411,7 +1451,10 @@ impl App {
                         .iter()
                         .filter(|f| prefab_term.is_empty() || f.path.to_lowercase().contains(&prefab_term))
                         .collect();
-                    candidates.sort_by_key(|f| (f.role_hint.as_deref() == Some("descriptor_candidate")) != avatar);
+                    candidates.sort_by_key(|f| {
+                        let is_util = f.prefab_role.as_deref() == Some("utility");
+                        (is_util, is_avatar_prefab(f) != avatar, f.path.as_str())
+                    });
                     if candidates.is_empty() {
                         ui.label(egui::RichText::new("一致するPrefabがありません。").small().color(theme::MUTED_FOREGROUND));
                         continue;
@@ -1420,7 +1463,7 @@ impl App {
                     for row_chunk in candidates.chunks(cols) {
                         let preview_row = egui::Rect::from_min_size(
                             ui.next_widget_position(),
-                            egui::vec2(ui.available_width(), 176.0),
+                            egui::vec2(ui.available_width(), 196.0),
                         );
                         let preview_row_visible = ui.is_rect_visible(preview_row);
                         ui.horizontal_top(|ui| {
@@ -1433,17 +1476,45 @@ impl App {
                                     prefab,
                                     preview_row_visible,
                                 );
+                                let mut details = vec![prefab.path.clone()];
+                                if let Some(role) = prefab.prefab_role.as_deref() {
+                                    details.push(format!("役割: {role}"));
+                                }
+                                if prefab.inspected {
+                                    let mut tags = Vec::new();
+                                    if prefab.has_avatar_descriptor { tags.push("Descriptor"); }
+                                    if prefab.is_humanoid { tags.push("Humanoid"); }
+                                    if prefab.has_modular_avatar { tags.push("MA"); }
+                                    if prefab.has_vrcfury { tags.push("VRCFury"); }
+                                    if !tags.is_empty() {
+                                        details.push(format!("構成: {}", tags.join(", ")));
+                                    }
+                                    if !prefab.materials.is_empty() {
+                                        details.push(format!("Material: {}件", prefab.materials.len()));
+                                    }
+                                    if !prefab.blendshapes.is_empty() {
+                                        details.push(format!("BlendShape: {}件", prefab.blendshapes.len()));
+                                    }
+                                    if !prefab.attachable_paths.is_empty() {
+                                        details.push(format!("装着先候補: {}件", prefab.attachable_paths.len()));
+                                    }
+                                }
+                                if let Some(reason) = prefab.preview_reason.as_deref().filter(|s| !s.is_empty()) {
+                                    details.push(format!("画像補足: {reason}"));
+                                }
+                                let hover_text = details.join("\n");
+
                                 let resp = theme::card_frame(active).show(ui, |ui| {
                                     ui.set_width(card_w - 18.0);
                                     ui.vertical(|ui| {
                                         let preview_clicked = match preview {
                                             PreviewLookup::Ready(texture) => ui.add(
-                                                egui::Image::new((texture, egui::vec2(124.0, 108.0)))
+                                                egui::Image::new((texture, egui::vec2(132.0, 108.0)))
                                                     .sense(egui::Sense::click()),
-                                            ).on_hover_text(&prefab.path).clicked(),
+                                            ).on_hover_text(&hover_text).clicked(),
                                             state => {
                                                 let (rect, resp) = ui.allocate_exact_size(
-                                                    egui::vec2(124.0, 108.0),
+                                                    egui::vec2(132.0, 108.0),
                                                     egui::Sense::click(),
                                                 );
                                                 ui.painter().rect_filled(
@@ -1452,20 +1523,31 @@ impl App {
                                                     theme::SURFACE_ALT,
                                                 );
                                                 let placeholder = match state {
-                                                    PreviewLookup::NotPresent => "画像なし",
+                                                    PreviewLookup::NotPresent => {
+                                                        if let Some(reason) = prefab.preview_reason.as_deref().filter(|s| !s.is_empty()) {
+                                                            if reason.contains("Mesh") { "構成用Prefab\n(Meshなし)" }
+                                                            else if reason.contains("待ち") { "検査待ち" }
+                                                            else { "プレビューなし" }
+                                                        } else if prefab.prefab_role.as_deref() == Some("utility") {
+                                                            "構成用Prefab"
+                                                        } else {
+                                                            "プレビューなし"
+                                                        }
+                                                    }
                                                     PreviewLookup::NotRequested => "読込待ち",
                                                     PreviewLookup::Loading => "読込中...",
                                                     PreviewLookup::Unavailable => "画像を読めません",
                                                     PreviewLookup::Ready(_) => unreachable!(),
                                                 };
-                                                ui.painter().text(
-                                                    rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    placeholder,
-                                                    egui::FontId::proportional(11.5),
+                                                let galley = ui.painter().layout(
+                                                    placeholder.to_owned(),
+                                                    egui::FontId::proportional(11.0),
                                                     theme::MUTED_FOREGROUND,
+                                                    rect.width() - 12.0,
                                                 );
-                                                resp.on_hover_text(&prefab.path).clicked()
+                                                let pos = rect.center() - galley.size() * 0.5;
+                                                ui.painter().galley(pos, galley, theme::MUTED_FOREGROUND);
+                                                resp.on_hover_text(&hover_text).clicked()
                                             }
                                         };
                                         let stem = Path::new(&prefab.path)
@@ -1476,13 +1558,19 @@ impl App {
                                             .add(
                                                 egui::Button::new(stem)
                                                     .selected(active)
-                                                    .wrap_mode(egui::TextWrapMode::Truncate),
+                                                    .wrap_mode(egui::TextWrapMode::Wrap),
                                             )
-                                            .on_hover_text(&prefab.path)
+                                            .on_hover_text(&hover_text)
                                             .clicked();
-                                        ui.horizontal(|ui| {
-                                            if prefab.role_hint.as_deref() == Some("descriptor_candidate") {
-                                                theme::badge(ui, theme::Tone::Accent, "◆ 本体候補");
+                                        ui.horizontal_wrapped(|ui| {
+                                            if is_avatar_prefab(prefab) {
+                                                theme::badge(
+                                                    ui,
+                                                    theme::Tone::Accent,
+                                                    if prefab.has_avatar_descriptor { "◆ 本体確定" } else { "◆ 本体候補" },
+                                                );
+                                            } else if prefab.prefab_role.as_deref() == Some("utility") {
+                                                theme::badge(ui, theme::Tone::Neutral, "・補助");
                                             } else {
                                                 theme::badge(ui, theme::Tone::Neutral, "○ パーツ");
                                             }
@@ -1713,6 +1801,15 @@ impl App {
         }
         if self.items.is_empty() {
             Some("avatar_only")
+        } else if self.fit_mode == FitMode::MochiFitter {
+            if !self.mochifitter_source.trim().is_empty()
+                && !self.mochifitter_target.trim().is_empty()
+                && self.compatible
+            {
+                Some("mochifitter")
+            } else {
+                None
+            }
         } else if self.matching_history() {
             Some("previous_upload")
         } else if self.compatible {
@@ -1768,6 +1865,11 @@ impl App {
             .zip(self.platforms)
             .filter_map(|(platform, selected)| selected.then_some(platform))
             .collect();
+        let fit_mode_str = if !self.items.is_empty() && self.fit_mode == FitMode::MochiFitter {
+            "mochifitter"
+        } else {
+            "native"
+        };
         let mut request = json!({
             "selection_id": id,
             "origin": "manual",
@@ -1779,15 +1881,23 @@ impl App {
             "platforms": platforms,
             "visibility": if self.update_target.is_some() { "preserve" } else { "private" },
             "upload_mode": if self.update_target.is_some() { "update" } else { "new" },
+            "fit_mode": fit_mode_str,
             "update_from_selection_id": self.update_target,
             "upload_setting_id": null,
             "blueprint_id": null,
             "overrides": overrides,
             "decision": "accepted",
             "supersedes_selection_id": null,
-            "compatibility_confirmed": matches!(source, "previous_upload" | "manual"),
+            "compatibility_confirmed": matches!(source, "previous_upload" | "manual" | "mochifitter"),
             "compatibility_source": source
         });
+        if fit_mode_str == "mochifitter" {
+            request["source_character"] = json!(self.mochifitter_source.trim());
+            request["target_character"] = json!(self.mochifitter_target.trim());
+            if !self.mochifitter_profile_id.trim().is_empty() {
+                request["profile_id"] = json!(self.mochifitter_profile_id.trim());
+            }
+        }
         if !remove_objects.is_empty() {
             request["remove_objects"] = json!(remove_objects);
         }
@@ -1803,6 +1913,10 @@ impl App {
         self.items.clear();
         self.selections.retain(|key, _| key == avatar);
         self.compatible = false;
+        self.fit_mode = FitMode::Native;
+        self.mochifitter_source.clear();
+        self.mochifitter_target.clear();
+        self.mochifitter_profile_id.clear();
         self.remove_objects_input.clear();
         self.enable_floor_adjust = false;
         self.floor_adjust_offset = 0.0;
@@ -2493,11 +2607,41 @@ impl eframe::App for App {
                             });
 
                         let avatar_only = self.items.is_empty();
+                        ui.label("適用方式");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_enabled_ui(!avatar_only, |ui| {
+                                ui.radio_value(&mut self.fit_mode, FitMode::Native, "通常適用");
+                                ui.radio_value(&mut self.fit_mode, FitMode::MochiFitter, "MochiFitter変換");
+                            });
+                        });
+                        ui.add_enabled_ui(!avatar_only && self.fit_mode == FitMode::MochiFitter, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("変換元").small());
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.mochifitter_source)
+                                        .hint_text("例: kikyo")
+                                        .desired_width(110.0),
+                                );
+                                ui.label(egui::RichText::new("→ 先").small());
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.mochifitter_target)
+                                        .hint_text("例: manuka")
+                                        .desired_width(110.0),
+                                );
+                            });
+                        })
+                        .response
+                        .on_disabled_hover_text("衣装追加かつMochiFitter変換選択時に入力できます");
                         if avatar_only {
                             ui.label(
                                 egui::RichText::new("衣装なしでも改変できます。標準調整とCAUの準備を行います。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
+                            );
+                        } else if self.fit_mode == FitMode::MochiFitter {
+                            ui.checkbox(
+                                &mut self.compatible,
+                                "MochiFitter変換設定（元→先キャラ・プロファイル）を確認した",
                             );
                         } else if self.matching_history() {
                             theme::badge(ui, theme::Tone::Success, "✓ 過去のアップロード実績あり（見た目要確認）");
@@ -3035,8 +3179,22 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().id_salt("central-main-scroll").show(ui, |ui| {
+                struct OutfitSuggestionCard {
+                    key: String,
+                    name: String,
+                    image_uri: Option<String>,
+                    tier: String,
+                    tier_label: String,
+                    fit_mode: String,
+                    source_character: String,
+                    target_character: String,
+                    profile_id: String,
+                    evidence: String,
+                    profiles_owned: bool,
+                    profiles_free: bool,
+                }
                 let av_key = self.avatar.as_deref();
-                let outfit_cards: Vec<(String, String, Option<String>)> = self
+                let outfit_cards: Vec<OutfitSuggestionCard> = self
                     .catalog
                     .outfit_suggestions
                     .iter()
@@ -3044,7 +3202,20 @@ impl eframe::App for App {
                     .filter_map(|row| {
                         let key = row["item_product_key"].as_str()?;
                         let product = self.catalog.products.iter().find(|p| p.product_key == key && p.can_item())?;
-                        Some((key.to_owned(), product.name.clone(), product.image_uri.clone()))
+                        Some(OutfitSuggestionCard {
+                            key: key.to_owned(),
+                            name: product.name.clone(),
+                            image_uri: product.image_uri.clone(),
+                            tier: row["compatibility_tier"].as_str().unwrap_or("listed").to_owned(),
+                            tier_label: row["compatibility_label"].as_str().unwrap_or("商品記載").to_owned(),
+                            fit_mode: row["fit_mode"].as_str().unwrap_or("native").to_owned(),
+                            source_character: row["source_character"].as_str().unwrap_or("").to_owned(),
+                            target_character: row["target_character"].as_str().unwrap_or("").to_owned(),
+                            profile_id: row["profile_id"].as_str().unwrap_or("").to_owned(),
+                            evidence: row["evidence"].as_str().unwrap_or("").to_owned(),
+                            profiles_owned: row["mochifitter_profiles_owned"].as_bool().unwrap_or(false),
+                            profiles_free: row["mochifitter_profiles_free"].as_bool().unwrap_or(false),
+                        })
                     })
                     .collect();
 
@@ -3063,25 +3234,53 @@ impl eframe::App for App {
                                 .color(theme::MUTED_FOREGROUND),
                             );
                         } else {
-                            let mut add = None;
+                            let mut add: Option<OutfitSuggestionCard> = None;
                             egui::ScrollArea::horizontal().id_salt("unused-outfits-strip").show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    for (key, name, uri) in &outfit_cards {
-                                        let is_selected = self.items.iter().any(|item| item == key);
+                                    for card in &outfit_cards {
+                                        let is_selected = self.items.iter().any(|item| item == &card.key);
                                         theme::card_frame(is_selected).show(ui, |ui| {
-                                            ui.set_width(184.0);
+                                            ui.set_width(214.0);
                                             ui.horizontal_top(|ui| {
-                                                if let Some(u) = uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
+                                                if let Some(u) = card.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
                                                     ui.add(egui::Image::new(u).fit_to_exact_size(egui::vec2(48.0, 48.0)));
                                                 }
                                                 ui.vertical(|ui| {
-                                                    ui.add(egui::Label::new(egui::RichText::new(name).strong().small()).truncate())
-                                                        .on_hover_text(name);
+                                                    ui.add(egui::Label::new(egui::RichText::new(&card.name).strong().small()).truncate())
+                                                        .on_hover_text(if card.evidence.is_empty() { &card.name } else { &card.evidence });
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        let (tone, badge_txt) = match card.tier.as_str() {
+                                                            "confirmed" => (theme::Tone::Success, "適合確定"),
+                                                            "convertible" => (
+                                                                if card.profiles_owned { theme::Tone::Accent } else { theme::Tone::Warning },
+                                                                if card.profiles_owned { "変換可 (利用可)" }
+                                                                else if card.profiles_free { "変換可 (無料PF)" }
+                                                                else { "変換可 (PF要確認)" },
+                                                            ),
+                                                            _ => (theme::Tone::Accent, card.tier_label.as_str()),
+                                                        };
+                                                        theme::badge(ui, tone, badge_txt);
+                                                    });
                                                     if ui.add_enabled(
                                                         self.ready && self.child.is_none() && self.retry_at.is_none() && !is_selected,
                                                         egui::Button::new("コーデに追加"),
-                                                    ).clicked() {
-                                                        add = Some(key.clone());
+                                                    )
+                                                    .on_hover_text(if card.evidence.is_empty() { "コーデに追加" } else { card.evidence.as_str() })
+                                                    .clicked() {
+                                                        add = Some(OutfitSuggestionCard {
+                                                            key: card.key.clone(),
+                                                            name: card.name.clone(),
+                                                            image_uri: card.image_uri.clone(),
+                                                            tier: card.tier.clone(),
+                                                            tier_label: card.tier_label.clone(),
+                                                            fit_mode: card.fit_mode.clone(),
+                                                            source_character: card.source_character.clone(),
+                                                            target_character: card.target_character.clone(),
+                                                            profile_id: card.profile_id.clone(),
+                                                            evidence: card.evidence.clone(),
+                                                            profiles_owned: card.profiles_owned,
+                                                            profiles_free: card.profiles_free,
+                                                        });
                                                     }
                                                     if is_selected {
                                                         theme::badge(ui, theme::Tone::Success, "コーデ内");
@@ -3093,13 +3292,21 @@ impl eframe::App for App {
                                 });
                             });
                             ui.label(
-                                egui::RichText::new("所有済みの公開対応候補です。Prefabの実際の適合はUnityで確認してください。")
+                                egui::RichText::new("「商品記載」は公開対応表の一致、「変換可」はMochiFitterで異アバター間変換が可能です。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
-                            if let Some(key) = add {
-                                self.items.push(key);
-                                self.compatible = false;
+                            if let Some(chosen) = add {
+                                self.items.push(chosen.key);
+                                if chosen.fit_mode == "mochifitter" {
+                                    self.fit_mode = FitMode::MochiFitter;
+                                    self.mochifitter_source = chosen.source_character;
+                                    self.mochifitter_target = chosen.target_character;
+                                    self.mochifitter_profile_id = chosen.profile_id;
+                                    self.compatible = chosen.profiles_owned;
+                                } else {
+                                    self.compatible = false;
+                                }
                             }
                         }
                     });
@@ -3333,6 +3540,7 @@ mod tests {
                     path: "Assets/Test.prefab".into(),
                     preview_png: Some(false),
                     role_hint: Some("unknown".into()),
+                    ..Default::default()
                 }],
                 inspection_error: None,
             }],

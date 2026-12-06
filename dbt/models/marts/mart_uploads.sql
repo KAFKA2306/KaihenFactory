@@ -28,7 +28,7 @@ with requests as (
     ) = 1
 ), joined as (
     select r.selection_id, r.platform, r.avatar_name, r.decision,
-        coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload')) as unconfirmed_outfit,
+        coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload', 'mochifitter')) as unconfirmed_outfit,
         r.decision = 'accepted' and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
         result.current_cau_present is not true as cau_missing,
