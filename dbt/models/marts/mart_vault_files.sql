@@ -1,56 +1,744 @@
 {{ config(materialized='view') }}
 
-select 'index.md' as path, '# KaihenFactory' || chr(10) || chr(10) ||
-    '保存済みフォルダ: ' || (select count(*) from {{ ref('mart_products') }} where saved is true)::varchar || chr(10) ||
-    'Unityパッケージ: ' || (select coalesce(sum(package_count), 0) from {{ ref('mart_products') }})::varchar || chr(10) ||
-    chr(10) || '[[wiki/assets]]' || chr(10) || '[[wiki/avatars]]' || chr(10) || '[[wiki/issues]]' || chr(10) as content
+with
+meta_ts as (
+    select {{ vault_utc_rfc3339('max(ts_ms)') }} as generated_at_utc
+    from (
+        select max(occurred_at_epoch_ms) as ts_ms from {{ ref('stg_local__events') }}
+        union all
+        select max({{ vault_norm_epoch_ms('saved_at_ns') }}) as ts_ms from {{ ref('stg_local__requests') }}
+    ) t
+),
+request_slugs_raw as (
+    select
+        r.*,
+        case
+            when nullif(trim(regexp_replace(coalesce(selection_id, ''), '[^A-Za-z0-9._-]+', '-', 'g'), '-'), '') in (null, '.', '..')
+                then 'req-' || substr(md5(coalesce(selection_id, '')), 1, 8)
+            else trim(regexp_replace(coalesce(selection_id, ''), '[^A-Za-z0-9._-]+', '-', 'g'), '-')
+        end as base_slug
+    from {{ ref('stg_local__requests') }} r
+    where r.is_current is true
+),
+request_pages as (
+    select
+        r.*,
+        case
+            when count(*) over (partition by base_slug) > 1 or base_slug != selection_id
+                then base_slug || '-' || substr(md5(selection_id), 1, 6)
+            else base_slug
+        end as slug
+    from request_slugs_raw r
+),
+role_order as (
+    select role_key, sort_rank, role_ja from (values
+        ('avatar', 1, 'アバター (Avatar)'),
+        ('outfit', 2, '衣装 (Outfit)'),
+        ('hair', 3, '髪型 (Hair)'),
+        ('accessory', 4, 'アクセサリ (Accessory)'),
+        ('tool', 5, 'ツール・ギミック (Tool)'),
+        ('unknown', 6, '未分類 (Unknown)')
+    ) t(role_key, sort_rank, role_ja)
+),
+product_stats as (
+    select
+        p.*,
+        coalesce(ro.sort_rank, 9) as role_rank,
+        coalesce(ro.role_ja, coalesce(nullif(p.selection_role, ''), '未分類 (Unknown)')) as role_label_ja,
+        coalesce(len(p.packages), 0) as actual_package_count,
+        coalesce((
+            select sum(coalesce(len(pkg.prefabs), 0))
+            from unnest(p.packages) as t(pkg)
+        ), 0) as prefab_count,
+        coalesce((
+            select count(*)
+            from unnest(p.packages) as t(pkg)
+            where nullif(trim(coalesce(pkg.inspection_error, '')), '') is not null
+        ), 0) as error_package_count
+    from {{ ref('mart_products') }} p
+    left join role_order ro on ro.role_key = coalesce(nullif(p.selection_role, ''), 'unknown')
+    where p.saved is true
+),
+role_summary_rows as (
+    select
+        role_rank,
+        '| ' || role_label_ja || ' | ' || count(*)::varchar || ' | ' || coalesce(sum(package_count), 0)::varchar || ' | ' || coalesce(sum(prefab_count), 0)::varchar || ' |' as line
+    from product_stats
+    group by role_rank, role_label_ja
+),
+asset_role_sections as (
+    select
+        ps.role_rank,
+        '## ' || ps.role_label_ja || chr(10) || chr(10) ||
+        '| ID | 商品名 | パッケージ | Prefab | 前回ペア / メモ | BOOTH |' || chr(10) ||
+        '| --- | --- | ---: | ---: | --- | --- |' || chr(10) ||
+        string_agg(
+            '| ' || {{ vault_code_span("coalesce(nullif(ps.product_id, ''), ps.product_key)") }} ||
+            ' | ' || {{ vault_table_cell('ps.name') }} ||
+            ' | ' || coalesce(ps.package_count, 0)::varchar ||
+            ' | ' || ps.prefab_count::varchar ||
+            ' | ' || case
+                when ps.single_prefab is not null then '単一Prefab'
+                when ps.last_avatar is not null then '前回アバター構成あり'
+                when ps.previous_item is not null then '単一アイテム構成あり'
+                when coalesce(len(ps.known_combinations), 0) > 0 then '対応辞書 ' || len(ps.known_combinations)::varchar || '件'
+                else '-'
+            end ||
+            ' | ' || {{ vault_booth_link('ps.product_id') }} || ' |',
+            chr(10) order by coalesce(ps.name, ps.product_key), ps.product_key
+        ) || chr(10) || chr(10) ||
+        string_agg(
+            '### ' || {{ vault_table_cell('ps.name') }} || ' (' || {{ vault_code_span('ps.product_key') }} || ')' || chr(10) || chr(10) ||
+            case
+                when lower(coalesce(ps.image_uri, '')) like 'http://%' or lower(coalesce(ps.image_uri, '')) like 'https://%'
+                    then '![thumb](' || replace(ps.image_uri, ' ', '%20') || ')' || chr(10) || chr(10)
+                else ''
+            end ||
+            '- 区分: `' || coalesce(nullif(ps.selection_role, ''), 'unknown') || '`' ||
+            case when nullif(ps.product_id, '') is not null then ' · 商品ID: `' || ps.product_id || '`' else '' end ||
+            case when regexp_matches(coalesce(ps.product_id, ''), '^[0-9]+$') then ' · ' || {{ vault_booth_link('ps.product_id') }} else '' end ||
+            case when ps.error_package_count > 0 then ' · ⚠️ 検査エラー ' || ps.error_package_count::varchar || '件' else '' end ||
+            chr(10) ||
+            coalesce((
+                select string_agg(
+                    chr(10) || '  - パッケージ: ' || {{ vault_code_span('pkg.package_path') }} ||
+                    ' (`' || coalesce(nullif(pkg.source, ''), 'unknown') || '`, `' || substr(coalesce(pkg.sha256, ''), 1, 12) || '`, Prefab ' || coalesce(len(pkg.prefabs), 0)::varchar || '件)' ||
+                    case when nullif(trim(coalesce(pkg.inspection_error, '')), '') is not null
+                         then chr(10) || '    - ❗ エラー: ' || {{ vault_table_cell('pkg.inspection_error') }}
+                         else '' end ||
+                    case
+                        when coalesce(len(pkg.prefabs), 0) = 0 then ''
+                        when coalesce(len(pkg.prefabs), 0) <= 5 then chr(10) || coalesce((
+                            select string_agg(
+                                '    - ' || coalesce(nullif(pf.role_hint, ''), 'prefab') || ': ' || {{ vault_code_span('pf.path') }} || ' (`' || substr(coalesce(pf.guid, ''), 1, 8) || '`)',
+                                chr(10) order by pf.path, pf.guid
+                            )
+                            from unnest(pkg.prefabs) as pf_t(pf)
+                        ), '')
+                        else chr(10) || '    <details><summary>Prefab一覧 (' || len(pkg.prefabs)::varchar || '件)</summary>' || chr(10) || chr(10) ||
+                            coalesce((
+                                select string_agg(
+                                    '    - ' || coalesce(nullif(pf.role_hint, ''), 'prefab') || ': ' || {{ vault_code_span('pf.path') }} || ' (`' || substr(coalesce(pf.guid, ''), 1, 8) || '`)',
+                                    chr(10) order by pf.path, pf.guid
+                                )
+                                from unnest(pkg.prefabs) as pf_t(pf)
+                            ), '') ||
+                            chr(10) || chr(10) || '    </details>'
+                    end,
+                    chr(10) order by pkg.package_path, pkg.sha256
+                )
+                from unnest(ps.packages) as pkg_t(pkg)
+            ), ''),
+            chr(10) || chr(10) order by coalesce(ps.name, ps.product_key), ps.product_key
+        ) as section_md
+    from product_stats ps
+    group by ps.role_rank, ps.role_label_ja
+),
+product_lookup as (
+    select
+        product_key,
+        product_id,
+        coalesce(nullif(name, ''), product_key) as display_name,
+        selection_role
+    from {{ ref('mart_products') }}
+),
+product_by_id as (
+    select
+        product_id,
+        min(coalesce(nullif(name, ''), product_key)) as display_name
+    from {{ ref('mart_products') }}
+    where nullif(trim(coalesce(product_id, '')), '') is not null
+    group by product_id
+),
+open_issues as (
+    select
+        i.*,
+        rp.slug as req_slug
+    from {{ ref('mart_issues') }} i
+    left join request_pages rp on rp.selection_id = i.selection_id
+    where i.state = 'open'
+),
+resolved_issues as (
+    select
+        i.*,
+        rp.slug as req_slug
+    from {{ ref('mart_issues') }} i
+    left join request_pages rp on rp.selection_id = i.selection_id
+    where i.state != 'open'
+),
+upload_summary_by_state as (
+    select
+        coalesce(nullif(state, ''), 'unknown') as state_label,
+        count(*) as cnt
+    from {{ ref('mart_uploads') }}
+    group by 1
+),
+log_items as (
+    select
+        occurred_at_epoch_ms as ts_ms,
+        {{ vault_jst_date('occurred_at_epoch_ms') }} as date_jst,
+        {{ vault_jst_datetime('occurred_at_epoch_ms') }} as dt_jst,
+        '- ' || {{ vault_jst_datetime('occurred_at_epoch_ms') }} ||
+        ' `' || coalesce(nullif(event_type, ''), 'event') || '`' ||
+        case when nullif(selection_id, '') is not null then ' req `' || selection_id || '`' else '' end ||
+        case when nullif(platform, '') is not null then ' (' || platform || ')' else '' end ||
+        case when nullif(stage, '') is not null then ' [' || {{ vault_table_cell('stage') }} || ']' else '' end ||
+        case when nullif(upload_result, '') is not null then ' result=`' || upload_result || '`' else '' end ||
+        case when nullif(resolution_result, '') is not null then ' resolution=`' || resolution_result || '`' else '' end ||
+        case when nullif(symptom, '') is not null then ' — ' || {{ vault_table_cell(vault_scrub_ids('symptom')) }} else '' end as line
+    from {{ ref('stg_local__events') }}
+    where occurred_at_epoch_ms is not null and occurred_at_epoch_ms > 0
+    union all
+    select
+        {{ vault_norm_epoch_ms('saved_at_ns') }} as ts_ms,
+        {{ vault_jst_date(vault_norm_epoch_ms('saved_at_ns')) }} as date_jst,
+        {{ vault_jst_datetime(vault_norm_epoch_ms('saved_at_ns')) }} as dt_jst,
+        '- ' || {{ vault_jst_datetime(vault_norm_epoch_ms('saved_at_ns')) }} ||
+        ' `request:' || coalesce(nullif(decision, ''), 'saved') || '`' ||
+        ' req `' || selection_id || '` — ' || {{ vault_table_cell('avatar_name') }} ||
+        ' (アイテム ' || coalesce(len(items), 0)::varchar || '件, platforms: `' || coalesce(array_to_string(platforms, ','), '-') || '`)' as line
+    from {{ ref('stg_local__requests') }}
+    where {{ vault_norm_epoch_ms('saved_at_ns') }} is not null
+),
+log_days as (
+    select
+        date_jst,
+        '## ' || date_jst || chr(10) || chr(10) ||
+        string_agg(line, chr(10) order by ts_ms desc, line) as day_md
+    from log_items
+    where date_jst is not null
+    group by date_jst
+),
+request_issue_counts as (
+    select
+        selection_id,
+        count(*) filter (where state = 'open') as open_cnt,
+        count(*) filter (where state != 'open') as resolved_cnt
+    from {{ ref('mart_issues') }}
+    group by selection_id
+),
+request_upload_agg as (
+    select
+        selection_id,
+        string_agg(platform || ':' || state, ', ' order by platform) as state_summary,
+        bool_or(state = 'stop') as has_stop
+    from {{ ref('mart_uploads') }}
+    group by selection_id
+),
+req_page_docs as (
+    select
+        'wiki/requests/' || rp.slug || '.md' as path,
+        '---' || chr(10) ||
+        'type: ''record''' || chr(10) ||
+        'title: ' || {{ vault_yaml_str("'Request: ' || coalesce(nullif(rp.avatar_name, ''), rp.selection_id)") }} || chr(10) ||
+        'description: ' || {{ vault_yaml_str("'改変リクエスト ' || rp.selection_id || ' の選択内容・プラットフォーム状態・関連Issue'") }} || chr(10) ||
+        'tags:' || chr(10) ||
+        '  - kaihenfactory' || chr(10) ||
+        '  - request' || chr(10) ||
+        'status: ''stable''' || chr(10) ||
+        'sources:' || chr(10) ||
+        '  - id: ''requests''' || chr(10) ||
+        '    resource: ''kaihen://duckdb/stg_local__requests''' || chr(10) ||
+        '  - id: ''uploads''' || chr(10) ||
+        '    resource: ''kaihen://duckdb/mart_uploads''' || chr(10) ||
+        'generated:' || chr(10) ||
+        '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+        coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+        '---' || chr(10) || chr(10) ||
+        '# ' || {{ vault_table_cell("coalesce(nullif(rp.avatar_name, ''), rp.selection_id)") }} || ' (`' || rp.selection_id || '`)' || chr(10) || chr(10) ||
+        '[トップ](../../index.md) · [Wiki索引](../index.md) · [アバター台帳](../avatars.md) · [Issue一覧](../issues.md)' || chr(10) || chr(10) ||
+        '## リクエスト概要' || chr(10) || chr(10) ||
+        '| 項目 | 値 |' || chr(10) ||
+        '| --- | --- |' || chr(10) ||
+        '| Selection ID | `' || rp.selection_id || '` |' || chr(10) ||
+        '| Decision / Mode | `' || coalesce(nullif(rp.decision, ''), '-') || '` / `' || coalesce(nullif(rp.upload_mode, ''), 'new') || '`' ||
+        case when nullif(trim(coalesce(rp.update_from_selection_id, '')), '') is not null
+            then ' (元Selection: `' || rp.update_from_selection_id || '`)'
+            else '' end || ' |' || chr(10) ||
+        '| ベースアバター | ' || {{ vault_table_cell("coalesce(ap.display_name, rp.avatar_product_key)") }} || ' (`' || rp.avatar_product_key || '`) |' || chr(10) ||
+        '| Avatar Prefab GUID | `' || coalesce(nullif(rp.avatar_prefab_guid, ''), '-') || '` |' || chr(10) ||
+        '| 互換性確認 | ' || case when rp.compatibility_confirmed then '✅ 確認済み' else '⚠️ 未確認' end || ' (`' || coalesce(nullif(rp.compatibility_source, ''), '-') || '`) |' || chr(10) ||
+        '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
+        '| Request Hash | `' || coalesce(nullif(rp.request_hash, ''), '-') || '` |' || chr(10) ||
+        '| 更新日時 | ' || {{ vault_jst_datetime(vault_norm_epoch_ms('rp.saved_at_ns')) }} || ' |' || chr(10) || chr(10) ||
+        '## 選択アイテム一覧' || chr(10) || chr(10) ||
+        '| # | 商品 | 役割 | ソース | Prefab GUID |' || chr(10) ||
+        '| ---: | --- | --- | --- | --- |' || chr(10) ||
+        coalesce((
+            select string_agg(
+                '| ' || it.ord::varchar ||
+                ' | ' || {{ vault_table_cell("coalesce(ip.display_name, it.val.product_key)") }} || ' (`' || coalesce(it.val.product_key, '-') || '`)' ||
+                ' | `' || coalesce(nullif(ip.selection_role, ''), '-') || '`' ||
+                ' | `' || coalesce(nullif(it.val.package.source, ''), '-') || '`' ||
+                ' | `' || coalesce(nullif(it.val.prefab_guid, ''), '-') || '` |',
+                chr(10) order by it.ord
+            )
+            from unnest(rp.items) with ordinality as it(val, ord)
+            left join product_lookup ip on ip.product_key = it.val.product_key
+        ), '| - | 選択アイテムなし | - | - | - |') || chr(10) || chr(10) ||
+        '## プラットフォーム別 Upload 状態' || chr(10) || chr(10) ||
+        '> [!note]' || chr(10) ||
+        '> Blueprint ID は秘密境界規則により [アバター台帳](../avatars.md) のみに表示します。' || chr(10) || chr(10) ||
+        '| Platform | 状態 | UploadSetting ID | 出力Prefab GUID | 停止理由 |' || chr(10) ||
+        '| --- | --- | --- | --- | --- |' || chr(10) ||
+        coalesce((
+            select string_agg(
+                '| `' || u.platform || '`' ||
+                ' | `' || u.state || '`' ||
+                ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
+                ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
+                ' | ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(u.stop_reason, ''), '-')")) }} || ' |',
+                chr(10) order by u.platform
+            )
+            from {{ ref('mart_uploads') }} u
+            where u.selection_id = rp.selection_id
+        ), '| - | 未記録 | - | - | - |') || chr(10) || chr(10) ||
+        '## 関連 Issue' || chr(10) || chr(10) ||
+        coalesce((
+            select string_agg(
+                '- `' || i.issue_id || '` **[' || i.state || ']** `' || i.stage || '` (' || coalesce(nullif(i.platform, ''), '-') || ') · 発生' || i.occurrences::varchar || '回: ' ||
+                {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom, ''), '-')")) }},
+                chr(10) order by (i.state = 'open') desc, i.last_seen desc, i.issue_id
+            )
+            from {{ ref('mart_issues') }} i
+            where i.selection_id = rp.selection_id
+        ), 'このリクエストに紐づく Issue はありません。') || chr(10) as content
+    from request_pages rp
+    left join product_lookup ap on ap.product_key = rp.avatar_product_key
+)
+
+-- 1. Root index.md (OKF v0.3 manifest)
+select
+    'index.md' as path,
+    '---' || chr(10) ||
+    'okf_version: "0.3"' || chr(10) ||
+    'title: ''KaihenFactory Vault''' || chr(10) ||
+    'description: ''ローカルVRChatアバター改変・BOOTH資産・アップロード状態・Issueの決定論ナレッジベース''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - vrchat' || chr(10) ||
+    '  - okf' || chr(10) ||
+    '---' || chr(10) || chr(10) ||
+    '# KaihenFactory Vault' || chr(10) || chr(10) ||
+    case
+        when (select count(*) from open_issues) > 0 or (select count(*) from {{ ref('mart_uploads') }} where state = 'stop') > 0 then
+            '> [!warning] 要確認事項があります' || chr(10) ||
+            '> 未解決Issue **' || (select count(*) from open_issues)::varchar || '件** / 要停止(Stop)リクエスト **' ||
+            (select count(*) from {{ ref('mart_uploads') }} where state = 'stop')::varchar || '件** を確認してください。詳細は [wiki/issues](wiki/issues.md) を参照。' || chr(10) || chr(10)
+        else
+            '> [!tip] すべての記録済みジョブは正常です' || chr(10) ||
+            '> 未解決のIssue・停止状態のリクエストはありません。[組み合わせ候補](wiki/combinations.md) から次の改変を選べます。' || chr(10) || chr(10)
+    end ||
+    '## 全体サマリー' || chr(10) || chr(10) ||
+    '| 指標 | 件数 | 詳細ページ |' || chr(10) ||
+    '| --- | ---: | --- |' || chr(10) ||
+    '| 保存済みBOOTH商品 | ' || (select count(*) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| Unityパッケージ | ' || (select coalesce(sum(package_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| 検出Prefab総数 | ' || (select coalesce(sum(prefab_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| 現在リクエスト (Selection) | ' || (select count(*) from request_pages)::varchar || ' | [Wiki索引](wiki/index.md) |' || chr(10) ||
+    '| Upload記録（確認済 / 停止 / 進行・待機） | ' ||
+        (select count(*) from {{ ref('mart_uploads') }} where state in ('upload_confirmed_cau', 'upload_confirmed_manual'))::varchar || ' / ' ||
+        (select count(*) from {{ ref('mart_uploads') }} where state = 'stop')::varchar || ' / ' ||
+        (select count(*) from {{ ref('mart_uploads') }} where state not in ('upload_confirmed_cau', 'upload_confirmed_manual', 'stop'))::varchar ||
+        ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
+    '| Issue（未解決 / 解決済み） | ' || (select count(*) from open_issues)::varchar || ' / ' || (select count(*) from resolved_issues)::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
+    '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
+    '| MochiFitterプロファイル | ' || (select count(*) from {{ ref('stg_mochifitter__profiles') }})::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) || chr(10) ||
+    '## 要対応アクション' || chr(10) || chr(10) ||
+    coalesce((
+        select string_agg(
+            '- ❗ **`' || i.issue_id || '`** (' || i.stage || ' / ' || coalesce(nullif(i.platform, ''), '-') || ', ' || i.occurrences::varchar || '回): ' ||
+            case when i.req_slug is not null then '[`' || i.selection_id || '`](wiki/requests/' || i.req_slug || '.md) — ' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '` — ' end ||
+            {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }},
+            chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
+        )
+        from (select * from open_issues order by occurrences desc, last_seen desc, issue_id limit 10) i
+    ), '- 未解決Issueはありません。次の着せ替え候補は [組み合わせ探索](wiki/combinations.md) で確認できます。') || chr(10) || chr(10) ||
+    '## ナビゲーション' || chr(10) || chr(10) ||
+    '| ページ | 種別 | 内容 |' || chr(10) ||
+    '| --- | --- | --- |' || chr(10) ||
+    '| [wiki/index](wiki/index.md) | Directory | 全ドキュメントと各リクエスト個別ページの索引 |' || chr(10) ||
+    '| [wiki/assets](wiki/assets.md) | Catalog | 役割別BOOTH商品・パッケージ・Prefab一覧 |' || chr(10) ||
+    '| [wiki/combinations](wiki/combinations.md) | Synthesis | 実績ペア・未活用対応候補・MochiFitter対応表 |' || chr(10) ||
+    '| [wiki/avatars](wiki/avatars.md) | Ledger | アップロード状態・Blueprint ID台帳（Blueprint ID限定公開領域） |' || chr(10) ||
+    '| [wiki/issues](wiki/issues.md) | Ledger | 未解決・解決済みIssue詳細と欠損GUIDリスト |' || chr(10) ||
+    '| [log](log.md) | Log | ローカル実行イベント・リクエストの時系列履歴 (JST) |' || chr(10) ||
+    '| [wiki/knowledge/dependency-closure-and-vpm](wiki/knowledge/dependency-closure-and-vpm.md) | Reference | 依存閉包・VPM/Shader不足時の確定ルール |' || chr(10) ||
+    '| [wiki/knowledge/mochifitter-and-free-booth](wiki/knowledge/mochifitter-and-free-booth.md) | Reference | MochiFitterプロファイルと対応探索の仕組み |' || chr(10) as content
+
 union all
-select 'wiki/assets.md', '# 商品一覧' || chr(10) || chr(10) ||
-    coalesce((select string_agg(
-        '## ' || {{ markdown_label("coalesce(nullif(name, ''), product_key)") }} || chr(10) || chr(10) ||
-        case when image_uri is not null then '![](<' || image_uri || '>)' || chr(10) || chr(10) else '' end ||
-        '- 商品ID: ' || {{ markdown_label("coalesce(product_id, '未確認')") }} || chr(10) ||
-        '- 種別: ' || {{ markdown_label("coalesce(product_type, '未分類')") }} || chr(10) ||
-        case when len(dictionary_roles) > 0 then '- 公開辞書の分類候補: ' || array_to_string(dictionary_roles, ', ') || chr(10) else '' end ||
-        '- 購入: ' || case when purchased is true then '確認済み' when purchased is false then '未購入' else '未確認' end || chr(10) ||
-        '- 保存: ' || case when saved is true then 'あり' when saved is false then 'なし' else '未確認' end || chr(10) ||
-        '- Unityパッケージ: ' || package_count::varchar,
-        chr(10) || chr(10) order by name, product_key) from {{ ref('mart_products') }}), '商品がありません。') || chr(10)
+
+-- 2. log.md (NO YAML frontmatter per OKF v0.3 section 9)
+select
+    'log.md' as path,
+    '# 変更履歴 (Log)' || chr(10) || chr(10) ||
+    '新しい日付順（JST）で記録します。Blueprint ID / User ID は自動的に伏字化されます。' || chr(10) || chr(10) ||
+    coalesce((
+        select string_agg(day_md, chr(10) || chr(10) order by date_jst desc)
+        from log_days
+    ), 'まだローカルイベント・リクエスト履歴はありません。') || chr(10) as content
+
 union all
-select 'wiki/avatars.md', '# アバターの改変・アップロード状況' || chr(10) || chr(10) ||
-    'CAUへの登録とVRChatへのアップロード完了は別の状態です。' || chr(10) ||
-    coalesce((select string_agg('- ' || {{ markdown_label("coalesce(nullif(avatar_name, ''), selection_id)") }} || ' / ' ||
-        {{ markdown_label("coalesce(platform, '未指定')") }} || ': ' ||
-        case when state = 'upload_confirmed_cau' then 'CAUでアップロード完了: ' || blueprint_id
-             when state = 'upload_confirmed_manual' then '利用者がアップロード完了を確認: ' || blueprint_id
-             when state = 'upload_review_required' then '以前はアップロード済み、現在の成果または依存資産は要確認' || coalesce('; ' || blueprint_id, '')
-             when state = 'output_missing' then 'PrefabまたはCAU設定の欠損・変更' || coalesce(' / 以前のID: ' || blueprint_id, '')
-             when state = 'cau_registered' then 'CAU登録済み・アップロード未確認'
-             when state = 'compatibility_unconfirmed' then '衣装の対応未確認・予約の取消が必要'
-             when state = 'stopped' then '停止（[[wiki/issues]]）'
-             when state = 'cancelled' then '取り消し済み（履歴保持）'
-             when state = 'pending' then '未処理' else '未採用' end || chr(10) || '  - 選択ID: ' || regexp_replace(selection_id, '[^0-9a-f-]', '', 'g') ||
-        case when output_prefab_guid is not null then chr(10) || '  - Prefab GUID: ' || {{ markdown_label('output_prefab_guid') }} else '' end,
-        chr(10) order by selection_id, platform) from {{ ref('mart_uploads') }}), '改変履歴がありません。') || chr(10)
+
+-- 3. wiki/index.md (NO YAML frontmatter per OKF v0.3 section 8.2)
+select
+    'wiki/index.md' as path,
+    '# KaihenFactory Wiki 索引' || chr(10) || chr(10) ||
+    '[ルート概要](../index.md) · [変更履歴 (Log)](../log.md)' || chr(10) || chr(10) ||
+    '## コア台帳・リファレンス' || chr(10) || chr(10) ||
+    '| ページ | OKF Type | 概要 |' || chr(10) ||
+    '| --- | --- | --- |' || chr(10) ||
+    '| [assets](assets.md) | `catalog` | 所持アセット・パッケージ・Prefab一覧 |' || chr(10) ||
+    '| [combinations](combinations.md) | `synthesis` | 利用実績・未活用対応候補・MochiFitter対応表 |' || chr(10) ||
+    '| [avatars](avatars.md) | `ledger` | アバターUpload状態・Blueprint ID管理 |' || chr(10) ||
+    '| [issues](issues.md) | `ledger` | Open/Resolved Issue一覧と解決根拠 |' || chr(10) ||
+    '| [依存閉包・VPMガイド](knowledge/dependency-closure-and-vpm.md) | `reference` | Import前の欠損GUID・VPM判定仕様 |' || chr(10) ||
+    '| [MochiFitter・対応探索](knowledge/mochifitter-and-free-booth.md) | `reference` | MochiFitterプロファイルと対応探索の境界 |' || chr(10) || chr(10) ||
+    '## リクエスト別詳細 (`requests/`)' || chr(10) || chr(10) ||
+    '| Selection | アバター | プラットフォーム | Upload状態 | 未解決Issue |' || chr(10) ||
+    '| --- | --- | --- | --- | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| [`' || rp.selection_id || '`](requests/' || rp.slug || '.md)' ||
+            ' | ' || {{ vault_table_cell("coalesce(nullif(rp.avatar_name, ''), rp.avatar_product_key)") }} ||
+            ' | `' || coalesce(array_to_string(rp.platforms, ','), '-') || '`' ||
+            ' | `' || coalesce(rua.state_summary, rp.decision, '-') || '`' ||
+            ' | ' || coalesce(ric.open_cnt, 0)::varchar || ' |',
+            chr(10) order by rp.saved_at_ns desc nulls last, rp.selection_id
+        )
+        from request_pages rp
+        left join request_upload_agg rua on rua.selection_id = rp.selection_id
+        left join request_issue_counts ric on ric.selection_id = rp.selection_id
+    ), '| - | 現在のリクエストはありません | - | - | 0 |') || chr(10) as content
+
 union all
-select 'wiki/issues.md', '# Local issues' || chr(10) || chr(10) ||
-    coalesce((select string_agg(
-        '- ' || event_type || ' / ' || coalesce(stage, 'unknown') || ' / ' || state ||
-        ' (' || occurrences::varchar || ' occurrence(s))' || chr(10) ||
-        '  - Issue: ' || issue_id || chr(10) ||
-        '  - Symptom: ' || coalesce(symptom, 'Unknown') ||
-        case when occurrence_source is not null then chr(10) || '  - Source: ' || occurrence_source else '' end ||
-        case when resolution is not null then chr(10) ||
-            '  - ' || case when state = 'open' then 'Previous resolution: ' else 'Resolution: ' end || resolution ||
-            chr(10) || '  - Cause: ' || coalesce(cause, 'Unknown') ||
-            chr(10) || '  - Evidence: ' || coalesce(evidence, 'Unknown') else '' end,
-        chr(10) order by (state = 'open') desc, occurrences desc, issue_id)
-        from (
-            select * exclude (stage, symptom, cause, resolution, evidence, occurrence_source),
-                {% for column in ['stage', 'symptom', 'cause', 'resolution', 'evidence', 'occurrence_source'] %}
-                {% if column != 'symptom' %}left({% endif %}regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
-        '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
-        '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'){% if column != 'symptom' %}, 600){% endif %} as {{ column }}{% if not loop.last %},{% endif %}
-                {% endfor %}
-            from {{ ref('mart_issues') }}
-        )), 'No recorded issues') || chr(10)
+
+-- 4. wiki/assets.md (type: catalog)
+select
+    'wiki/assets.md' as path,
+    '---' || chr(10) ||
+    'type: ''catalog''' || chr(10) ||
+    'title: ''保存済みアセット・Prefab台帳''' || chr(10) ||
+    'description: ''BOOTH Library Manager 等でインデックスされたローカル所持アセット・パッケージ・Prefabの役割別一覧''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - assets' || chr(10) ||
+    '  - prefabs' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''products''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_products''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# 保存済みアセット・Prefab台帳' || chr(10) || chr(10) ||
+    '[トップ](../index.md) · [Wiki索引](index.md) · [組み合わせ探索](combinations.md)' || chr(10) || chr(10) ||
+    '## 役割別サマリー' || chr(10) || chr(10) ||
+    '| 役割 | 商品数 | パッケージ数 | 検出Prefab数 |' || chr(10) ||
+    '| --- | ---: | ---: | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg(line, chr(10) order by role_rank)
+        from role_summary_rows
+    ), '| なし | 0 | 0 | 0 |') || chr(10) || chr(10) ||
+    coalesce((
+        select string_agg(section_md, chr(10) || chr(10) order by role_rank)
+        from asset_role_sections
+    ), '保存済みフォルダはありません。') || chr(10) as content
+
+union all
+
+-- 5. wiki/combinations.md (type: synthesis)
+select
+    'wiki/combinations.md' as path,
+    '---' || chr(10) ||
+    'type: ''synthesis''' || chr(10) ||
+    'title: ''組み合わせ実績・未活用候補・MochiFitter対応表''' || chr(10) ||
+    'description: ''過去の利用済み組み合わせ、未活用の所持対応衣装・アイテム候補、およびMochiFitterプロファイル一覧''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - combinations' || chr(10) ||
+    '  - mochifitter' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''combinations''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_combinations''' || chr(10) ||
+    '  - id: ''mochifitter''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/stg_mochifitter__profiles''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# 組み合わせ実績・未活用候補・MochiFitter対応表' || chr(10) || chr(10) ||
+    '[トップ](../index.md) · [Wiki索引](index.md) · [アセット台帳](assets.md)' || chr(10) || chr(10) ||
+    '## 1. 利用実績のある組み合わせ' || chr(10) || chr(10) ||
+    '| アバター | アイテム | Prefab | 根拠 | 適用範囲 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_table_cell("coalesce(ap.display_name, c.avatar_product_key)") }} ||
+            ' | ' || {{ vault_table_cell("coalesce(ip.display_name, c.item_product_key)") }} ||
+            ' | ' || {{ vault_code_span("coalesce(nullif(c.item_prefab_path, ''), c.item_prefab_guid)") }} ||
+            ' | ' || {{ vault_table_cell('c.evidence') }} ||
+            ' | ' || {{ vault_table_cell('c.applicability') }} || ' |',
+            chr(10) order by coalesce(ap.display_name, c.avatar_product_key), coalesce(ip.display_name, c.item_product_key), c.item_prefab_path
+        )
+        from {{ ref('mart_combinations') }} c
+        left join product_lookup ap on ap.product_key = c.avatar_product_key
+        left join product_lookup ip on ip.product_key = c.item_product_key
+        where c.used_before is true
+    ), '| - | 利用実績はまだありません | - | - | - |') || chr(10) || chr(10) ||
+    '## 2. 所持アバター × 未活用の対応アイテム候補' || chr(10) || chr(10) ||
+    '| アバター | アイテム | パッケージ | Prefab | 根拠 | 適用範囲 | BOOTH |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_table_cell("coalesce(ap.display_name, c.avatar_product_key)") }} ||
+            ' | ' || {{ vault_table_cell("coalesce(ip.display_name, c.item_product_key)") }} ||
+            ' | `' || coalesce(nullif(c.item_package_source, ''), '-') || '`' ||
+            ' | ' || {{ vault_code_span("coalesce(nullif(c.item_prefab_path, ''), c.item_prefab_guid)") }} ||
+            ' | ' || {{ vault_table_cell('c.evidence') }} ||
+            ' | ' || {{ vault_table_cell('c.applicability') }} ||
+            ' | ' || {{ vault_booth_link('ip.product_id') }} || ' |',
+            chr(10) order by coalesce(ap.display_name, c.avatar_product_key), coalesce(ip.display_name, c.item_product_key), c.item_prefab_path
+        )
+        from {{ ref('mart_combinations') }} c
+        left join product_lookup ap on ap.product_key = c.avatar_product_key
+        left join product_lookup ip on ip.product_key = c.item_product_key
+        where c.used_before is not true
+    ), '| - | 未活用の対応候補はありません | - | - | - | - | - |') || chr(10) || chr(10) ||
+    '## 3. MochiFitter プロファイル対応表' || chr(10) || chr(10) ||
+    '| 対象アバター | 所持 | Profile ID | Ver | Free | Official | 配布リンク | ソース |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_table_cell("coalesce(pbi.display_name, mp.avatar_product_id)") }} || ' (`' || coalesce(mp.avatar_product_id, '-') || '`)' ||
+            ' | ' || case when pbi.display_name is not null then '所持' else '未所持' end ||
+            ' | `' || coalesce(nullif(mp.profile_id, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(mp.profile_version, ''), '-') || '`' ||
+            ' | ' || case when mp.free then '無料' else '有料/要確認' end ||
+            ' | ' || case when mp.official then '公式' else '非公式' end ||
+            ' | ' || case
+                when lower(coalesce(mp.download_url, '')) like 'http://%' or lower(coalesce(mp.download_url, '')) like 'https://%'
+                    then '[配布元](' || replace(mp.download_url, ' ', '%20') || ')'
+                else {{ vault_booth_link('mp.download_product_id') }}
+            end ||
+            ' | ' || {{ vault_table_cell('mp.source') }} || ' |',
+            chr(10) order by (pbi.display_name is not null) desc, coalesce(pbi.display_name, mp.avatar_product_id), mp.profile_id
+        )
+        from {{ ref('stg_mochifitter__profiles') }} mp
+        left join product_by_id pbi on pbi.product_id = mp.avatar_product_id
+    ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | - | - |') || chr(10) as content
+
+union all
+
+-- 6. wiki/avatars.md (type: ledger; ONLY document allowed to include blueprint_id)
+select
+    'wiki/avatars.md' as path,
+    '---' || chr(10) ||
+    'type: ''ledger''' || chr(10) ||
+    'title: ''アバターUpload状態・Blueprint ID台帳''' || chr(10) ||
+    'description: ''アバター別の現在状態・UploadSetting・Blueprint ID（当ページ限定管理）''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - avatars' || chr(10) ||
+    '  - uploads' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''uploads''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_uploads''' || chr(10) ||
+    '  - id: ''products''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_products''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# アバター Upload 状態・Blueprint ID 台帳' || chr(10) || chr(10) ||
+    '> [!caution] 取り扱い注意' || chr(10) ||
+    '> VRChat Blueprint ID (`avtr_...`) は本ページおよびローカル改変処理のみで管理します。外部Issue・ログ・公開資料へ転記しないでください。' || chr(10) || chr(10) ||
+    '[トップ](../index.md) · [Wiki索引](index.md) · [Issue台帳](issues.md)' || chr(10) || chr(10) ||
+    '## Upload 状態サマリー' || chr(10) || chr(10) ||
+    '| 状態 | 件数 |' || chr(10) ||
+    '| --- | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg('| `' || state_label || '` | ' || cnt::varchar || ' |', chr(10) order by state_label)
+        from upload_summary_by_state
+    ), '| 記録なし | 0 |') || chr(10) || chr(10) ||
+    '## アバター別 Upload 管理一覧' || chr(10) || chr(10) ||
+    '| Selection | アバター名 | Platform | 状態 | Blueprint ID | UploadSetting | 出力Prefab | 停止理由 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || case when rp.slug is not null then '[`' || u.selection_id || '`](requests/' || rp.slug || '.md)' else '`' || coalesce(nullif(u.selection_id, ''), '-') || '`' end ||
+            ' | ' || {{ vault_table_cell('u.avatar_name') }} ||
+            ' | `' || coalesce(nullif(u.platform, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(u.state, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(u.blueprint_id, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
+            ' | ' || {{ vault_table_cell('u.stop_reason') }} || ' |',
+            chr(10) order by (u.state = 'stop') desc, u.selection_id, u.platform
+        )
+        from {{ ref('mart_uploads') }} u
+        left join request_pages rp on rp.selection_id = u.selection_id
+    ), '| - | Upload対象はまだありません | - | - | - | - | - | - |') || chr(10) || chr(10) ||
+    '## 更新候補アバター（Blueprint 確認済み）' || chr(10) || chr(10) ||
+    '| 最新Selection | アバター名 | Blueprint ID | プラットフォーム | 進行中Update |' || chr(10) ||
+    '| --- | --- | --- | --- | ---: |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| [`' || t.selection_id || '`](requests/' || rp.slug || '.md)' ||
+            ' | ' || {{ vault_table_cell('t.avatar_name') }} ||
+            ' | `' || t.blueprint_id || '`' ||
+            ' | `' || coalesce(array_to_string(t.platforms, ','), '-') || '`' ||
+            ' | ' || t.pending_updates::varchar || ' |',
+            chr(10) order by coalesce(t.avatar_name, t.selection_id)
+        )
+        from {{ ref('mart_update_targets') }} t
+        join request_pages rp on rp.selection_id = t.selection_id
+    ), '| - | 更新可能な確認済みアバターはまだありません | - | - | 0 |') || chr(10) || chr(10) ||
+    '## 所持ベースアバター製品（未選択含む）' || chr(10) || chr(10) ||
+    '| 商品キー | 商品名 | パッケージ数 | Prefab数 | BOOTH |' || chr(10) ||
+    '| --- | --- | ---: | ---: | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || ps.product_key || '`' ||
+            ' | ' || {{ vault_table_cell('ps.name') }} ||
+            ' | ' || coalesce(ps.package_count, 0)::varchar ||
+            ' | ' || ps.prefab_count::varchar ||
+            ' | ' || {{ vault_booth_link('ps.product_id') }} || ' |',
+            chr(10) order by coalesce(ps.name, ps.product_key)
+        )
+        from product_stats ps
+        where ps.selection_role = 'avatar'
+    ), '| - | 登録済みベースアバター製品はありません | 0 | 0 | - |') || chr(10) as content
+
+union all
+
+-- 7. wiki/issues.md (type: ledger; Blueprint IDs redacted)
+select
+    'wiki/issues.md' as path,
+    '---' || chr(10) ||
+    'type: ''ledger''' || chr(10) ||
+    'title: ''Issue・エラー・解決記録''' || chr(10) ||
+    'description: ''インポート・ビルド・アップロード工程で検知された障害と解決根拠の台帳''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - issues' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''issues''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_issues''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# Issue・エラー・解決記録' || chr(10) || chr(10) ||
+    '[トップ](../index.md) · [Wiki索引](index.md) · [アバター台帳](avatars.md)' || chr(10) || chr(10) ||
+    '## 概要' || chr(10) || chr(10) ||
+    '| 区分 | 件数 | 発生回数合計 |' || chr(10) ||
+    '| --- | ---: | ---: |' || chr(10) ||
+    '| 未解決 (`open`) | ' || (select count(*) from open_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from open_issues)::varchar || ' |' || chr(10) ||
+    '| 解決済み (`resolved`) | ' || (select count(*) from resolved_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from resolved_issues)::varchar || ' |' || chr(10) || chr(10) ||
+    '## 未解決の Issue (`open`)' || chr(10) || chr(10) ||
+    coalesce((
+        select string_agg(
+            '### `' || i.issue_id || '` — `' || coalesce(nullif(i.stage, ''), '-') || '` / `' || coalesce(nullif(i.platform, ''), '-') || '`' || chr(10) || chr(10) ||
+            '- リクエスト: ' || case when i.req_slug is not null then '[`' || i.selection_id || '`](requests/' || i.req_slug || '.md)' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '`' end ||
+            ' · 発生回数: **' || coalesce(i.occurrences, 0)::varchar || '回**' ||
+            ' · 初回/最終: `' || coalesce(nullif(i.first_seen::varchar, ''), '-') || '` 〜 `' || coalesce(nullif(i.last_seen::varchar, ''), '-') || '`' || chr(10) ||
+            '- エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '` · Target GUID: `' || coalesce(nullif(i.target_guid, ''), '-') || '`' || chr(10) ||
+            '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }} ||
+            case
+                when strpos(coalesce(i.symptom, ''), '; Missing dependency GUIDs: ') > 0 then
+                    chr(10) || '- **欠損依存GUID**:' || chr(10) ||
+                    '  - `' || replace(replace({{ vault_scrub_ids("split_part(i.symptom, '; Missing dependency GUIDs: ', 2)") }}, ', ', '`' || chr(10) || '  - `'), '; ', '`' || chr(10) || '  - `') || '`'
+                else ''
+            end || chr(10) ||
+            case when nullif(trim(coalesce(i.cause, '')), '') is not null
+                then '- **原因**: ' || {{ vault_table_cell(vault_scrub_ids('i.cause')) }} || chr(10)
+                else '' end ||
+            case when nullif(trim(coalesce(i.evidence, '')), '') is not null
+                then '- **根拠**: ' || {{ vault_table_cell(vault_scrub_ids('i.evidence')) }} || chr(10)
+                else '' end,
+            chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
+        )
+        from open_issues i
+    ), '未解決の Issue はありません。') || chr(10) || chr(10) ||
+    '## 解決済みの Issue (`resolved`)' || chr(10) || chr(10) ||
+    '| Issue ID | 対象 | Stage | 症状 | 解決策・根拠 | 解決日時 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || i.issue_id || '`' ||
+            ' | ' || case when i.req_slug is not null then '[`' || i.selection_id || '`](requests/' || i.req_slug || '.md)' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '`' end ||
+            ' | `' || coalesce(nullif(i.stage, ''), '-') || '`' ||
+            ' | ' || {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }} ||
+            ' | ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.resolution, ''), '-') || case when nullif(i.evidence, '') is not null then ' (' || i.evidence || ')' else '' end")) }} ||
+            ' | ' || {{ vault_table_cell("coalesce(i.resolved_at::varchar, '-')") }} || ' |',
+            chr(10) order by i.resolved_at desc nulls last, i.issue_id
+        )
+        from resolved_issues i
+    ), '| - | - | - | 解決済みIssueはまだありません | - | - |') || chr(10) as content
+
+union all
+
+-- 8. wiki/knowledge/dependency-closure-and-vpm.md (type: reference)
+select
+    'wiki/knowledge/dependency-closure-and-vpm.md' as path,
+    '---' || chr(10) ||
+    'type: ''reference''' || chr(10) ||
+    'title: ''依存閉包と VPM / Shader 判定仕様''' || chr(10) ||
+    'description: ''Unitypackageインポート前に実施する依存GUID閉包チェックとVPMパッケージ前提の仕様''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - dependency-closure' || chr(10) ||
+    '  - vpm' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''mission''' || chr(10) ||
+    '    resource: ''https://github.com/KAFKA2306/KaihenFactory/blob/main/MISSION.md''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# 依存閉包と VPM / Shader 判定仕様' || chr(10) || chr(10) ||
+    '[トップ](../../index.md) · [Wiki索引](../index.md) · [アセット台帳](../assets.md) · [Issue台帳](../issues.md)' || chr(10) || chr(10) ||
+    '## ルールと止めるタイミング' || chr(10) || chr(10) ||
+    '1. **配布アーカイブ無改変**: `.unitypackage` / `.zip` / BOOTH原資産は一切書き換えず、SHA-256で識別します。' || chr(10) ||
+    '2. **Import前閉包検証**: 選択されたアバターとアイテム群の`.unitypackage`から参照GUIDとアセットGUIDを走査し、既知のUnity組込・SDK・VPM・選択内アセットで解決できないGUIDが残る場合、Unity起動前に停止して [Issue台帳](../issues.md) へ記録します。' || chr(10) ||
+    '3. **VPM依存の切り分け**: `Packages/vpm-manifest.json` だけで解決不能なシェーダーやツールGUID（例: lilToon / Unity-Chan Toon Shader / Modular Avatar 等の不足）を検知した場合も、空の代替に逃げず未解決Issueとして原因と欠損GUIDを提示します。' || chr(10) ||
+    '4. **UUIDv5 決定論 `.meta`**: Git管理外としながら、デプロイ時の生成物に一貫したGUIDを付与します。' || chr(10) as content
+
+union all
+
+-- 9. wiki/knowledge/mochifitter-and-free-booth.md (type: reference)
+select
+    'wiki/knowledge/mochifitter-and-free-booth.md' as path,
+    '---' || chr(10) ||
+    'type: ''reference''' || chr(10) ||
+    'title: ''MochiFitter プロファイルと対応探索の境界''' || chr(10) ||
+    'description: ''非対応衣装向けMochiFitterプロファイル照合と、未活用所持アイテム探索の確定方針''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - mochifitter' || chr(10) ||
+    '  - catalog' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''mission''' || chr(10) ||
+    '    resource: ''https://github.com/KAFKA2306/KaihenFactory/blob/main/MISSION.md''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# MochiFitter プロファイルと対応探索の境界' || chr(10) || chr(10) ||
+    '[トップ](../../index.md) · [Wiki索引](../index.md) · [組み合わせ探索](../combinations.md) · [アセット台帳](../assets.md)' || chr(10) || chr(10) ||
+    '## 対応確認と未活用探索' || chr(10) || chr(10) ||
+    '- **所持資産間の対応探索**: VRCatalogue辞書・過去の利用済み履歴・パッケージ内対応表記を組み合わせて、まだ組んでいない所持アイテム候補を [組み合わせ探索](../combinations.md) に出力します。' || chr(10) ||
+    '- **MochiFitter プロファイル一覧**: `MochiFitter_Profiles` キャッシュから対象アバターの変換プロファイル有無・配布元・公式区分を表示します（プロファイルの自動ダウンロードや変換実行自体は現在手動・別工程です）。' || chr(10) ||
+    '- **BOOTH 無料配布・自動DLとの棲み分け**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager および利用者操作ツールに委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
+
+union all
+
+-- 10. Individual request pages: wiki/requests/<slug>.md
+select path, content from req_page_docs

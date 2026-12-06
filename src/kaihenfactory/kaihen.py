@@ -620,9 +620,10 @@ def refresh_locked(booth, unity, data, db_dir, target):
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
                     image_uri, package_count,
-                    list_transform(packages, lambda pkg: struct_pack(
+                    [struct_pack(
                         package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256,
-                        prefabs := pkg.prefabs, inspection_error := pkg.inspection_error)) as packages,
+                        prefabs := pkg.prefabs, inspection_error := pkg.inspection_error)
+                     for pkg in coalesce(packages, [])] as packages,
                     previous_avatar, last_avatar, previous_item,
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
@@ -1148,8 +1149,19 @@ def vault(unity, target, documents):
             changes[relative] = payloads[relative]
     for relative, payload in changes.items():
         write_atomic(safe(target, relative), payload)
+    resolved_target = target.resolve()
     for relative in sorted(old.keys() - payloads.keys()):
-        safe(target, relative).unlink(missing_ok=True)
+        removed = safe(target, relative)
+        removed.unlink(missing_ok=True)
+        parent = removed.parent.resolve()
+        while parent != resolved_target and parent.is_dir():
+            if any(part.startswith(".") for part in parent.relative_to(resolved_target).parts):
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
     save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
