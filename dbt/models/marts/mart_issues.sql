@@ -36,6 +36,7 @@ with events as (
 )
 select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.target_guid, l.platform,
     l.symptom, l.error_code, s.occurrences, s.first_seen, s.last_seen, l.event_id as last_event_id,
+    l.source as occurrence_source,
     f.cause, f.resolution, f.evidence, f.source as resolution_source, f.resolution_event_id, f.resolved_at,
     case when f.occurrence_key = l.occurrence_key then 'resolved' else 'open' end as state
 from latest l join summary s using (problem_key) left join fixes f using (problem_key)
