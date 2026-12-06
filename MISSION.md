@@ -66,7 +66,7 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 GUIは最後の成功カタログと予約・中断情報を読み、未取得でも起動する。保存・取消・実行は共通経路を使う。未生成予約が残れば即時改変を無効にし、取消または明示的な一括改変を選ぶ。衣装なしでも標準調整・CAU登録を行う。選択の自動復元は現行パッケージ・Prefab GUID・SHA-256と一致する一意の履歴だけを未保存の画面選択に反映し、実行しない。操作・保存形式は [GUI](src/main.rs) と [README](README.md) を正本とする。
 
-同期は抽出・dbt・カタログ・Vault生成とUnityの準備を行い、改変・Uploadを開始しない。予約・結果・events・生成Prefab・CAU設定の更新を監視し、実行中の更新も次回へ渡す。辞書取得・商品抽出・履歴抽出を並行し、固定辞書と解析済みパッケージを再利用する。解凍は一度に1パッケージ、pathname/metaは順次読込、保存確認後はunitypackage以外の属性を調べない。NDJSONを商品単位で逐次出力し、同一内容の置換を省略する。入力・実装・SQL・依存・取得状態とDB/Vaultの所有・内容が一致すればdbtと文書生成を省略する。未取得は差分なしにせず、別キャッシュ台帳は作らない。実装は [CLI](src/kaihenfactory/kaihen.py) を正本とする。
+同期は抽出・dbt・カタログ・Vault生成とUnityの準備を行い、改変・Uploadを開始しない。予約・結果・events・生成Prefab・CAU設定も同じnotifyで監視し、実行中の更新は次回へ渡す。定期的なディレクトリ走査は行わない。辞書取得・商品抽出・履歴抽出を並行し、固定辞書と解析済みパッケージを再利用する。解凍は一度に1パッケージ、pathname/metaは順次読込、保存確認後はunitypackage以外の属性を調べない。NDJSONを商品単位で逐次出力し、同一内容の置換を省略する。入力・実装・SQL・依存・取得状態とDB/Vaultの所有・内容が一致すればdbtと文書生成を省略する。未取得は差分なしにせず、別キャッシュ台帳は作らない。実装は [CLI](src/kaihenfactory/kaihen.py) を正本とする。
 
 出力先は成功カタログの実パスを使用する。「Vaultを開く」は[Obsidian公式URI](https://obsidian.md/help/uri)と読み取り専用の登録情報からVault IDを解決し、未登録時は初回登録を案内する。設定の直接書換え・Explorerへの代替は行わない。[DuckDB並行処理契約](https://duckdb.org/docs/stable/connect/concurrency.html)に従いDBアクセスをCLIに集約し、競合時は前回成功データを保持して同じ操作を再試行する。SQLの状態判定をRustで再実装しない。
 

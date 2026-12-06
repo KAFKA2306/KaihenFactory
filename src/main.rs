@@ -150,32 +150,72 @@ fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> 
 }
 
 #[derive(Default)]
-struct BoothChanges {
+struct InputChanges {
     changed_at: Option<Instant>,
     error: Option<String>,
 }
 
-struct BoothWatch {
+struct InputWatch {
     _watcher: notify::RecommendedWatcher,
-    changes: Arc<Mutex<BoothChanges>>,
+    changes: Arc<Mutex<InputChanges>>,
 }
 
-impl BoothWatch {
-    fn new(root: &Path) -> Result<Self, String> {
-        let changes = Arc::new(Mutex::new(BoothChanges::default()));
+impl InputWatch {
+    fn new(booth: &Path, project: &Path, config: &Value) -> Result<Self, String> {
+        let booth = fs::canonicalize(booth).map_err(|e| e.to_string())?;
+        let project_parent = project.parent().ok_or("Missing project parent")?;
+        let parent = project_parent.ancestors().find(|p| p.is_dir()).ok_or("Missing workspace root")?;
+        let project = fs::canonicalize(parent).map_err(|e| e.to_string())?
+            .join(project.strip_prefix(parent).map_err(|e| e.to_string())?);
+        let mut tracked: Vec<PathBuf> = [".kaihenfactory/requests", ".kaihenfactory/results",
+            ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs", "Assets/Uploader/KaihenFactory"]
+            .iter().map(|p| project.join(p)).collect();
+        let mut roots = vec![booth.clone(), fs::canonicalize(parent).map_err(|e| e.to_string())?];
+        let db = match config.get("booth_library_db") {
+            Some(value) if !value.is_null() => {
+                let path = PathBuf::from(value.as_str().ok_or("Invalid booth_library_db")?);
+                if !path.is_absolute() { return Err("booth_library_db must be absolute".into()); }
+                Some(path)
+            }
+            _ => std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute())
+                .map(|p| p.join("pm.booth.library-manager/data.db")),
+        };
+        if let Some(db) = db {
+            let parent = db.parent().and_then(|p| p.ancestors().find(|p| p.is_dir()))
+                .ok_or("Missing BOOTH database parent")?;
+            let root = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+            let db = root.join(db.strip_prefix(parent).map_err(|e| e.to_string())?);
+            let mut wal = db.as_os_str().to_os_string();
+            wal.push("-wal");
+            tracked.extend([db, PathBuf::from(wal)]);
+            roots.push(root);
+        }
+        let changes = Arc::new(Mutex::new(InputChanges::default()));
         let shared = Arc::clone(&changes);
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(mut state) = shared.lock() {
                 match event {
                     Ok(event) if !matches!(event.kind, EventKind::Access(_)) => {
-                        state.changed_at = Some(Instant::now());
+                        let structure = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_)
+                            | EventKind::Modify(notify::event::ModifyKind::Name(_)));
+                        if event.need_rescan() || event.paths.iter().any(|path|
+                            path.starts_with(&booth) || tracked.iter().any(|p|
+                                path.starts_with(p) || (structure && p.starts_with(path)))) {
+                            state.changed_at = Some(Instant::now());
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => state.error = Some(error.to_string()),
                 }
             }
         }).map_err(|e| e.to_string())?;
-        watcher.watch(root, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+        roots.sort_by_key(|p| p.components().count());
+        let mut watched: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            if watched.iter().any(|p| root.starts_with(p)) { continue; }
+            watcher.watch(&root, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+            watched.push(root);
+        }
         Ok(Self { _watcher: watcher, changes })
     }
 }
@@ -195,13 +235,8 @@ struct App {
     child: Option<(Child, tempfile::NamedTempFile, &'static str, Vec<String>)>,
     ready: bool,
     retry_at: Option<(Instant, &'static str, Vec<String>)>,
-    booth_watch: Option<BoothWatch>,
-    booth_watch_error: Option<String>,
-    booth_db_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
-    booth_db_changed_at: Option<Instant>,
-    booth_db_error: Option<String>,
-    watch_at: Instant,
-    watch_state: Option<Vec<(PathBuf, u64, std::time::SystemTime)>>,
+    input_watch: Option<InputWatch>,
+    watch_error: Option<String>,
     status: String,
     search: String,
     product_filter: &'static str,
@@ -261,8 +296,7 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, booth_watch: None, booth_watch_error: None,
-            booth_db_state: None, booth_db_changed_at: None, booth_db_error: None, watch_at: Instant::now(), watch_state: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
+            ready: false, retry_at: None, input_watch: None, watch_error: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -333,8 +367,10 @@ impl App {
     }
 
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
-        // Changes after this snapshot must cause another sync, even during the task.
-        let history_before_task = history_stamp(&self.project_root())?;
+        // Changes after task start are retained for the next sync.
+        if let Some(watch) = &self.input_watch {
+            watch.changes.lock().map_err(|e| e.to_string())?.changed_at = None;
+        }
         let log_dir = self.root.join("logs");
         fs::create_dir_all(&log_dir).map_err(|e| format!("ログ保存先を作成できません: {e}"))?;
         let mut log = tempfile::NamedTempFile::new_in(&log_dir).map_err(|e| e.to_string())?;
@@ -345,7 +381,6 @@ impl App {
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = self.mise(task).args(args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
             .spawn().map_err(|e| format!("Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open-app."))?;
-        self.watch_state = Some(history_before_task);
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.ready = false;
         Ok(())
@@ -382,20 +417,13 @@ impl App {
             atomic_json(&self.root.join("config.json"), &config, true)?;
             self.config = config;
         }
-        if self.booth_watch.is_none() {
-            match BoothWatch::new(Path::new(&self.paths[0])) {
-                Ok(watch) => { self.booth_watch = Some(watch); self.booth_watch_error = None; }
-                Err(e) => self.booth_watch_error = Some(e),
+        if self.input_watch.is_none() || self.watch_error.is_some() {
+            self.input_watch = None;
+            match InputWatch::new(Path::new(&self.paths[0]), Path::new(&self.project_root()), &self.config) {
+                Ok(watch) => { self.input_watch = Some(watch); self.watch_error = None; }
+                Err(e) => self.watch_error = Some(e),
             }
         }
-        if let Some(watch) = &self.booth_watch {
-            if let Ok(mut state) = watch.changes.lock() { state.changed_at = None; }
-        }
-        match booth_db_stamp(&self.config) {
-            Ok(stamp) => { self.booth_db_state = Some(stamp); self.booth_db_error = None; }
-            Err(e) => self.booth_db_error = Some(e),
-        }
-        self.booth_db_changed_at = None;
         self.start_task("refresh-catalog", &[])?;
         self.status = "Refreshing local catalog...".into();
         Ok(())
@@ -580,57 +608,6 @@ impl App {
     }
 }
 
-// Observe only the database and its WAL; SQLite readers can change the SHM file.
-fn booth_db_stamp(config: &Value) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
-    let path = match config.get("booth_library_db") {
-        Some(value) if !value.is_null() => {
-            let path = PathBuf::from(value.as_str().ok_or("Invalid booth_library_db")?);
-            if !path.is_absolute() { return Err("booth_library_db must be absolute".into()); }
-            path
-        }
-        _ => {
-            let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) else {
-                return Ok(Vec::new());
-            };
-            appdata.join("pm.booth.library-manager").join("data.db")
-        }
-    };
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    let mut rows = Vec::new();
-    for file in [path, PathBuf::from(wal)] {
-        match fs::symlink_metadata(&file) {
-            Ok(meta) if meta.is_file() => {
-                let modified = meta.modified().map_err(|e| e.to_string())?;
-                rows.push((file, meta.len(), modified));
-            }
-            Ok(_) => return Err("BOOTH database or WAL is not a regular file".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Ok(rows)
-}
-
-fn history_stamp(project: &str) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, String> {
-    let mut rows = Vec::new();
-    for directory in [".kaihenfactory/requests", ".kaihenfactory/results", ".kaihenfactory/events", "Assets/KaihenFactory/Prefabs", "Assets/Uploader/KaihenFactory"] {
-        let entries = match fs::read_dir(Path::new(project).join(directory)) {
-            Ok(v) => v,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.to_string()),
-        };
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            if !matches!(path.extension().and_then(|x| x.to_str()), Some("json" | "prefab" | "asset" | "meta")) { continue; }
-            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-            if meta.is_file() { rows.push((path, meta.len(), meta.modified().map_err(|e| e.to_string())?)); }
-        }
-    }
-    rows.sort();
-    Ok(rows)
-}
-
 fn pick_prefab(project: &str) -> Result<Option<String>, String> {
     let assets = fs::canonicalize(Path::new(project).join("Assets")).map_err(|e| e.to_string())?;
     let Some(path) = rfd::FileDialog::new().set_directory(&assets).add_filter("Unity prefab", &["prefab"]).pick_file() else { return Ok(None); };
@@ -699,37 +676,13 @@ impl eframe::App for App {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(e) = self.start_task(task, &args) { self.status = e; }
         }
-        let booth_changed = self.booth_watch.as_ref().and_then(|watch| {
+        let changed_at = self.input_watch.as_ref().and_then(|watch| {
             let mut state = watch.changes.lock().ok()?;
-            if let Some(error) = state.error.take() { self.booth_watch_error = Some(error); }
+            if let Some(error) = state.error.take() { self.watch_error = Some(error); }
             state.changed_at
-        }).is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
-        if self.watch_at.elapsed() >= Duration::from_secs(2) {
-            self.watch_at = Instant::now();
-            if self.watch_state.is_some() {
-                match booth_db_stamp(&self.config) {
-                    Ok(stamp) => {
-                        if self.booth_db_state.as_ref() != Some(&stamp) {
-                            self.booth_db_changed_at = Some(Instant::now());
-                            self.booth_db_state = Some(stamp);
-                        }
-                        self.booth_db_error = None;
-                    }
-                    Err(e) => self.booth_db_error = Some(e),
-                }
-            }
-            if self.ready && self.retry_at.is_none() {
-                match history_stamp(&self.project_root()) {
-                    Ok(stamp) if self.watch_state.as_ref() != Some(&stamp) => {
-                        if let Err(e) = self.refresh() { self.status = e; }
-                    }
-                    Ok(_) => {}
-                    Err(e) => self.status = e,
-                }
-            }
-        }
-        let db_changed = self.booth_db_changed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
-        if (booth_changed || db_changed) && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
+        });
+        if changed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+            && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
             if let Err(e) = self.refresh() { self.status = e; }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
@@ -770,7 +723,7 @@ impl eframe::App for App {
                 }
                 if !self.config_error && self.child.is_none() && self.retry_at.is_none()
                     && self.paths.iter().all(|p| !p.is_empty())
-                    && (!self.ready || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
+                    && (!self.ready || self.watch_error.is_some()) {
                     if ui.button("再同期").clicked() {
                         if let Err(e) = self.refresh() { self.status = e; }
                     }
@@ -788,7 +741,7 @@ impl eframe::App for App {
                 }
                 if !self.status.is_empty() && self.child.is_none() && self.retry_at.is_none()
                     && (!self.ready || self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("stopped" | "output_missing" | "upload_review_required" | "compatibility_unconfirmed")))
-                        || self.booth_watch_error.is_some() || self.booth_db_error.is_some()) {
+                        || self.watch_error.is_some()) {
                     if ui.button("エラーをコピー").on_hover_text("共有前に個人情報が含まれないか確認してください。").clicked() {
                         ctx.copy_text(self.status.clone());
                     }
@@ -797,16 +750,13 @@ impl eframe::App for App {
             if self.paths.iter().any(|p| p.is_empty()) && !self.config_error {
                 ui.label("最初に左側の「保存先」でBOOTHの保存フォルダを指定してください。設定が揃うと自動同期します。");
             }
-            if let Some(error) = &self.booth_watch_error {
-                ui.label(format!("BOOTHの自動同期を監視できません：{error}"));
-            }
-            if let Some(error) = &self.booth_db_error {
-                ui.label(format!("Library Managerの更新を監視できません：{error}"));
+            if let Some(error) = &self.watch_error {
+                ui.label(format!("自動同期を監視できません：{error}"));
             }
             egui::ScrollArea::vertical().id_salt("task-status").max_height(84.0).show(ui, |ui| {
                 if self.ready && self.child.is_none() && self.retry_at.is_none()
-                    && (self.booth_db_changed_at.is_some() || booth_changed) {
-                    ui.label("商品情報の変更を検知しました。更新が落ち着くと自動同期します。");
+                    && changed_at.is_some() {
+                    ui.label("入力の変更を検知しました。更新が落ち着くと自動同期します。");
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new(&self.status)).selectable(true));
                 }
@@ -852,9 +802,7 @@ impl eframe::App for App {
                         ui.label(["BOOTHの保存先", "作業データの親フォルダ"][i]);
                         if ui.button(if self.paths[i].is_empty() { "選択" } else { "変更" }).clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                self.retry_at = None; self.watch_state = None;
-                                self.booth_watch = None; self.booth_watch_error = None;
-                                self.booth_db_state = None; self.booth_db_changed_at = None; self.booth_db_error = None;
+                                self.retry_at = None; self.input_watch = None; self.watch_error = None;
                                 self.paths[i] = p.to_string_lossy().into_owned();
                                 self.catalog = Catalog::default(); self.selections.clear(); self.issue_target = None; self.ready = false;
                                 self.avatar = None; self.restore_avatar = true; self.items.clear(); self.compatible = false;
