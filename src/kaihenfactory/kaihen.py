@@ -1109,7 +1109,9 @@ def job_for(row, attempt, blueprint_id=None):
                    and row.get("compatibility_confirmed") is False)
     if items and (row.get("compatibility_confirmed") is not True
                   or row.get("compatibility_source") not in ("manual", "previous_upload")):
-        raise CompatibilityUnconfirmed("対応未確認の衣装です。予約を取り消して選び直してください")
+        raise CompatibilityUnconfirmed(
+            "この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください"
+        )
     platforms = row.get("platforms")
     if (not isinstance(platforms, list) or not platforms
             or any(p not in ("windows", "quest", "ios") for p in platforms)
@@ -1322,7 +1324,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 continue
             if lookup_issues(id_, attempt["request_hash"]):
                 failed = True
-                print("blocked: this unchanged request has an open issue; resolve it, then cancel and reselect",
+                print("blocked: this request has an open prerequisite issue; resolve it, then rerun the same request",
                       file=sys.stderr, flush=True)
                 continue
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None

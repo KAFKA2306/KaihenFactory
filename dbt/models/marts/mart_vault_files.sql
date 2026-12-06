@@ -257,7 +257,11 @@ req_page_docs as (
             else '' end || ' |' || chr(10) ||
         '| ベースアバター | ' || {{ vault_table_cell("coalesce(ap.display_name, rp.avatar_product_key)") }} || ' (`' || rp.avatar_product_key || '`) |' || chr(10) ||
         '| Avatar Prefab GUID | `' || coalesce(nullif(rp.avatar_prefab_guid, ''), '-') || '` |' || chr(10) ||
-        '| 互換性確認 | ' || case when rp.compatibility_confirmed then '✅ 確認済み' else '⚠️ 未確認' end || ' (`' || coalesce(nullif(rp.compatibility_source, ''), '-') || '`) |' || chr(10) ||
+        '| 試着実行確認 | ' || case
+            when rp.compatibility_confirmed and rp.compatibility_source = 'previous_upload' then '過去のアップロード実績'
+            when rp.compatibility_confirmed and rp.compatibility_source = 'manual' then '利用者がこの試着を確認'
+            else '未確認'
+        end || ' |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
         case when coalesce(len(rp.remove_objects), 0) > 0
             then '| 非表示オブジェクト | `' || array_to_string(rp.remove_objects, '`, `') || '` |' || chr(10)

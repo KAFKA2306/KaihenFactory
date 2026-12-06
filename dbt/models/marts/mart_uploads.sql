@@ -64,7 +64,7 @@ select selection_id, platform, avatar_name, state,
     case state
         when 'pending' then '改変待ち'
         when 'stopped' then '改変停止'
-        when 'compatibility_unconfirmed' then '対応未確認'
+        when 'compatibility_unconfirmed' then '試着確認待ち'
         when 'output_missing' then '出力要確認'
         when 'cau_registered' then 'アップロード待ち'
         when 'upload_review_required' then 'Unityで確認'
@@ -82,7 +82,7 @@ select selection_id, platform, avatar_name, state,
             then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
          when state = 'upload_review_required' and registered
             then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
-         when state = 'compatibility_unconfirmed' then '衣装の対応が未確認です。取り消して対応衣装を選び直してください。'
+         when state = 'compatibility_unconfirmed' then 'この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください。'
          when decision = 'accepted' and not coalesce(registered, false) then symptom
     end as stop_reason,
     case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id
