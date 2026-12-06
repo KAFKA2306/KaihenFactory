@@ -137,6 +137,8 @@ struct Catalog {
     #[serde(default)] issues: Vec<Value>,
     #[serde(default)] dictionary_error: Option<String>,
     #[serde(default)] compatibility_error: Option<String>,
+    #[serde(default)] profile_error: Option<String>,
+    #[serde(default)] mochifitter_profiles: Vec<Value>,
     #[serde(default)] duckdb_path: Option<PathBuf>,
     #[serde(default)] vault_path: Option<PathBuf>,
 }
@@ -864,7 +866,48 @@ impl eframe::App for App {
             }
             if self.ready && self.avatar.is_some() {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("アバター名（省略可）").desired_width(f32::INFINITY));
-                ui.hyperlink_to("もちふぃった～の公開プロファイル一覧", "https://github.com/eringiriri/mochifitter_list");
+                egui::CollapsingHeader::new("もちふぃった～プロファイル")
+                    .id_salt("mochifitter-profiles").show(ui, |ui| {
+                    if let Some(error) = &self.catalog.profile_error {
+                        ui.label("公開プロファイル一覧を取得できません。").on_hover_text(error);
+                    }
+                    let avatar = self.avatar.as_ref().and_then(|key|
+                        self.catalog.products.iter().find(|p| &p.product_key == key));
+                    let mut targets: Vec<(&str, &str, &str)> = Vec::new();
+                    if let Some(p) = avatar {
+                        if let Some(id) = p.product_id.as_deref() { targets.push((&p.name, id, "forward")); }
+                    }
+                    for key in &self.items {
+                        if let Some(p) = self.catalog.products.iter().find(|p| &p.product_key == key) {
+                            for id in &p.listed_avatar_product_ids {
+                                if targets.iter().any(|(_, target, direction)| *target == id.as_str() && *direction == "reverse") { continue; }
+                                let name = self.catalog.products.iter().find(|a| a.product_id.as_deref() == Some(id.as_str()))
+                                    .map(|a| a.name.as_str()).unwrap_or(id.as_str());
+                                targets.push((name, id, "reverse"));
+                            }
+                        }
+                    }
+                    for (name, id, direction) in targets {
+                        ui.label(format!("{name}：{}", if direction == "forward" { "変換先" } else { "衣装元候補" }));
+                        let mut found = false;
+                        for p in self.catalog.mochifitter_profiles.iter().filter(|p|
+                            p["avatar_product_id"].as_str() == Some(id) && p[direction].as_bool() == Some(true)) {
+                            found = true;
+                            let label = format!("{} / {} / {}",
+                                if p["free"].as_bool() == Some(true) { "無料" } else { "価格・配布条件を確認" },
+                                if p["official"].as_bool() == Some(true) { "公式" } else { "非公式" },
+                                if p["product_saved"].as_bool() == Some(true) { "商品保存済み・導入未確認" } else { "保存未確認" });
+                            if let Some(url) = p["download_url"].as_str().filter(|url| {
+                                url.strip_prefix("https://booth.pm/ja/items/").is_some_and(|id|
+                                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                            }) { ui.hyperlink_to(label, url); }
+                            else { ui.label(label); }
+                        }
+                        if !found { ui.label("この方向の公開プロファイルは未確認"); }
+                    }
+                    ui.label("プロファイルの掲載・保存は変換成功を意味しません。");
+                    ui.hyperlink_to("公開一覧", "https://github.com/eringiriri/mochifitter_list");
+                });
                 self.choose_known_combination(ui);
                 let avatar_selected = self.avatar.as_ref().is_some_and(|key| self.selections.contains_key(key));
                 if ui.button(if avatar_selected { "導入済みアバターPrefabに変更" } else { "導入済みアバターPrefabを選択" }).clicked() {
