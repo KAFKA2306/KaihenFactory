@@ -16,8 +16,8 @@ namespace KaihenFactory {
         const string DescriptorType = "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor";
         const string PipelineType = "VRC.Core.PipelineManager";
         [Serializable] public class Job {
-            public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id;
-            public string[] item_guids;
+            public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
+            public string[] item_guids, platforms;
         }
         [Serializable] public class Result {
             public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
@@ -58,7 +58,7 @@ namespace KaihenFactory {
         sealed class ObservedUpload {
             public object progress;
             public int index, errors;
-            public string settingPath, requestHash, prefabGuid, fingerprint;
+            public string settingPath, requestHash, prefabGuid, fingerprint, platform;
             public DependencyFile[] dependencies;
         }
         static ObservedUpload observed;
@@ -102,16 +102,31 @@ namespace KaihenFactory {
                 ?? throw new InvalidOperationException("CAU progress field missing: " + name)).GetValue(progress);
         static int ErrorCount(object progress) =>
             ((IList)ProgressField(progress, "uploadErrors")).Count;
-        static bool WindowsUpload(object progress, AvatarUploadSetting setting) =>
-            ProgressField(progress, "uploadingTargetPlatform").ToString() == "Windows" && setting.windows.enabled &&
-            (EditorUserBuildSettings.activeBuildTarget == BuildTarget.StandaloneWindows ||
-             EditorUserBuildSettings.activeBuildTarget == BuildTarget.StandaloneWindows64);
+        static string CurrentPlatform() {
+            switch (EditorUserBuildSettings.activeBuildTarget) {
+                case BuildTarget.StandaloneWindows:
+                case BuildTarget.StandaloneWindows64: return "windows";
+                case BuildTarget.Android: return "quest";
+                case BuildTarget.iOS: return "ios";
+                default: return null;
+            }
+        }
+        static bool PlatformEnabled(AvatarUploadSetting setting, string platform) =>
+            platform == "windows" ? setting.windows.enabled :
+            platform == "quest" ? setting.quest.enabled :
+            platform == "ios" && setting.ios.enabled;
+
+        static string ObservedPlatform(object progress, AvatarUploadSetting setting) {
+            var target = ProgressField(progress, "uploadingTargetPlatform").ToString();
+            var platform = target == "Windows" ? "windows" : target == "Android" ? "quest" : target == "iOS" ? "ios" : null;
+            return platform != null && platform == CurrentPlatform() && PlatformEnabled(setting, platform) ? platform : null;
+        }
 
         // Use the same identity checks for observed and manually confirmed uploads.
         static (Result result, GameObject prefab, Component pipeline, string root, string path, string dir)
             ResolveUpload(AvatarUploadSetting setting) {
-            if (!IsGeneratedSetting(setting) || !setting.windows.enabled)
-                throw new InvalidOperationException("Choose a generated Windows CAU setting");
+            if (!IsGeneratedSetting(setting) || !(setting.windows.enabled || setting.quest.enabled || setting.ios.enabled))
+                throw new InvalidOperationException("Choose a generated CAU setting");
             var settingPath = AssetDatabase.GetAssetPath(setting);
             var id = Path.GetFileNameWithoutExtension(settingPath);
             var root = Directory.GetParent(Application.dataPath).FullName;
@@ -222,11 +237,12 @@ namespace KaihenFactory {
             observed = null;
             if (!IsGeneratedSetting(setting)) return;
             try {
-                if (!WindowsUpload(progress, setting)) return;
+                var platform = ObservedPlatform(progress, setting);
+                if (platform == null) return;
                 var input = ResolveUpload(setting);
                 observed = new ObservedUpload {
                     progress = progress, index = (int)ProgressField(progress, "uploadingAvatarIndex"),
-                    errors = ErrorCount(progress), settingPath = input.result.upload_setting_id,
+                    errors = ErrorCount(progress), platform = platform, settingPath = input.result.upload_setting_id,
                     requestHash = input.result.request_hash, prefabGuid = input.result.output_prefab_guid,
                     fingerprint = Fingerprint(setting, input.prefab, input.pipeline, false),
                     dependencies = Dependencies(input.root, input.path, input.result.upload_setting_id)
@@ -242,7 +258,7 @@ namespace KaihenFactory {
             try {
                 if (!ReferenceEquals(progress, start.progress) ||
                     (int)ProgressField(progress, "uploadingAvatarIndex") != start.index ||
-                    !WindowsUpload(progress, setting) || ErrorCount(progress) != start.errors) return;
+                    ObservedPlatform(progress, setting) != start.platform || ErrorCount(progress) != start.errors) return;
                 var input = ResolveUpload(setting);
                 if (input.result.upload_setting_id != start.settingPath || input.result.request_hash != start.requestHash ||
                     input.result.output_prefab_guid != start.prefabGuid ||
@@ -251,7 +267,7 @@ namespace KaihenFactory {
                 // CAU assigns the Blueprint ID to the prefab during its upload.
                 // Only save the matching asset after checking that other serialized values did not change.
                 AssetDatabase.SaveAssetIfDirty(new GUID(input.result.output_prefab_guid));
-                WriteUploadEvent(setting, CauSource, false, start.dependencies);
+                WriteUploadEvent(setting, start.platform, CauSource, false, start.dependencies);
             } catch (Exception ex) {
                 Debug.LogWarning("KaihenFactory: CAU result not recorded. Manual confirmation required. " + ex.GetType().Name);
             }
@@ -287,8 +303,12 @@ namespace KaihenFactory {
                 var catalog = JsonUtility.FromJson<UploadCatalog>(File.ReadAllText(path));
                 if (catalog == null || catalog.schema_version != 1 || catalog.uploads == null)
                     throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
-                var settings = catalog.uploads
-                    .Where(row => row.platform == "windows" && row.state == "cau_registered")
+                // A CAU setting may enable several platforms. Do not auto-select
+                // a partially uploaded setting, because CAU could upload an
+                // already confirmed platform again. Review that setting manually.
+                var settings = catalog.uploads.GroupBy(row => row.selection_id)
+                    .Where(group => group.All(row => row.state == "cau_registered"))
+                    .Select(group => group.First())
                     .Select(row => {
                         if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
                             row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
@@ -326,19 +346,21 @@ namespace KaihenFactory {
             }
         }
 
-        [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload", true)]
+        [MenuItem("Assets/KaihenFactory/Record confirmed current platform upload", true)]
         static bool CanRecordUpload() => IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
 
-        [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload")]
+        [MenuItem("Assets/KaihenFactory/Record confirmed current platform upload")]
         static void RecordUpload() {
             try {
-                WriteUploadEvent(Selection.activeObject as AvatarUploadSetting, ManualSource, true);
+                WriteUploadEvent(Selection.activeObject as AvatarUploadSetting, CurrentPlatform(), ManualSource, true);
             } catch (Exception ex) {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
         }
-        static void WriteUploadEvent(AvatarUploadSetting setting, string source, bool manual, DependencyFile[] before = null) {
+        static void WriteUploadEvent(AvatarUploadSetting setting, string platform, string source, bool manual, DependencyFile[] before = null) {
             var input = ResolveUpload(setting);
+            if (platform == null || !PlatformEnabled(setting, platform))
+                throw new InvalidOperationException("Current platform is not enabled in this CAU setting");
             var result = input.result;
             if (EditorUtility.IsDirty(input.prefab) || EditorUtility.IsDirty(input.pipeline) || EditorUtility.IsDirty(setting))
                 throw new InvalidOperationException("Save the prefab and setting first");
@@ -348,7 +370,7 @@ namespace KaihenFactory {
                 throw new InvalidOperationException("No saved avatar Blueprint ID");
             var hash = FileSha256(Path.Combine(input.root, input.path));
             if (manual && !EditorUtility.DisplayDialog("Record confirmed upload",
-                "Have you verified this exact avatar and current Windows upload in VRChat Content Manager? This records your confirmation, not a CAU notification.",
+                "Have you verified this exact avatar and " + platform + " upload in VRChat Content Manager? This records your confirmation, not a CAU notification.",
                 "Record confirmation", "Cancel")) return;
             DependencyFile[] dependencies = null;
             if (manual) {
@@ -366,7 +388,7 @@ namespace KaihenFactory {
                 event_id = Guid.NewGuid().ToString(), selection_id = result.selection_id, request_hash = result.request_hash,
                 output_prefab_guid = result.output_prefab_guid, prefab_sha256 = hash,
                 upload_setting_id = result.upload_setting_id, blueprint_id = blueprint,
-                occurred_at = DateTime.UtcNow.ToString("O"), source = source
+                occurred_at = DateTime.UtcNow.ToString("O"), source = source, platform = platform
             };
             Directory.CreateDirectory(input.dir);
             var dest = Path.Combine(input.dir, evt.event_id + ".json");
@@ -488,7 +510,13 @@ namespace KaihenFactory {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
             if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null ||
-                string.IsNullOrWhiteSpace(job.avatar_name)) throw new InvalidOperationException("Incomplete request");
+                string.IsNullOrWhiteSpace(job.avatar_name) || job.platforms == null || job.platforms.Length == 0 ||
+                job.platforms.Distinct().Count() != job.platforms.Length ||
+                job.platforms.Any(p => p != "windows" && p != "quest" && p != "ios"))
+                throw new InvalidOperationException("Incomplete request");
+            if (!string.IsNullOrEmpty(job.blueprint_id) && (!job.blueprint_id.StartsWith("avtr_", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(job.blueprint_id.Substring(5), "D", out _)))
+                throw new InvalidOperationException("Invalid update Blueprint ID");
             var avatar = Prefab(job.avatar_prefab_guid);
             var items = job.item_guids.Select(Prefab).ToArray();
             var descriptors = Components(avatar, DescriptorType);
@@ -512,7 +540,7 @@ namespace KaihenFactory {
                 var serialized = new SerializedObject(manager);
                 var blueprint = serialized.FindProperty("blueprintId");
                 if (blueprint == null) throw new InvalidOperationException("Blueprint field missing");
-                blueprint.stringValue = "";
+                blueprint.stringValue = job.blueprint_id ?? "";
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 PrefabUtility.RecordPrefabInstancePropertyModifications(manager);
                 foreach (var item in items) {
@@ -531,7 +559,9 @@ namespace KaihenFactory {
                 var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
                 setting.avatarName = job.avatar_name;
                 setting.avatarDescriptor = new MaySceneReference(Components(saved, DescriptorType).Single());
-                setting.windows.enabled = true; setting.quest.enabled = false; setting.ios.enabled = false;
+                setting.windows.enabled = job.platforms.Contains("windows");
+                setting.quest.enabled = job.platforms.Contains("quest");
+                setting.ios.enabled = job.platforms.Contains("ios");
                 foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
                 AssetDatabase.CreateAsset(setting, cau);
                 AssetDatabase.SaveAssets();
