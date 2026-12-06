@@ -58,11 +58,11 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 
 ## 組み合わせの選択
 
-非対応衣装の変換は未実装。必要時に[もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list)を参照する。公開一覧だけで適用可能とは判定しない。
+[もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list/blob/18a1a389398b122855059f692bd910cf55e652df/data/profiles.json)の固定版をローカルに取得し、BOOTH商品IDと方向（衣装元は逆方向、変換先は順方向）で候補を結合する。無料配布ページを案内し、取得は本人が既存経路で行う。公開一覧の掲載や商品の保存だけでは導入・適合・変換成功と判定しない。非対応衣装の実際の変換は未実装。
 
 [egui / eframe](https://github.com/emilk/egui)のローカルGUIはUnity・Webサーバーを起動せず、[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)に従う。日本語・キーボード操作、読込中/空/失敗/未確認の表示、検索解除と分類復帰を備える。画面操作はREADMEと[src/main.rs](src/main.rs)を正本とする。
 
-個々のPrefabに配布元の `preview.png` があればパッケージSHA-256・GUIDでローカルに再利用し、候補の選択に表示する。画像がなければ画像なしと明示する。Editorによる生成は未実装。
+個々のPrefabに配布元の `preview.png` があればパッケージSHA-256・GUIDでローカルに再利用し、中央の候補選択に表示する。画像がなければ画像なしと明示する。YAMLから得たDescriptorの痕跡は候補の並べ替えにだけ使い、実際の型はUnityで確定する。Editorによる画像生成は未実装。
 
 商品画像はBOOTH Library Managerのbooth_items.thumbnail_urlと[BOOTH Item Manager](https://github.com/KAFKA2306/boothitemmanager/blob/main/src/boothitemmanager2/api_generator.py)に従い、商品IDが一致するBOOTH公式CDNの元画像のみ使う。[egui_extras](https://docs.rs/crate/egui_extras/0.31.1/source/Cargo.toml)で画面内を遅延読込・メモリ再利用し、欠損時は名称を表示する。
 
@@ -174,7 +174,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 ### 現行実装の境界
 
-現行の対応範囲は [README](README.md#現在の対応範囲) を正本とする。自動Upload記録はCAU 0.3.12のみ。選択商品外の依存自動探索、UnityでのPrefab画像生成、足元高さの自動決定、コーデ提案、VPM配布、他CAU版での自動記録は未実装。日本語フォントは端末のものを利用し、同梱しない。
+現行の対応範囲は [README](README.md#現在の対応範囲) を正本とする。自動Upload記録はCAU 0.3.12のみ。選択商品外を含む保存済みパッケージのGUID索引を既存dbtに保持し、必要なパッケージだけを開く。選択商品の候補を優先し、異なる内容の同一GUIDは停止する。公開対応表に基づく未使用衣装候補をGUIで提案する。UnityでのPrefab画像生成、足元高さの自動決定、条件指定・定期コーデ提案、VPM配布、他CAU版での自動記録は未実装。日本語フォントは端末のものを利用し、同梱しない。
 
 現行の状態定義は [mart_uploads.sql](dbt/models/marts/mart_uploads.sql) を参照する。
 
