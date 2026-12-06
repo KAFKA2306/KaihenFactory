@@ -140,6 +140,7 @@ struct Catalog {
     #[serde(default)] compatibility_error: Option<String>,
     #[serde(default)] profile_error: Option<String>,
     #[serde(default)] mochifitter_profiles: Vec<Value>,
+    #[serde(default)] outfit_suggestions: Vec<Value>,
     #[serde(default)] duckdb_path: Option<PathBuf>,
     #[serde(default)] vault_path: Option<PathBuf>,
 }
@@ -1207,6 +1208,34 @@ impl eframe::App for App {
             if products_changed { self.reuse_known_combination(); }
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.ready && self.avatar.is_some() {
+                egui::CollapsingHeader::new("未使用の衣装候補").id_salt("owned-outfit-suggestions").show(ui, |ui| {
+                    let mut add = None;
+                    for row in self.catalog.outfit_suggestions.iter().filter(|row|
+                        row["avatar_product_key"].as_str() == self.avatar.as_deref()
+                        && row["used_before"].as_bool() == Some(false)) {
+                        let Some(key) = row["item_product_key"].as_str() else { continue; };
+                        if self.items.iter().any(|item| item == key) { continue; }
+                        let Some(product) = self.catalog.products.iter().find(|p| p.product_key == key && p.can_item()) else { continue; };
+                        ui.horizontal(|ui| {
+                            if let Some(uri) = product.image_uri.as_deref().filter(|uri| uri.starts_with("https://booth.pximg.net/")) {
+                                ui.add(egui::Image::new(uri).fit_to_exact_size(egui::vec2(52.0, 52.0)));
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(&product.name);
+                                if ui.add_enabled(self.child.is_none() && self.retry_at.is_none(), egui::Button::new("コーデに追加")).clicked() {
+                                    add = Some(key.to_owned());
+                                }
+                            });
+                        });
+                    }
+                    ui.label("所有済みの公開対応候補です。Prefabの実際の適合は未確認です。");
+                    if let Some(key) = add {
+                        self.items.push(key);
+                        self.compatible = false;
+                    }
+                });
+            }
             ui.heading("Prefabを選ぶ");
             if self.avatar.is_none() {
                 ui.label("右の商品一覧からアバターを選ぶと候補が表示されます。");
