@@ -639,7 +639,7 @@ impl eframe::App for App {
                                         .collect::<Vec<_>>().join("\n")
                                 } else {
                                     format!("処理の一部が停止しました。下記の原因を確認してください。\n{}",
-                                        output.lines().filter(|line| line.starts_with("stopped:")).collect::<Vec<_>>().join("\n"))
+                                        output.lines().filter_map(|line| if line.starts_with("stopped:") { Some(line) } else { line.strip_prefix("KAIHEN_REVIEW_NOTICE: ") }).collect::<Vec<_>>().join("\n"))
                                 };
                             }
                             Err(e) => self.status = format!("Cannot read catalog: {e}\n{output}"),
@@ -883,12 +883,12 @@ impl eframe::App for App {
                     }
                 }
                 if self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed"))) {
-                    ui.label("未生成の予約が残っています。置き換える場合は下の「改変・アップロード状況」で不要な予約を取り消してください。");
+                    ui.label("保存済みの予約も一緒に実行します。不要な予約は下の「改変・アップロード状況」で取り消せます。");
                 }
                 ui.horizontal_wrapped(|ui| {
                     let label = if avatar_only { "アバターを改変する" }
                         else { "コーデを改変する" };
-                    if ui.add_enabled(source.is_some() && !self.catalog.uploads.iter().any(|r| matches!(r["state"].as_str(), Some("pending" | "stopped" | "compatibility_unconfirmed"))), egui::Button::new(label))
+                    if ui.add_enabled(source.is_some(), egui::Button::new(label))
                         .on_hover_text("このコーデを保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。").clicked() {
                         match self.save_selection() {
                             Ok(saved) => {
