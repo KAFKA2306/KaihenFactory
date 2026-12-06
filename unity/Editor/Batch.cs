@@ -31,6 +31,7 @@ namespace KaihenFactory {
         }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
+            public string fit_mode, source_character, target_character, profile_id;
             public string[] item_guids, platforms, remove_objects, item_attach_targets;
             public ItemRemoval[] item_removals;
             public OverrideSpec[] overrides;
@@ -41,7 +42,28 @@ namespace KaihenFactory {
             public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
             public string output_sha256, output_meta_sha256, setting_sha256, setting_meta_sha256;
             public string requested_blueprint_id;
+            public string fit_mode, source_character, target_character, profile_id;
+            public string mochifitter_stage1_config, mochifitter_stage2_config;
+            public string[] converted_outfit_prefab_paths, converted_outfit_prefab_guids;
             public string[] platforms;
+        }
+        [Serializable] sealed class InspectTarget {
+            public string cache_key, source_kind, package_sha256, prefab_guid, prefab_path, asset_path, preview_output_path;
+            public bool need_preview;
+        }
+        [Serializable] sealed class InspectRequest {
+            public InspectTarget[] targets;
+        }
+        [Serializable] sealed class InspectItemResult {
+            public string cache_key, source_kind, package_sha256, prefab_guid, prefab_path, prefab_asset_type;
+            public bool has_avatar_descriptor, has_pipeline_manager, has_animator, is_humanoid;
+            public bool has_skinned_mesh, has_mesh_renderer, has_modular_avatar, has_vrcfury, preview_png;
+            public int missing_scripts;
+            public string preview_source, preview_reason, error;
+            public string[] source_prefab_chain, nested_prefabs, blendshapes, materials, attachable_paths;
+        }
+        [Serializable] sealed class InspectResult {
+            public InspectItemResult[] items;
         }
         static GameObject Prefab(string guid) {
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -676,38 +698,331 @@ namespace KaihenFactory {
 
         static void WriteReceipt(string path, object receipt) {
             File.WriteAllText(path + ".tmp", JsonUtility.ToJson(receipt, true));
+            if (File.Exists(path)) File.Delete(path);
             File.Move(path + ".tmp", path);
         }
 
-        public static void Run() {
+        static string NormalizeInspectPath(string path, string sourceKind) {
+            if (string.IsNullOrEmpty(path)) return path;
+            const string prefix = "Assets/__KaihenInspect__/";
+            if (sourceKind == "booth_package" && path.StartsWith(prefix, StringComparison.Ordinal)) {
+                var rest = path.Substring(prefix.Length);
+                var slash = rest.IndexOf('/');
+                if (slash >= 0 && slash + 1 < rest.Length) return "Assets/" + rest.Substring(slash + 1);
+            }
+            return path;
+        }
+
+        static Texture2D MakeReadableTexture(Texture src) {
+            if (src == null || src.width <= 0 || src.height <= 0) return null;
+            var rt = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            var prev = RenderTexture.active;
+            try {
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                var tex = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false);
+                tex.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0);
+                tex.Apply(false, false);
+                return tex;
+            } finally {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+            }
+        }
+
+        static bool TextureHasVisibleContent(Texture2D tex) {
+            if (tex == null) return false;
+            var pixels = tex.GetPixels32();
+            if (pixels.Length == 0) return false;
+            var first = pixels[0];
+            for (var i = 1; i < pixels.Length; i += 7) {
+                var p = pixels[i];
+                if (p.a > 8 && (Math.Abs(p.r - first.r) > 6 || Math.Abs(p.g - first.g) > 6 || Math.Abs(p.b - first.b) > 6))
+                    return true;
+            }
+            return false;
+        }
+
+        static bool TryRenderPreviewUtility(GameObject prefab, string outPath) {
+            PreviewRenderUtility util = null;
+            GameObject clone = null;
+            try {
+                util = new PreviewRenderUtility();
+                util.cameraFieldOfView = 30f;
+                util.camera.backgroundColor = new Color(0.937f, 0.925f, 0.894f, 1f);
+                util.camera.clearFlags = CameraClearFlags.SolidColor;
+                util.camera.nearClipPlane = 0.01f;
+                util.camera.farClipPlane = 100f;
+                util.lights[0].intensity = 1.15f;
+                util.lights[0].transform.rotation = Quaternion.Euler(35f, 145f, 0f);
+                util.lights[1].intensity = 0.55f;
+                util.lights[1].transform.rotation = Quaternion.Euler(340f, 35f, 0f);
+                clone = util.InstantiatePrefabInScene(prefab);
+                if (clone == null) return false;
+                var bounds = new Bounds(clone.transform.position, Vector3.zero);
+                var hasBounds = false;
+                foreach (var r in clone.GetComponentsInChildren<Renderer>(true)) {
+                    if (r == null) continue;
+                    var rb = r.bounds;
+                    if (rb.size.sqrMagnitude <= 1e-6f) continue;
+                    if (!hasBounds) { bounds = rb; hasBounds = true; } else bounds.Encapsulate(rb);
+                }
+                if (!hasBounds) bounds = new Bounds(clone.transform.position, Vector3.one * 0.5f);
+                var extent = Math.Max(bounds.extents.magnitude, 0.1f);
+                var dist = extent / Mathf.Sin(util.cameraFieldOfView * 0.5f * Mathf.Deg2Rad) * 1.15f;
+                var dir = new Vector3(0.32f, 0.22f, 1.0f).normalized;
+                util.camera.transform.position = bounds.center + dir * dist;
+                util.camera.transform.LookAt(bounds.center);
+                util.BeginStaticPreview(new Rect(0, 0, 256, 256));
+                util.camera.Render();
+                var captured = util.EndStaticPreview();
+                if (captured == null) return false;
+                var readable = MakeReadableTexture(captured);
+                UnityEngine.Object.DestroyImmediate(captured);
+                if (readable == null) return false;
+                try {
+                    if (!TextureHasVisibleContent(readable)) return false;
+                    Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                    File.WriteAllBytes(outPath + ".tmp", readable.EncodeToPNG());
+                    if (File.Exists(outPath)) File.Delete(outPath);
+                    File.Move(outPath + ".tmp", outPath);
+                    return true;
+                } finally {
+                    UnityEngine.Object.DestroyImmediate(readable);
+                }
+            } catch {
+                return false;
+            } finally {
+                if (clone != null) UnityEngine.Object.DestroyImmediate(clone);
+                if (util != null) util.Cleanup();
+            }
+        }
+
+        static void RenderPrefabPreview(GameObject prefab, string assetPath, string outPath, out bool ok, out string source, out string reason) {
+            ok = false;
+            source = "none";
+            reason = "";
+            var hasRenderable = prefab.GetComponentsInChildren<Renderer>(true).Any(r =>
+                r != null && ((r is SkinnedMeshRenderer smr && smr.sharedMesh != null) ||
+                              (r is MeshRenderer && r.GetComponent<MeshFilter>()?.sharedMesh != null)));
+            if (!hasRenderable) {
+                reason = "描画可能なMeshがない構成用Prefabです";
+                return;
+            }
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) {
+                reason = "ヘッドレス環境（GPU無効）のためUnity Previewを生成できません";
+                return;
+            }
+            AssetPreview.SetPreviewTextureCacheSize(256);
+            Texture2D tex = AssetPreview.GetAssetPreview(prefab);
+            if (tex == null) {
+                var deadline = DateTime.UtcNow.AddSeconds(2.5);
+                while (tex == null && AssetPreview.IsLoadingAssetPreview(prefab.GetInstanceID()) && DateTime.UtcNow < deadline) {
+                    System.Threading.Thread.Sleep(50);
+                    tex = AssetPreview.GetAssetPreview(prefab);
+                }
+            }
+            if (tex != null) {
+                var readable = MakeReadableTexture(tex);
+                if (readable != null) {
+                    try {
+                        if (TextureHasVisibleContent(readable)) {
+                            Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                            File.WriteAllBytes(outPath + ".tmp", readable.EncodeToPNG());
+                            if (File.Exists(outPath)) File.Delete(outPath);
+                            File.Move(outPath + ".tmp", outPath);
+                            ok = true;
+                            source = "unity_asset_preview";
+                            return;
+                        }
+                    } finally {
+                        UnityEngine.Object.DestroyImmediate(readable);
+                    }
+                }
+            }
+            if (TryRenderPreviewUtility(prefab, outPath)) {
+                ok = true;
+                source = "unity_asset_preview";
+                return;
+            }
+            reason = "Unity AssetPreviewでサムネイルを生成できませんでした（非対応シェーダまたは空メッシュ）";
+        }
+
+        public static void InspectPrefabs() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
-            var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
-            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null ||
-                string.IsNullOrWhiteSpace(job.avatar_name) || job.platforms == null || job.platforms.Length == 0 ||
-                job.platforms.Distinct().Count() != job.platforms.Length ||
-                job.platforms.Any(p => p != "windows" && p != "quest" && p != "ios"))
-                throw new InvalidOperationException("Incomplete request");
-            if (!string.IsNullOrEmpty(job.blueprint_id) && (!job.blueprint_id.StartsWith("avtr_", StringComparison.Ordinal) ||
-                !Guid.TryParseExact(job.blueprint_id.Substring(5), "D", out _)))
-                throw new InvalidOperationException("Invalid update Blueprint ID");
-            var avatar = Prefab(job.avatar_prefab_guid);
-            var items = job.item_guids.Select(Prefab).ToArray();
-            var descriptors = Components(avatar, DescriptorType);
-            var pipelines = Components(avatar, PipelineType);
-            if (descriptors.Length != 1 || descriptors[0].gameObject != avatar ||
-                pipelines.Length != 1 || pipelines[0].gameObject != avatar)
-                throw new InvalidOperationException("Expected one root descriptor and pipeline manager");
-            foreach (var item in items)
-                if (Components(item, DescriptorType).Length != 0 || Components(item, PipelineType).Length != 0)
-                    throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
+            var reqPath = Path.Combine(data, "inspect-request.json");
+            var req = JsonUtility.FromJson<InspectRequest>(File.ReadAllText(reqPath));
+            var targets = req?.targets ?? Array.Empty<InspectTarget>();
+            if (targets.Any(t => AssetDatabase.LoadAssetAtPath<GameObject>(t.asset_path) == null)) {
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            }
+            var results = new List<InspectItemResult>(targets.Length);
+            foreach (var t in targets) {
+                var item = new InspectItemResult {
+                    cache_key = t.cache_key,
+                    source_kind = t.source_kind,
+                    package_sha256 = t.package_sha256,
+                    prefab_guid = t.prefab_guid,
+                    prefab_path = t.prefab_path ?? t.asset_path,
+                    preview_source = "none",
+                    preview_reason = "",
+                    error = "",
+                    source_prefab_chain = Array.Empty<string>(),
+                    nested_prefabs = Array.Empty<string>(),
+                    blendshapes = Array.Empty<string>(),
+                    materials = Array.Empty<string>(),
+                    attachable_paths = Array.Empty<string>(),
+                };
+                try {
+                    var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(t.asset_path);
+                    if (prefab == null) {
+                        item.error = "Prefab not found at " + t.asset_path;
+                        item.preview_reason = "Prefabを読み込めません";
+                        results.Add(item);
+                        continue;
+                    }
+                    item.prefab_asset_type = PrefabUtility.GetPrefabAssetType(prefab).ToString();
+                    item.has_avatar_descriptor = Components(prefab, DescriptorType).Length > 0;
+                    item.has_pipeline_manager = Components(prefab, PipelineType).Length > 0;
+                    var anim = prefab.GetComponent<Animator>();
+                    item.has_animator = anim != null;
+                    item.is_humanoid = anim != null && anim.isHuman;
+                    var smrs = prefab.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                    var mrs = prefab.GetComponentsInChildren<MeshRenderer>(true);
+                    item.has_skinned_mesh = smrs.Length > 0;
+                    item.has_mesh_renderer = mrs.Length > 0;
+                    var allComponents = prefab.GetComponentsInChildren<Component>(true);
+                    item.has_modular_avatar = allComponents.Any(c => c != null &&
+                        c.GetType().Namespace?.StartsWith("nadena.dev.modular_avatar", StringComparison.Ordinal) == true);
+                    item.has_vrcfury = allComponents.Any(c => c != null &&
+                        (c.GetType().Namespace?.StartsWith("VF.", StringComparison.Ordinal) == true ||
+                         c.GetType().FullName == "VRCFury"));
+                    item.missing_scripts = prefab.GetComponentsInChildren<Transform>(true)
+                        .Sum(tr => GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(tr.gameObject));
+
+                    var chain = new List<string>();
+                    var seenChain = new HashSet<GameObject>();
+                    var cur = PrefabUtility.GetCorrespondingObjectFromSource(prefab);
+                    while (cur != null && seenChain.Add(cur) && chain.Count < 16) {
+                        var sp = AssetDatabase.GetAssetPath(cur);
+                        if (!string.IsNullOrEmpty(sp)) chain.Add(NormalizeInspectPath(sp, t.source_kind));
+                        cur = PrefabUtility.GetCorrespondingObjectFromSource(cur);
+                    }
+                    item.source_prefab_chain = chain.ToArray();
+
+                    var nested = new SortedSet<string>(StringComparer.Ordinal);
+                    var attachables = new List<string>();
+                    var seenAttach = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var tr in prefab.GetComponentsInChildren<Transform>(true)) {
+                        if (tr.gameObject != prefab) {
+                            if (PrefabUtility.IsAnyPrefabInstanceRoot(tr.gameObject)) {
+                                var src = PrefabUtility.GetCorrespondingObjectFromSource(tr.gameObject);
+                                var sp = src != null ? AssetDatabase.GetAssetPath(src) : "";
+                                if (!string.IsNullOrEmpty(sp)) nested.Add(NormalizeInspectPath(sp, t.source_kind));
+                            }
+                            if (seenAttach.Count < 120) {
+                                var rel = AnimationUtility.CalculateTransformPath(tr, prefab.transform);
+                                if (!string.IsNullOrEmpty(rel) && seenAttach.Add(rel)) attachables.Add(rel);
+                            }
+                        }
+                    }
+                    item.nested_prefabs = nested.ToArray();
+                    item.attachable_paths = attachables.ToArray();
+
+                    var bshapes = new List<string>();
+                    var seenShapes = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var smr in smrs) {
+                        if (smr == null || smr.sharedMesh == null) continue;
+                        var cnt = smr.sharedMesh.blendShapeCount;
+                        for (var i = 0; i < cnt && bshapes.Count < 200; i++) {
+                            var nm = smr.sharedMesh.GetBlendShapeName(i);
+                            if (!string.IsNullOrEmpty(nm) && seenShapes.Add(nm)) bshapes.Add(nm);
+                        }
+                    }
+                    item.blendshapes = bshapes.ToArray();
+
+                    var mats = new List<string>();
+                    var seenMats = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var r in prefab.GetComponentsInChildren<Renderer>(true)) {
+                        if (r == null || r.sharedMaterials == null) continue;
+                        foreach (var m in r.sharedMaterials) {
+                            if (m != null && !string.IsNullOrEmpty(m.name) && seenMats.Add(m.name) && mats.Count < 100)
+                                mats.Add(m.name);
+                        }
+                    }
+                    item.materials = mats.ToArray();
+
+                    if (t.need_preview && !string.IsNullOrEmpty(t.preview_output_path)) {
+                        RenderPrefabPreview(prefab, t.asset_path, t.preview_output_path, out var ok, out var src, out var reason);
+                        item.preview_png = ok;
+                        item.preview_source = src;
+                        item.preview_reason = reason;
+                    }
+                } catch (Exception ex) {
+                    item.error = ex.GetType().Name + ": " + ex.Message;
+                    if (string.IsNullOrEmpty(item.preview_reason))
+                        item.preview_reason = "検査エラー: " + ex.Message;
+                }
+                results.Add(item);
+            }
+            WriteReceipt(Path.Combine(data, "inspect-result.json"), new InspectResult { items = results.ToArray() });
+        }
+
+        static object ReflectedValue(object obj, string name) {
+            var t = obj.GetType();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            var f = t.GetField(name, flags);
+            if (f != null) return f.GetValue(obj);
+            var p = t.GetProperty(name, flags);
+            if (p != null) return p.GetValue(obj);
+            throw new MissingMemberException(t.FullName, name);
+        }
+
+        static void SetReflectedValue(object obj, string name, object value) {
+            var t = obj.GetType();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            var f = t.GetField(name, flags);
+            if (f != null) { f.SetValue(obj, value); return; }
+            var p = t.GetProperty(name, flags);
+            if (p != null) { p.SetValue(obj, value); return; }
+            throw new MissingMemberException(t.FullName, name);
+        }
+
+        static object InvokeReflected(object obj, string name, params object[] args) {
+            var t = obj.GetType();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            var m = t.GetMethods(flags).FirstOrDefault(cand => cand.Name == name && cand.GetParameters().Length == args.Length)
+                ?? throw new MissingMethodException(t.FullName, name);
+            return m.Invoke(obj, args);
+        }
+
+        static string NormalizeCharKey(string s) =>
+            new string((s ?? "").Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+
+        static UnityEngine.Object ResolveAvatarBaseFbx(GameObject avatar) {
+            var anim = avatar.GetComponent<Animator>();
+            if (anim != null && anim.avatar != null) {
+                var p = AssetDatabase.GetAssetPath(anim.avatar);
+                if (!string.IsNullOrEmpty(p) && p.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                    return AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(p);
+            }
+            foreach (var smr in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+                if (smr != null && smr.sharedMesh != null) {
+                    var p = AssetDatabase.GetAssetPath(smr.sharedMesh);
+                    if (!string.IsNullOrEmpty(p) && p.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                        return AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(p);
+                }
+            }
+            return null;
+        }
+
+        static void FinalizeAvatarVariant(
+            Job job, string data, GameObject avatar, GameObject[] items, List<string> createdAssets,
+            string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids) {
             var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
             var cau = SettingDirectory + "/" + job.selection_id + ".asset";
-            foreach (var path in new[] { output, cau })
-                if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
-                    throw new InvalidOperationException("Existing output; never overwrite");
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(avatar);
-            var createdAssets = new List<string>();
             var savedOk = false;
             try {
                 instance.name = job.avatar_name;
@@ -750,15 +1065,22 @@ namespace KaihenFactory {
                 AssetDatabase.CreateAsset(setting, cau);
                 AssetDatabase.SaveAssets();
                 savedOk = true;
-                var result = new Result { selection_id = job.selection_id, request_hash = job.request_hash,
+                var result = new Result {
+                    selection_id = job.selection_id, request_hash = job.request_hash,
                     attempt_id = job.attempt_id,
                     output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
                     requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
                     upload_setting_id = cau, state = "cau_registered",
+                    fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
+                    source_character = job.source_character, target_character = job.target_character,
+                    profile_id = job.profile_id,
+                    mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
+                    converted_outfit_prefab_paths = convertedPaths,
+                    converted_outfit_prefab_guids = convertedGuids,
                     output_sha256 = FileSha256(output), output_meta_sha256 = FileSha256(output + ".meta"),
-                    setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta") };
-                var target = Path.Combine(data, "batch-result.json");
-                WriteReceipt(target, result);
+                    setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta")
+                };
+                WriteReceipt(Path.Combine(data, "batch-result.json"), result);
             } finally {
                 if (!savedOk) {
                     foreach (var assetPath in createdAssets) AssetDatabase.DeleteAsset(assetPath);
@@ -766,6 +1088,205 @@ namespace KaihenFactory {
                 }
                 UnityEngine.Object.DestroyImmediate(instance);
             }
+        }
+
+        static void RunMochiFitterSequence(
+            Job job, string data, GameObject avatar, GameObject[] sourceItems, int idx,
+            GameObject[] convertedItems, string[] convertedPaths, string[] convertedGuids,
+            List<string> createdAssets, string stage1Cfg, string stage2Cfg) {
+            if (idx >= sourceItems.Length) {
+                FinalizeAvatarVariant(job, data, avatar, convertedItems, createdAssets,
+                    stage1Cfg, stage2Cfg, convertedPaths, convertedGuids);
+                if (Application.isBatchMode) EditorApplication.Exit(0);
+                return;
+            }
+            var orsType = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a => a.GetType("OutfitRetargetingSystem", false))
+                .FirstOrDefault(t => t != null)
+                ?? throw new InvalidOperationException("MochiFitter (OutfitRetargetingSystem) is not installed");
+            var targetFbx = ResolveAvatarBaseFbx(avatar)
+                ?? throw new InvalidOperationException("Cannot locate base avatar FBX for MochiFitter conversion");
+            var window = ScriptableObject.CreateInstance(orsType);
+            try {
+                SetReflectedValue(window, "suppressResultDialogs", true);
+                InvokeReflected(window, "SetLegacyBlenderModes", false);
+                var shortId = job.selection_id.Substring(0, 8);
+                var folderName = sourceItems.Length == 1 ? $"Kaihen_{shortId}" : $"Kaihen_{shortId}_{idx}";
+                SetReflectedValue(window, "outputFolderName", folderName);
+                SetReflectedValue(window, "targetPrefab", sourceItems[idx]);
+                SetReflectedValue(window, "baseFbxAsset", targetFbx);
+                InvokeReflected(window, "ScanConversionOptions");
+
+                var conversions = (IList)ReflectedValue(window, "availableConversions");
+                object matchedConv = null;
+                var wantSrc = NormalizeCharKey(job.source_character);
+                var wantDst = NormalizeCharKey(job.target_character);
+                foreach (var conv in conversions) {
+                    var cSrc = NormalizeCharKey(ReflectedValue(conv, "sourceAvatarName") as string);
+                    var cDst = NormalizeCharKey(ReflectedValue(conv, "targetAvatarName") as string);
+                    if ((cSrc == wantSrc || cSrc.StartsWith(wantSrc, StringComparison.Ordinal)) &&
+                        (cDst == wantDst || cDst.StartsWith(wantDst, StringComparison.Ordinal))) {
+                        matchedConv = conv;
+                        break;
+                    }
+                }
+                if (matchedConv == null)
+                    throw new InvalidOperationException(
+                        $"MochiFitter conversion pair not found: {job.source_character} -> {job.target_character}");
+
+                var tgtName = (string)ReflectedValue(matchedConv, "targetAvatarName");
+                var srcName = (string)ReflectedValue(matchedConv, "sourceAvatarName");
+                var srcDisplay = ReflectedValue(matchedConv, "displayName") as string ?? srcName;
+                var convStage1 = ReflectedValue(matchedConv, "templateStage1Config") as string ?? "";
+                var convStage2 = ReflectedValue(matchedConv, "templateStage2Config") as string ?? ReflectedValue(matchedConv, "configFilePath") as string ?? "";
+                if (string.IsNullOrEmpty(stage1Cfg)) stage1Cfg = convStage1;
+                if (string.IsNullOrEmpty(stage2Cfg)) stage2Cfg = convStage2;
+
+                var tgtList = (IList)ReflectedValue(window, "targetAvatarNames");
+                var tgtIdx = -1;
+                for (var j = 0; j < tgtList.Count; j++) {
+                    if (string.Equals(tgtList[j] as string, tgtName, StringComparison.Ordinal)) { tgtIdx = j; break; }
+                }
+                if (tgtIdx < 0) throw new InvalidOperationException("Target character index missing: " + tgtName);
+                SetReflectedValue(window, "selectedTargetAvatarIndex", tgtIdx);
+                SetReflectedValue(window, "selectedTargetAvatarName", tgtName);
+                InvokeReflected(window, "UpdateSourceAvatarNames");
+
+                var srcList = (IList)ReflectedValue(window, "sourceAvatarNamesForTarget");
+                var srcIdx = -1;
+                var wantSrcNorm = NormalizeCharKey(srcName);
+                for (var j = 0; j < srcList.Count; j++) {
+                    var cand = srcList[j] as string;
+                    if (string.Equals(cand, srcDisplay, StringComparison.Ordinal) ||
+                        string.Equals(cand, srcName, StringComparison.Ordinal) ||
+                        NormalizeCharKey(cand).StartsWith(wantSrcNorm, StringComparison.Ordinal)) {
+                        srcIdx = j;
+                        break;
+                    }
+                }
+                if (srcIdx < 0) {
+                    var availSrc = string.Join(", ", srcList.Cast<object>().Select(x => x?.ToString() ?? ""));
+                    throw new InvalidOperationException($"Source character index missing: {srcDisplay} / {srcName} (available: {availSrc})");
+                }
+                SetReflectedValue(window, "selectedSourceAvatarIndex", srcIdx);
+                SetReflectedValue(window, "selectedSourceAvatarName", srcName);
+                InvokeReflected(window, "UpdateConfigFromSelection");
+                SetReflectedValue(window, "baseFbxAsset", targetFbx);
+                InvokeReflected(window, "SyncBaseFbxPath");
+
+                var preflight = (IList)InvokeReflected(window, "ComputeRetargetPreflight");
+                if (preflight != null) {
+                    var errors = new List<string>();
+                    foreach (var finding in preflight) {
+                        var sev = ReflectedValue(finding, "Severity")?.ToString();
+                        if (sev == "Error") {
+                            var id = ReflectedValue(finding, "Id") as string;
+                            var titleObj = ReflectedValue(finding, "Title");
+                            var detailObj = ReflectedValue(finding, "Detail");
+                            var title = titleObj != null ? InvokeReflected(titleObj, "Get", true) as string : "";
+                            var detail = detailObj != null ? InvokeReflected(detailObj, "Get", true) as string : "";
+                            errors.Add($"[{id}] {title}: {detail}");
+                        }
+                    }
+                    if (errors.Count > 0)
+                        throw new InvalidOperationException("MochiFitter preflight failed: " + string.Join(" | ", errors));
+                }
+
+                SetReflectedValue(window, "lastRetargetFailureText", "");
+                SetReflectedValue(window, "lastRetargetResultPrefabPath", "");
+                InvokeReflected(window, "ExecuteBlenderScript");
+            } catch {
+                UnityEngine.Object.DestroyImmediate(window);
+                throw;
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(300);
+            EditorApplication.CallbackFunction poller = null;
+            poller = () => {
+                try {
+                    var active = (bool)ReflectedValue(window, "isProcessing");
+                    if (active && DateTime.UtcNow < deadline) return;
+                    EditorApplication.update -= poller;
+                    if (active) {
+                        try { InvokeReflected(window, "CancelProcessing"); } catch { }
+                        UnityEngine.Object.DestroyImmediate(window);
+                        throw new TimeoutException("MochiFitter conversion timed out after 300s");
+                    }
+                    var failText = ReflectedValue(window, "lastRetargetFailureText") as string;
+                    var outPath = ReflectedValue(window, "lastRetargetResultPrefabPath") as string;
+                    UnityEngine.Object.DestroyImmediate(window);
+                    if (!string.IsNullOrEmpty(failText))
+                        throw new InvalidOperationException("MochiFitter failed: " + failText);
+                    if (string.IsNullOrEmpty(outPath))
+                        throw new InvalidOperationException("MochiFitter finished without generating an output prefab");
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    var normalizedOutPath = outPath.Replace('\\', '/');
+                    var outGuid = AssetDatabase.AssetPathToGUID(normalizedOutPath);
+                    if (string.IsNullOrEmpty(outGuid))
+                        throw new InvalidOperationException("MochiFitter output GUID not found at: " + normalizedOutPath);
+                    var convPrefab = Prefab(outGuid);
+                    if (Components(convPrefab, DescriptorType).Length != 0 || Components(convPrefab, PipelineType).Length != 0)
+                        throw new InvalidOperationException("MochiFitter output unexpectedly contains an avatar descriptor");
+                    convertedItems[idx] = convPrefab;
+                    convertedPaths[idx] = normalizedOutPath;
+                    convertedGuids[idx] = outGuid;
+                    createdAssets.Add(normalizedOutPath);
+                    RunMochiFitterSequence(job, data, avatar, sourceItems, idx + 1,
+                        convertedItems, convertedPaths, convertedGuids, createdAssets, stage1Cfg, stage2Cfg);
+                } catch (Exception ex) {
+                    EditorApplication.update -= poller;
+                    Debug.LogException(ex);
+                    foreach (var assetPath in createdAssets) AssetDatabase.DeleteAsset(assetPath);
+                    if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
+                    if (Application.isBatchMode) EditorApplication.Exit(1);
+                }
+            };
+            EditorApplication.update += poller;
+        }
+
+        public static void Run() {
+            var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
+            var job = JsonUtility.FromJson<Job>(File.ReadAllText(Path.Combine(data, "upload-request.json")));
+            if (!Guid.TryParseExact(job.selection_id, "D", out _) || !Guid.TryParseExact(job.attempt_id, "D", out _) || job.item_guids == null ||
+                string.IsNullOrWhiteSpace(job.avatar_name) || job.platforms == null || job.platforms.Length == 0 ||
+                job.platforms.Distinct().Count() != job.platforms.Length ||
+                job.platforms.Any(p => p != "windows" && p != "quest" && p != "ios"))
+                throw new InvalidOperationException("Incomplete request");
+            if (!string.IsNullOrEmpty(job.blueprint_id) && (!job.blueprint_id.StartsWith("avtr_", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(job.blueprint_id.Substring(5), "D", out _)))
+                throw new InvalidOperationException("Invalid update Blueprint ID");
+            var avatar = Prefab(job.avatar_prefab_guid);
+            var items = job.item_guids.Select(Prefab).ToArray();
+            var descriptors = Components(avatar, DescriptorType);
+            var pipelines = Components(avatar, PipelineType);
+            if (descriptors.Length != 1 || descriptors[0].gameObject != avatar ||
+                pipelines.Length != 1 || pipelines[0].gameObject != avatar)
+                throw new InvalidOperationException("Expected one root descriptor and pipeline manager");
+            foreach (var item in items)
+                if (Components(item, DescriptorType).Length != 0 || Components(item, PipelineType).Length != 0)
+                    throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
+            var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
+            var cau = SettingDirectory + "/" + job.selection_id + ".asset";
+            foreach (var path in new[] { output, cau })
+                if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
+                    throw new InvalidOperationException("Existing output; never overwrite");
+            var createdAssets = new List<string>();
+            if (string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
+                try {
+                    if (items.Length == 0 || string.IsNullOrWhiteSpace(job.source_character) || string.IsNullOrWhiteSpace(job.target_character))
+                        throw new InvalidOperationException("MochiFitter request requires items, source_character, and target_character");
+                    RunMochiFitterSequence(
+                        job, data, avatar, items, 0,
+                        new GameObject[items.Length], new string[items.Length], new string[items.Length],
+                        createdAssets, "", "");
+                    return;
+                } catch (Exception ex) {
+                    Debug.LogException(ex);
+                    if (Application.isBatchMode) EditorApplication.Exit(1);
+                    throw;
+                }
+            }
+            FinalizeAvatarVariant(job, data, avatar, items, createdAssets, "", "", Array.Empty<string>(), Array.Empty<string>());
         }
     }
 }

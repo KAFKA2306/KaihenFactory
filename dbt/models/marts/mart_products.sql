@@ -2,13 +2,15 @@ with dictionary_roles as (
     select product_id, list(role order by role) as roles,
            case when count(*) = 1 then min(role) end as role
     from {{ ref('stg_vrcatalogue__items') }} group by product_id
-), listed_compatibility as (
+),
+listed_compatibility as (
     select outfit_product_id as product_id,
            list(avatar_product_id order by avatar_product_id) as avatar_product_ids
     from {{ ref('mart_product_compatibility') }}
     where outfit_product_id in (select product_id from {{ ref('stg_booth__products') }})
     group by outfit_product_id
-), successful as (
+),
+successful as (
     select r.*
     from {{ ref('stg_local__requests') }} r
     where r.decision = 'accepted' and exists (
@@ -16,97 +18,234 @@ with dictionary_roles as (
         where u.selection_id = r.selection_id
           and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
     )
-), packages as (
+),
+prefab_enriched_by_pkg as (
+    select
+        p.product_key,
+        pkg.sha256 as package_sha256,
+        list(
+            struct_pack(
+                guid := pf.guid,
+                path := pf.path,
+                preview_png := coalesce(ap.preview_png, pf.preview_png, false),
+                role_hint := pf.role_hint,
+                has_mesh_hint := coalesce(pf.has_mesh_hint, false),
+                has_ma_or_vf_hint := coalesce(pf.has_ma_or_vf_hint, false),
+                inspected := coalesce(ap.inspected, false),
+                prefab_asset_type := coalesce(ap.prefab_asset_type, ''),
+                has_avatar_descriptor := coalesce(ap.has_avatar_descriptor, pf.role_hint in ('avatar', 'descriptor_candidate'), false),
+                has_pipeline_manager := coalesce(ap.has_pipeline_manager, false),
+                has_animator := coalesce(ap.has_animator, false),
+                is_humanoid := coalesce(ap.is_humanoid, false),
+                has_skinned_mesh := coalesce(ap.has_skinned_mesh, false),
+                has_mesh_renderer := coalesce(ap.has_mesh_renderer, false),
+                has_modular_avatar := coalesce(ap.has_modular_avatar, false),
+                has_vrcfury := coalesce(ap.has_vrcfury, false),
+                missing_scripts := coalesce(ap.missing_scripts, 0),
+                prefab_role := coalesce(
+                    ap.prefab_role,
+                    case
+                        when pf.role_hint in ('avatar', 'descriptor_candidate') then 'avatar'
+                        when coalesce(pf.has_mesh_hint, false) or coalesce(pf.has_ma_or_vf_hint, false) then 'wearable'
+                        else 'unknown'
+                    end
+                ),
+                preview_source := coalesce(ap.preview_source, case when pf.preview_png then 'unitypackage' else 'none' end),
+                preview_reason := coalesce(ap.preview_reason, ''),
+                source_prefab_chain := coalesce(ap.source_prefab_chain, []),
+                nested_prefabs := coalesce(ap.nested_prefabs, []),
+                blendshapes := coalesce(ap.blendshapes, []),
+                materials := coalesce(ap.materials, []),
+                attachable_paths := coalesce(ap.attachable_paths, [])
+            )
+            order by pf.path, pf.guid
+        ) as prefabs
+    from {{ ref('stg_booth__products') }} p
+    cross join unnest(coalesce(p.packages, [])) as t_pkg(pkg)
+    cross join unnest(coalesce(pkg.prefabs, [])) as t_pf(pf)
+    left join {{ ref('mart_avatar_prefabs') }} ap
+      on ap.source_kind = 'package'
+     and ap.product_key = p.product_key
+     and ap.package_source = pkg.source
+     and ap.package_sha256 = pkg.sha256
+     and lower(ap.prefab_guid) = lower(pf.guid)
+    group by p.product_key, pkg.sha256
+),
+packages_rebuilt as (
+    select
+        p.product_key,
+        list(
+            struct_pack(
+                package_path := pkg.package_path,
+                source := pkg.source,
+                sha256 := pkg.sha256,
+                prefabs := coalesce(pe.prefabs, []),
+                assets := coalesce(pkg.assets, []),
+                inspection_error := pkg.inspection_error
+            )
+            order by pkg.package_path, pkg.sha256
+        ) as packages
+    from {{ ref('stg_booth__products') }} p
+    cross join unnest(coalesce(p.packages, [])) as t_pkg(pkg)
+    left join prefab_enriched_by_pkg pe
+      on pe.product_key = p.product_key
+     and pe.package_sha256 = pkg.sha256
+    group by p.product_key
+),
+packages as (
     select p.product_key, pkg.source as source, pkg.sha256 as sha256,
-        pkg.prefabs as prefabs, pkg.inspection_error as inspection_error
-    from {{ ref('stg_booth__products') }} p, unnest(p.packages) as t(pkg)
-), current_prefabs as (
-    select distinct p.product_key, p.source, p.sha256, prefab.guid
+        pkg.prefabs as prefabs, pkg.assets as assets, pkg.inspection_error as inspection_error
+    from {{ ref('stg_booth__products') }} p
+    left join packages_rebuilt pr using (product_key),
+         unnest(coalesce(pr.packages, p.packages, [])) as t(pkg)
+),
+all_package_prefabs as (
+    select distinct
+        p.product_key,
+        p.source,
+        p.sha256,
+        prefab.guid,
+        prefab.prefab_role,
+        prefab.has_avatar_descriptor,
+        prefab.inspected
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
-), prefab_counts as (
+),
+current_prefabs as (
+    select distinct product_key, source, sha256, guid
+    from all_package_prefabs
+    where prefab_role <> 'utility'
+),
+prefab_counts as (
     select product_key, count(*) as selectable_prefab_count
     from current_prefabs
     group by product_key
-), listed_outfit_counts as (
+),
+authoritative_avatar_products as (
+    select product_key
+    from all_package_prefabs
+    where inspected is true and has_avatar_descriptor is true
+    group by product_key
+),
+mochifitter_data_products as (
+    select distinct p.product_key
+    from {{ ref('stg_booth__products') }} p
+    left join packages pkg using (product_key)
+    left join prefab_counts pc on pc.product_key = p.product_key
+    where coalesce(pc.selectable_prefab_count, 0) = 0
+      and (
+          exists (
+              select 1 from unnest(coalesce(pkg.assets, [])) as a(asset)
+              where starts_with(lower(coalesce(asset.path, '')), 'assets/outfitretargetingsystem/')
+          )
+          or lower(coalesce(p.name, '')) like '%もちふぃった%'
+          or lower(coalesce(p.name, '')) like '%mochifitter%'
+      )
+),
+listed_outfit_counts as (
     select c.avatar_product_id, count(distinct outfit.product_key) as listed_outfit_count
     from {{ ref('mart_product_compatibility') }} c
     join {{ ref('stg_booth__products') }} outfit on outfit.product_id = c.outfit_product_id
     join prefab_counts ready on ready.product_key = outfit.product_key and ready.selectable_prefab_count > 0
     where starts_with(outfit.product_key, 'local:') and outfit.saved is true
     group by c.avatar_product_id
-), latest_request as (
+),
+latest_request as (
     select r.*
     from {{ ref('stg_local__requests') }} r
     where r.decision = 'accepted' and r.saved_at_ns is not null and r.is_current
     qualify rank() over (order by r.saved_at_ns desc) = 1
-), last_avatar as (
+),
+last_avatar as (
     select p.product_key, struct_pack(guid := p.guid, source := p.source, sha256 := p.sha256) as binding
     from latest_request r
-    join current_prefabs p on p.product_key = r.avatar_product_key and p.guid = r.avatar_prefab_guid
+    join all_package_prefabs p on p.product_key = r.avatar_product_key and p.guid = r.avatar_prefab_guid
         and p.source = r.avatar_package.source and p.sha256 = r.avatar_package.sha256
     where (select count(*) from latest_request) = 1
-), unique_prefabs as (
+),
+unique_prefabs as (
     select candidate.product_key,
         first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256)) as binding
     from current_prefabs as candidate
     where not exists (select 1 from packages bad
         where bad.product_key = candidate.product_key and bad.inspection_error is not null)
     group by candidate.product_key having count(*) = 1
-), requested_items as (
+),
+requested_items as (
     select r.selection_id, unnest(r.items) as item
     from successful r
-), matched_selections as (
+),
+matched_selections as (
     select i.selection_id
     from requested_items i
-    left join current_prefabs p on p.product_key = i.item.product_key
+    left join all_package_prefabs p on p.product_key = i.item.product_key
         and p.guid = i.item.prefab_guid
         and p.source = i.item.package.source and p.sha256 = i.item.package.sha256
     group by i.selection_id
     having count(*) = count(p.guid)
-), current_combinations as (
+),
+current_combinations as (
     select distinct r.avatar_product_key, r.avatar_prefab_guid, r.avatar_package, r.items
     from successful r
     join matched_selections m on m.selection_id = r.selection_id
-    join current_prefabs a on a.product_key = r.avatar_product_key and a.guid = r.avatar_prefab_guid
+    join all_package_prefabs a on a.product_key = r.avatar_product_key and a.guid = r.avatar_prefab_guid
         and a.source = r.avatar_package.source and a.sha256 = r.avatar_package.sha256
-), combinations as (
+),
+combinations as (
     select avatar_product_key,
         list(struct_pack(avatar_prefab_guid := avatar_prefab_guid, avatar_package := avatar_package, items := items)) as bindings
     from current_combinations group by avatar_product_key
-), bindings as (
+),
+bindings as (
     select avatar_product_key as product_key, avatar_prefab_guid as guid, avatar_package as package, 'avatar' as role
     from successful
     union all
     select item.product_key, item.prefab_guid, item.package, 'item'
     from successful, unnest(items) as t(item)
-), current_bindings as (
+),
+current_bindings as (
     select distinct b.product_key, b.role, b.guid, b.package.source as source, b.package.sha256 as sha256
     from bindings b
-    join current_prefabs p
+    join all_package_prefabs p
       on p.product_key = b.product_key and p.source = b.package.source
       and p.sha256 = b.package.sha256 and p.guid = b.guid
-), preferred as (
+),
+preferred as (
     select product_key, role, case when count(*) = 1 then first(struct_pack(guid := guid, source := source, sha256 := sha256)) end as binding
     from current_bindings group by product_key, role
-), product_base as (
-select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
-       u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
+),
+product_base as (
+select p.* exclude (packages),
+       a.binding as previous_avatar,
+       i.binding as previous_item,
+       u.binding as single_prefab,
+       c.bindings as known_combinations,
+       recent.binding as last_avatar,
        coalesce(d.roles, []) as dictionary_roles,
        coalesce(l.avatar_product_ids, []) as listed_avatar_product_ids,
        case
             when a.binding is not null or recent.binding is not null then 'avatar'
+            when auth_av.product_key is not null and d.role is null
+                 and coalesce(p.product_type, '') not in ('3D衣装', '3D靴', '3D衣装・装飾品', '3D髪型', '3D装飾品', '3D小道具') then 'avatar'
             when i.binding is not null and coalesce(p.product_type, '') not in ('3D衣装','3D髪型','3D靴','3D装飾品','3D衣装・装飾品') then 'item'
             when d.role is not null then d.role
             when p.product_type in ('3Dキャラクター','3D キャラクター') then 'avatar'
             when p.product_type in ('3D衣装','3D靴','3D衣装・装飾品') then 'clothing'
             when p.product_type = '3D髪型' then 'hair'
             when p.product_type = '3D装飾品' then 'accessory'
-            when p.product_type in ('3Dツール・システム','ソフトウェア') then 'tool'
-            when p.product_type in ('3D環境・ワールド','漫画','小説','音楽一般','技術書','イラスト（その他）','ゲーム関連商品') then 'excluded'
+            when p.product_type = '3D小道具' then 'item'
+            when p.product_type in ('3Dツール・システム','ソフトウェア','3Dテクスチャ') then 'tool'
+            when mfd.product_key is not null then 'tool'
+            when p.product_type in ('3D環境・ワールド','漫画','小説','小説・ライトノベル','音楽一般','技術書','イラスト（その他）','ゲーム関連商品','TRPG','マーダーミステリー','テーブルゲーム','PCゲーム','音声作品') then 'excluded'
+            when p.product_type = '3Dモデル（その他）' and coalesce(pc.selectable_prefab_count, 0) > 0 then 'item'
             else 'unknown' end as selection_role,
-       coalesce(len(p.packages), 0) as package_count, coalesce(p.packages, []) as packages
+       coalesce(len(coalesce(pr.packages, p.packages)), 0) as package_count,
+       coalesce(pr.packages, p.packages, []) as packages
 from {{ ref('stg_booth__products') }} p
+left join packages_rebuilt pr on pr.product_key = p.product_key
+left join prefab_counts pc on pc.product_key = p.product_key
+left join authoritative_avatar_products auth_av on auth_av.product_key = p.product_key
+left join mochifitter_data_products mfd on mfd.product_key = p.product_key
 left join dictionary_roles d on d.product_id = p.product_id
 left join listed_compatibility l on l.product_id = p.product_id
 left join unique_prefabs u on u.product_key = p.product_key
@@ -122,13 +261,15 @@ where not (
           and owned.product_id = p.product_id
           and owned.purchased is true
     )
-)), readiness as (
+)),
+readiness as (
     select p.*, coalesce(pc.selectable_prefab_count, 0) as selectable_prefab_count,
         coalesce(loc.listed_outfit_count, 0) as listed_outfit_count
     from product_base p
     left join prefab_counts pc using (product_key)
     left join listed_outfit_counts loc on loc.avatar_product_id = p.product_id
-), actions as (
+),
+actions as (
     select *,
         case
             when selection_role = 'avatar' then 'select_avatar'

@@ -118,7 +118,18 @@ asset_role_sections as (
                         else chr(10) || '    <details><summary>Prefab一覧 (' || len(pkg.prefabs)::varchar || '件)</summary>' || chr(10) || chr(10) ||
                             coalesce((
                                 select string_agg(
-                                    '    - ' || coalesce(nullif(pf.role_hint, ''), 'prefab') || ': ' || {{ vault_code_span('pf.path') }} || ' (`' || substr(coalesce(pf.guid, ''), 1, 8) || '`)',
+                                    '    - ' || coalesce(nullif(pf.prefab_role, ''), nullif(pf.role_hint, ''), 'prefab') ||
+                                    case when pf.has_avatar_descriptor then ' `[Descriptor]`' else '' end ||
+                                    case when pf.is_humanoid then ' `[Humanoid]`' else '' end ||
+                                    case when pf.has_modular_avatar then ' `[MA]`' else '' end ||
+                                    case when pf.has_vrcfury then ' `[VRCFury]`' else '' end ||
+                                    ': ' || {{ vault_code_span('pf.path') }} ||
+                                    ' (`' || substr(coalesce(pf.guid, ''), 1, 8) || '`)' ||
+                                    case when pf.preview_png then ' · プレビュー `' || coalesce(nullif(pf.preview_source, ''), 'ok') || '`'
+                                         when nullif(trim(coalesce(pf.preview_reason, '')), '') is not null then ' · プレビューなし (' || {{ vault_table_cell('pf.preview_reason') }} || ')'
+                                         else '' end ||
+                                    case when coalesce(len(pf.attachable_paths), 0) > 0 then ' · 装着候補 ' || len(pf.attachable_paths)::varchar || '件' else '' end ||
+                                    case when coalesce(len(pf.blendshapes), 0) > 0 then ' · BlendShape ' || len(pf.blendshapes)::varchar || '件' else '' end,
                                     chr(10) order by pf.path, pf.guid
                                 )
                                 from unnest(pkg.prefabs) as pf_t(pf)
@@ -293,8 +304,14 @@ req_page_docs as (
         '| 試着実行確認 | ' || case
             when rp.compatibility_confirmed and rp.compatibility_source = 'previous_upload' then '過去のアップロード実績'
             when rp.compatibility_confirmed and rp.compatibility_source = 'manual' then '利用者がこの試着を確認'
+            when rp.compatibility_confirmed and rp.compatibility_source = 'mochifitter' then 'MochiFitter自動変換'
             else '未確認'
         end || ' |' || chr(10) ||
+        '| 適用方式 (`fit_mode`) | `' || coalesce(nullif(rp.fit_mode, ''), 'native') || '`' ||
+        case when coalesce(nullif(rp.fit_mode, ''), 'native') = 'mochifitter'
+            then ' (' || coalesce(nullif(rp.source_character, ''), '?') || ' → ' || coalesce(nullif(rp.target_character, ''), '?') ||
+                 case when nullif(trim(coalesce(rp.profile_id, '')), '') is not null then ', Profile `' || rp.profile_id || '`' else '' end || ')'
+            else '' end || ' |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
         case when coalesce(len(rp.remove_objects), 0) > 0
             then '| 非表示オブジェクト | `' || array_to_string(rp.remove_objects, '`, `') || '` |' || chr(10)
@@ -359,6 +376,18 @@ req_page_docs as (
             from {{ ref('mart_uploads') }} u
             where u.selection_id = rp.selection_id
         ), '| - | 未記録 | - | - | - |') || chr(10) || chr(10) ||
+        case when coalesce(nullif(res.fit_mode, ''), rp.fit_mode) = 'mochifitter' then
+            '## MochiFitter 変換来歴' || chr(10) || chr(10) ||
+            '- 変換方向: `' || coalesce(nullif(res.source_character, ''), rp.source_character, '-') || ' → ' || coalesce(nullif(res.target_character, ''), rp.target_character, '-') || '`' ||
+            case when nullif(trim(coalesce(res.profile_id, rp.profile_id, '')), '') is not null
+                then ' · Profile ID: `' || coalesce(nullif(res.profile_id, ''), rp.profile_id) || '`'
+                else '' end || chr(10) ||
+            '- Stage 1 Config (Source → Template): `' || coalesce(nullif(res.mochifitter_stage1_config, ''), '-') || '`' || chr(10) ||
+            '- Stage 2 Config (Template → Target): `' || coalesce(nullif(res.mochifitter_stage2_config, ''), '-') || '`' || chr(10) ||
+            '- 変換後 Outfit Prefab: ' || case when coalesce(len(res.converted_outfit_prefab_paths), 0) > 0
+                then '`' || array_to_string(res.converted_outfit_prefab_paths, '`, `') || '` (' || coalesce(array_to_string(res.converted_outfit_prefab_guids, ', '), '-') || ')'
+                else '未生成または記録なし' end || chr(10) || chr(10)
+        else '' end ||
         '## 関連 Issue' || chr(10) || chr(10) ||
         coalesce((
             select string_agg(
@@ -374,6 +403,7 @@ req_page_docs as (
         ), 'このリクエストに紐づく Issue はありません。') || chr(10) as content
     from request_pages rp
     left join product_lookup ap on ap.product_key = rp.avatar_product_key
+    left join {{ ref('stg_local__results') }} res on res.selection_id = rp.selection_id and res.request_hash = rp.request_hash
 )
 
 -- 1. Root index.md (OKF v0.3 manifest)
@@ -606,25 +636,35 @@ select
         left join product_lookup ip on ip.product_key = c.item_product_key
         where c.used_before is true
     ), '| - | 利用実績はまだありません | - | - | - |') || chr(10) || chr(10) ||
-    '## 2. 所持アバター × 未活用の対応アイテム候補' || chr(10) || chr(10) ||
-    '| アバター | アイテム | パッケージ | Prefab | 根拠 | 適用範囲 | BOOTH |' || chr(10) ||
-    '| --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    '## 2. 所持アバター × 未活用の対応アイテム候補（商品記載 / MochiFitter変換可能）' || chr(10) || chr(10) ||
+    '| アバター | アイテム | 適合区分 | 適用方式 | パッケージ | Prefab | 根拠 | BOOTH |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
     coalesce((
         select string_agg(
             '| ' || {{ vault_table_cell("coalesce(ap.display_name, c.avatar_product_key)") }} ||
             ' | ' || {{ vault_table_cell("coalesce(ip.display_name, c.item_product_key)") }} ||
+            ' | `' || coalesce(nullif(c.compatibility_label, ''), '未確認') || '`' ||
+            ' | `' || coalesce(nullif(c.fit_mode, ''), 'native') || '`' ||
+            case when c.fit_mode = 'mochifitter' then
+                case when coalesce(c.mochifitter_profiles_owned, false) then ' (所持/利用可)'
+                     when coalesce(c.source_profile_free, false) and coalesce(c.target_profile_free, false) then ' (無料プロファイル有)'
+                     else ' (プロファイル要確認)' end
+            else '' end ||
             ' | `' || coalesce(nullif(c.item_package_source, ''), '-') || '`' ||
             ' | ' || {{ vault_code_span("coalesce(nullif(c.item_prefab_path, ''), c.item_prefab_guid)") }} ||
             ' | ' || {{ vault_table_cell('c.evidence') }} ||
-            ' | ' || {{ vault_table_cell('c.applicability') }} ||
             ' | ' || {{ vault_booth_link('ip.product_id') }} || ' |',
-            chr(10) order by coalesce(ap.display_name, c.avatar_product_key), coalesce(ip.display_name, c.item_product_key), c.item_prefab_path
+            chr(10) order by
+                case c.compatibility_tier when 'listed' then 0 when 'convertible' then 1 else 2 end,
+                coalesce(ap.display_name, c.avatar_product_key),
+                coalesce(ip.display_name, c.item_product_key),
+                c.item_prefab_path
         )
         from {{ ref('mart_combinations') }} c
         left join product_lookup ap on ap.product_key = c.avatar_product_key
         left join product_lookup ip on ip.product_key = c.item_product_key
         where c.used_before is not true
-    ), '| - | 未活用の対応候補はありません | - | - | - | - | - |') || chr(10) || chr(10) ||
+    ), '| - | 未活用の対応候補はありません | - | - | - | - | - | - |') || chr(10) || chr(10) ||
     '## 3. MochiFitter プロファイル対応表' || chr(10) || chr(10) ||
     '| 対象アバター | 所持 | Profile ID | Ver | Free | Official | 配布リンク | ソース |' || chr(10) ||
     '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
@@ -912,7 +952,7 @@ select
     '## 対応確認と未活用探索' || chr(10) || chr(10) ||
     '- **公開対応表**: [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data) の固定版（2026-10-31、CC BY 4.0）から商品ID同士の関係を取得します。`verified` は商品掲載との一致確認を表し、BOOTH/pixivの保証やUnity上のPrefab適用確認ではありません。根拠種別・出典・revisionを `mart_product_compatibility` に保存します。' || chr(10) ||
     '- **所持資産間の対応探索**: 公開対応表とローカルの改変・CAU登録・Upload確認履歴を分けて [組み合わせ探索](../combinations.md) に表示します。履歴はパッケージSHA-256・Prefab GUIDで対象を特定しますが、処理履歴やUpload成功は見た目の適合を独立に実証するものではありません。実行前の確認は利用者による確認として別に記録します。' || chr(10) ||
-    '- **MochiFitter プロファイル一覧**: `MochiFitter_Profiles` キャッシュから対象アバターの変換プロファイル有無・配布元・公式区分を表示します（プロファイルの自動ダウンロードや変換実行自体は現在手動・別工程です）。' || chr(10) ||
+    '- **MochiFitter プロファイルと自動変換 (`fit_mode=mochifitter`)**: `MochiFitter_Profiles` とローカル所持済み `Assets/OutfitRetargetingSystem` 資産を照合し、非対応衣装への変換可能候補（`変換可能` / `convertible`）を表示します。必要な無料/所持プロファイル `.unitypackage` は `create-avatar` 時に `Assets/OutfitRetargetingSystem/` 限定で自動取り込みし、Batchmode で2段階変換 (`source_character -> Template -> target_character`) の来歴 (`stage1_config`, `stage2_config`, 変換後Prefab GUID) を記録します（有料プロファイルの自動購入・ダウンロードは行いません）。' || chr(10) ||
     '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
     '- **BOOTH 無料配布**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
 
