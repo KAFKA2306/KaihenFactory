@@ -1,3 +1,5 @@
+{{ config(materialized='table') }}
+
 select * from read_ndjson(
     '{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/mochifitter_profiles.ndjson',
     columns = {avatar_product_id: 'varchar', profile_id: 'varchar', profile_version: 'varchar',
