@@ -1494,6 +1494,17 @@ def vault(unity, target, documents):
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
+        if not args or args[-1] in ("-h", "--help"):
+            print(
+                "Usage: kaihen.py <command> [options]\n"
+                "Commands:\n"
+                "  refresh-catalog                 Refresh the local catalog and Vault\n"
+                "  create-avatar [--review]        Create saved avatar modifications\n"
+                "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
+                "Options:\n"
+                "  -h, --help                      Show this help without changing local data"
+            )
+            raise SystemExit(0)
         review = args == ["create-avatar", "--review"]
         if review:
             args = ["create-avatar"]
