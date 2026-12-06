@@ -6,12 +6,15 @@ with used_pairs as (
     where u.state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual', 'upload_review_required')
 ), listed as (
     select a.product_key as avatar_product_key, i.product_key as item_product_key,
+        c.relation_scope, c.evidence_type, c.evidence_type as evidence, c.evidence_source,
+        c.source_record_url, c.source_revision,
+        c.outfit_listing_url, c.avatar_listing_url,
         pkg.source as item_package_source, pkg.sha256 as item_package_sha256,
         prefab.guid as item_prefab_guid, prefab.path as item_prefab_path,
         case when used.item_product_key is null then false else true end as used_before
-    from {{ ref('mart_products') }} a
-    join {{ ref('mart_products') }} i
-      on list_contains(i.listed_avatar_product_ids, a.product_id)
+    from {{ ref('mart_product_compatibility') }} c
+    join {{ ref('mart_products') }} a on a.product_id = c.avatar_product_id
+    join {{ ref('mart_products') }} i on i.product_id = c.outfit_product_id
     cross join unnest(i.packages) as t(pkg)
     cross join unnest(pkg.prefabs) as f(prefab)
     left join used_pairs used
@@ -23,5 +26,5 @@ with used_pairs as (
       and pkg.inspection_error is null
 )
 select *, cast(null as varchar) as avatar_prefab_guid,
-       'public_product_listing' as evidence, 'unconfirmed' as applicability
+       'unconfirmed' as applicability
 from listed
