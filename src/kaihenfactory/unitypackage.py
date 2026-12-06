@@ -42,9 +42,23 @@ def script_references(data):
     return {match.decode().lower() for match in SCRIPT_GUID.findall(data)}
 
 
-def classify_missing_dependencies(missing, script_referenced):
+def classify_missing_dependencies(
+    missing,
+    script_referenced,
+    referenced_by=None,
+    package_controller_scripts=(),
+):
+    """Partition missing GUIDs into strict blockers and warning-grade gaps."""
     missing = set(missing)
     strict = missing & set(script_referenced)
+    if package_controller_scripts and referenced_by is not None:
+        allowed = set(package_controller_scripts)
+        controller_legacy = {
+            guid for guid in strict
+            if guid in allowed and referenced_by.get(guid)
+            and all(path.lower().endswith(".controller") for path in referenced_by[guid])
+        }
+        strict -= controller_legacy
     return strict, missing - strict
 
 
@@ -177,6 +191,26 @@ def installed(unity):
                     raise ValueError("Duplicate installed GUID: " + guid)
                 by_guid[guid] = asset
     return by_guid, by_path
+
+
+def installed_package_controller_scripts(unity):
+    """Collect m_Script GUIDs embedded in installed VPM or registry package controllers."""
+    scripts = set()
+    for root in (unity / "Packages", *registry_package_roots(unity)):
+        if not root.is_dir() or not no_links(root):
+            continue
+        for directory, _, names in os.walk(root, onerror=fail_walk):
+            parent = Path(directory)
+            for name in names:
+                if not name.lower().endswith(".controller"):
+                    continue
+                path = parent / name
+                if not no_links(path):
+                    raise ValueError("Linked asset path")
+                data = path.read_bytes()
+                if data.startswith(b"%YAML"):
+                    scripts.update(script_references(data))
+    return scripts
 
 
 def read_member(tf, member, limit=16 * 1024 * 1024):
@@ -458,7 +492,14 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                     implicit_folders.add(parent.as_posix())
         warning_guids = set()
         if missing:
-            strict_missing, warning_guids = classify_missing_dependencies(missing, script_referenced)
+            candidate_scripts = missing & script_referenced
+            package_controller_scripts = (
+                installed_package_controller_scripts(unity)
+                if candidate_scripts else ()
+            )
+            strict_missing, warning_guids = classify_missing_dependencies(
+                missing, script_referenced, referenced_by, package_controller_scripts
+            )
             if strict_missing:
                 raise MissingDependencies(
                     strict_missing, referenced_by, strict_missing, warning_guids
