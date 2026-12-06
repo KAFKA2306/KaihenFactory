@@ -20,6 +20,14 @@ MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif"
          ".tiff", ".fbx", ".obj", ".wav", ".ogg", ".mp3"}
 
 
+class MissingDependencies(ValueError):
+    def __init__(self, missing, referenced_by):
+        self.guids = sorted(missing)
+        details = "; ".join(guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
+                            for guid in self.guids)
+        super().__init__("Missing dependency GUIDs (" + str(len(self.guids)) + "): " + details)
+
+
 def no_links(path):
     return not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
 
@@ -375,10 +383,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                 elif parent.as_posix() not in {"Assets", "."} and key not in paths:
                     implicit_folders.add(parent.as_posix())
         if missing:
-            details = "; ".join(
-                guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
-                for guid in sorted(missing))
-            raise ValueError("Missing dependency GUIDs (" + str(len(missing)) + "): " + details)
+            raise MissingDependencies(missing, referenced_by)
         # An explicit folder from a supplemental package supersedes an implicit
         # folder discovered earlier in the same dependency traversal.
         implicit_folders = {path for path in implicit_folders if path.casefold() not in archive_paths}
