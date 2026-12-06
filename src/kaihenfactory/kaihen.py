@@ -1610,7 +1610,7 @@ def cancel_pending(unity, data, selection_id):
     if successors:
         if len(successors) == 1 and successors[0]["decision"] == "cancelled":
             print("noop: selection already cancelled")
-            return
+            return id_, request_hash(originals[0]), successors[0]["selection_id"]
         raise ValueError("Selection already superseded; refresh catalog")
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
@@ -1625,6 +1625,37 @@ def cancel_pending(unity, data, selection_id):
     save(safe(requests, cancel_id + ".json"), {**originals[0], "selection_id": cancel_id,
          "origin": "manual", "decision": "cancelled", "supersedes_selection_id": id_})
     print("done: cancelled", id_)
+    return id_, request_hash(originals[0]), cancel_id
+
+
+def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id):
+    import datetime as dt
+    import duckdb
+    with closing(duckdb.connect(str(safe(db_dir, "kaihen.duckdb")), read_only=True)) as db:
+        rows = db.execute("""
+            select issue_id, last_event_id
+            from main.mart_issues
+            where state = 'open' and event_type in ('error', 'crash')
+              and selection_id = ? and request_hash = ?
+        """, [selection_id, selection_hash]).fetchall()
+    for issue_id, occurrence_event_id in rows:
+        event_id = str(uuid.uuid4())
+        save(safe(unity, ".kaihenfactory/events/" + event_id + ".json"), {
+            "schema_version": 1,
+            "event_id": event_id,
+            "event_type": "resolution",
+            "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "selection_id": selection_id,
+            "request_hash": selection_hash,
+            "issue_id": issue_id,
+            "occurrence_event_id": occurrence_event_id,
+            "cause": "The unstarted selection was withdrawn through an explicit cancellation record.",
+            "resolution": "The selection is no longer eligible for execution. No asset repair, retry, or upload was performed; the failure remains in history.",
+            "resolution_result": "success",
+            "source": "cancelled_unstarted_selection",
+            "evidence": f".kaihenfactory/requests/{cancellation_id}.json supersedes {selection_id}; occurrence {occurrence_event_id}",
+        })
+    return len(rows)
 
 
 class CheckpointUserModifiedError(RuntimeError):
@@ -1860,6 +1891,10 @@ def record_checkpoint_failure_snapshot(unity, cp_dir):
     if not manifest_path.is_file():
         return
     manifest = read_json(manifest_path)
+    # The first snapshot is the recovery boundary. Never bless later edits by
+    # replacing it after a retry detects a mismatch.
+    if manifest.get("failure_snapshot") is not None:
+        return
     tracked = {entry["relative_path"] for entry in manifest.get("entries", [])}
     tracked.update(_unity_output_dir_files(unity, manifest["selection_id"]))
     manifest["failure_snapshot"] = {
@@ -1889,7 +1924,8 @@ def restore_checkpoint(
     manifest = read_json(manifest_path)
     manifest_mtime_ns = manifest_path.stat().st_mtime_ns
     failure_snapshot = manifest.get("failure_snapshot")
-    if isinstance(failure_snapshot, dict):
+    has_failure_snapshot = isinstance(failure_snapshot, dict)
+    if has_failure_snapshot:
         for rel, snap in failure_snapshot.items():
             curr = _entry_disk_state(unity, rel)
             if (curr["exists"], curr["is_dir"], curr["sha256"]) != (
@@ -1901,7 +1937,7 @@ def restore_checkpoint(
     # Unity may serialize a just-imported YAML asset differently from the raw
     # package bytes. After a failed attempt, the recorded disk snapshot is the
     # authoritative guard against later user edits.
-    if manifest.get("import_completed") and not failure_snapshot:
+    if manifest.get("import_completed") and not has_failure_snapshot:
         for entry in manifest.get("entries", []):
             if entry.get("scope") != "import":
                 continue
@@ -1928,7 +1964,7 @@ def restore_checkpoint(
             if (
                 curr["sha256"] != entry.get("before_sha256")
                 and curr["sha256"] != entry.get("expected_after_sha256")
-                and not failure_snapshot
+                and not has_failure_snapshot
             ):
                 raise CheckpointUserModifiedError(
                     "変更前の対象ファイルに外部編集を検知したため停止しました: " + rel
@@ -1937,7 +1973,7 @@ def restore_checkpoint(
             not entry.get("existed_before")
             and curr["exists"]
             and not curr["is_dir"]
-            and not failure_snapshot
+            and not has_failure_snapshot
         ):
             if entry.get("scope") == "import" and not manifest.get("import_completed"):
                 if (
@@ -2723,11 +2759,19 @@ def run(
                     recovered_batch = False
             if not recovered_batch and cp_dir.exists():
                 try:
+                    manifest_path = safe(cp_dir, "manifest.json")
+                    checkpoint = read_json(manifest_path) if manifest_path.is_file() else {}
+                    # Unity can reserialize imported YAML after the archive
+                    # hash was recorded. Capture the failed run's disk state
+                    # once, then use it to detect any later owner edits.
+                    if checkpoint.get("import_completed") and checkpoint.get("failure_snapshot") is None:
+                        record_checkpoint_failure_snapshot(unity, cp_dir)
                     restore_checkpoint(unity, cp_dir)
                 except CheckpointUserModifiedError as cp_exc:
-                    exc = cp_exc
-                    message = f"{stage}: {type(exc).__name__}: {exc}"
-                    record_checkpoint_failure_snapshot(unity, cp_dir)
+                    message = (
+                        f"{stage}: {type(exc).__name__}: {exc}; "
+                        f"checkpoint cleanup safely refused: {cp_exc}"
+                    )
             error_details = classify_runtime_error(stage, exc, message)
             problem(attempt, "error", message, stage, **error_details)
             active.unlink(missing_ok=True)
@@ -3058,7 +3102,14 @@ if __name__ == "__main__":
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock")):
             if len(args) == 2 and args[0] == "cancel-avatar-request":
-                cancel_pending(unity, data, args[1])
+                cancelled = cancel_pending(unity, data, args[1])
+                if cancelled:
+                    selection_id, selection_hash, cancellation_id = cancelled
+                    resolved = resolve_cancelled_issues(
+                        unity, db_dir, selection_id, selection_hash, cancellation_id
+                    )
+                    if resolved:
+                        print(f"resolved {resolved} issue(s): request cancellation recorded", flush=True)
             elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True
