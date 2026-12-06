@@ -557,7 +557,11 @@ def refresh_locked(booth, unity, data, db_dir, target):
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
-                    image_uri, package_count, packages, previous_avatar, last_avatar, previous_item,
+                    image_uri, package_count,
+                    list_transform(packages, pkg -> struct_pack(
+                        package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256,
+                        prefabs := pkg.prefabs, inspection_error := pkg.inspection_error)) as packages,
+                    previous_avatar, last_avatar, previous_item,
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
@@ -844,7 +848,7 @@ def cancel_pending(unity, data, selection_id):
     print("done: cancelled", id_)
 
 
-def run(booth, unity, data):
+def run(booth, unity, data, lookup_dependencies):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
@@ -936,7 +940,7 @@ def run(booth, unity, data):
                     or Path(source).is_absolute() or ".." in Path(source).parts):
                     raise ValueError("Selected package does not belong to its product")
                 imports.append((source, guid, expected))
-            import_prefabs(booth, unity, data, imports)
+            import_prefabs(booth, unity, data, imports, lookup_dependencies)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
             stage = "Unity Batchmode"
@@ -1055,7 +1059,22 @@ if __name__ == "__main__":
                 cancel_pending(unity, data, args[1])
             elif args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
-            ok = run(booth, unity, data) if args == ["create-avatar"] else True
+            ok = True
+            if args == ["create-avatar"]:
+                # Refresh the existing input catalog before planning, including the
+                # migration of older product records without the asset index.
+                refresh_locked(booth, unity, data, db_dir, target)
+                import duckdb
+                with duckdb.connect(str(safe(db_dir, "kaihen.duckdb")), read_only=True) as db:
+                    def lookup_dependencies(guid):
+                        return db.execute("""
+                            select distinct pkg.source, pkg.sha256
+                            from main.mart_products p, unnest(p.packages) as t(pkg),
+                                 unnest(pkg.assets) as a(asset)
+                            where asset.guid = ? and pkg.inspection_error is null
+                            order by pkg.source, pkg.sha256
+                        """, [guid]).fetchall()
+                    ok = run(booth, unity, data, lookup_dependencies)
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
