@@ -234,7 +234,7 @@ def product_rows(booth, sources):
                     if (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
                             and isinstance(prefabs, list) and isinstance(package.get("assets"), list) and not package.get("inspection_error")
                             and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
-                                    and "preview_png" in p
+                                    and "preview_png" in p and "role_hint" in p
                                     and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
                                     for p in prefabs)):
                         by_hash[digest] = (prefabs, package["assets"])
