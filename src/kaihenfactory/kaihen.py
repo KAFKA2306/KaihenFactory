@@ -229,8 +229,15 @@ def product_rows(booth, sources):
                 for package in row.get("packages") or []:
                     old[(row["product_key"], package["package_path"])] = (
                         package.get("identity"), package.get("sha256"))
-                    if package.get("sha256") and "prefabs" in package and not package.get("inspection_error"):
-                        by_hash[package["sha256"]] = package["prefabs"]
+                    digest = package.get("sha256")
+                    prefabs = package.get("prefabs")
+                    if (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                            and isinstance(prefabs, list) and not package.get("inspection_error")
+                            and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
+                                    and "preview_png" in p
+                                    and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
+                                    for p in prefabs)):
+                        by_hash[digest] = prefabs
     for folder in sorted(booth.iterdir()):
         if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
             continue
@@ -274,7 +281,7 @@ def product_rows(booth, sources):
                 prefabs, error = by_hash[digest], None
             else:
                 try:
-                    prefabs, error = list_prefabs(file), None
+                    prefabs, error = list_prefabs(file, safe(sources, "previews/" + digest)), None
                     by_hash[digest] = prefabs
                 except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
                     prefabs, error = [], str(exc)
