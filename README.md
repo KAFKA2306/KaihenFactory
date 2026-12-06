@@ -96,7 +96,7 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 ## 4. コーデを選んで改変する
 
 1. 商品画像からアバターと衣装を選びます。アバターを選ぶと公開対応表に掲載された衣装に絞り込みます。絞り込みは解除できます。商品ページ上の対応と選んだPrefabの対応は別です。中央のPrefab候補から配布元画像と名称を見て選びます。アバター本体の痕跡がある候補を優先表示しますが、実際の型はUnityで確定します。画像のない候補も選べます。候補Prefabが一つなら自動選択されます。「以前のコーデ」も再利用できます。Avatar Nameと衣装の指定は省略できます。
-2. Unityを閉じ、「コーデを改変する」を押します。衣装と選択したPrefabの対応確認が必要です。複数のコーデを貯める場合は「改変予約を追加する」を使います。改変時は保存済みの予約も処理し、不要な予約は取り消せます。一部が失敗しても独立したコーデの生成と確認は続けます。
+2. Windows・Quest・iOSから対象を選びます。新規登録は非公開です。台帳で全対象Platformのアップロード成功が確認された同じアバターは、更新先として選べます（公開状態は変更しません）。Quest・iOSには対応するUnity Build Supportと資産が必要です。Unityを閉じ、「コーデを改変する」を押します。衣装と選択したPrefabの対応確認が必要です。複数のコーデを貯める場合は「改変予約を追加する」を使います。改変時は保存済みの予約も処理し、不要な予約は取り消せます。一部が失敗しても独立したコーデの生成と確認は続けます。
 3. 自動で開いたUnityでCAU設定を1件選び、`Assets > KaihenFactory > Open generated avatar` から生成したPrefabを開きます。見た目と足元を確認し、Prefab Modeを終了してCAUの公開設定・アップロード対象を確認します。
 
 衣装の適合はUnityで確認してください。
@@ -105,13 +105,13 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 
 SDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、最新カタログへ同期してから `Tools > KaihenFactory > Select pending CAU settings` を使います。
 
-中断後はContent Managerで結果が不明なアバターを確認してから再開してください。
+中断後はContent Managerで結果が不明なアバターを確認してから再開してください。複数Platformのうち一部が完了した設定は自動選択から除外します。CAUの対象Platformと既存Blueprint IDを確認して、必要な未完了分だけ本人が開始してください。既存Avatarの更新前には対象が現在も本人のものであることを確認してください。
 
 ## 6. 結果を確認する
 
 GUIの「改変・アップロード状況」とObsidianで結果を確認できます。「Vaultを開く」でObsidianの目次を直接開きます。初回だけVault管理画面で「フォルダを保管庫として開く」を選び、コピー済みの保存先を指定してください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
 
-アップロード成功が記録されなければ、Content ManagerでWindows版の成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed Windows upload` を実行します。
+アップロード成功が記録されなければ、Unityの現在のBuild TargetとContent Managerの対応Platformの成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed current platform upload` を実行します。
 
 ## 7. 困ったとき
 
@@ -140,7 +140,7 @@ mise tasks
 
 ## 現在の対応範囲
 
-開発中です。対応衣装を使ったWindows向けの新規非公開アバターが対象です。非対応衣装の変換、既存アバターの更新、他プラットフォームへのアップロードには未対応です。Unityでの一連の動作とWindowsのクリーンインストールは未確認です。
+開発中です。対応衣装の改変、新規非公開アバター、確認済み既存アバターの更新、Windows・Quest・iOSのCAU設定とPlatform別記録を実装しています。非対応衣装の実際の変換と公開状態の変更は未対応です。Unityでの一連の動作、各PlatformのBuild・Upload、既存アバターの更新、Windowsのクリーンインストールは未確認です。
 
 [仕様・設計・開発方針](MISSION.md)
 
