@@ -636,6 +636,9 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     bool_or(used_before) as used_before, count(*) as prefab_count
                     from main.mart_combinations group by avatar_product_key, item_product_key
                     order by avatar_product_key, used_before, item_product_key"""),
+                ("update_targets", """select selection_id, avatar_product_key, avatar_name, platforms
+                    from main.mart_update_targets where pending_updates = 0
+                    order by saved_at_ns desc nulls last, selection_id"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id, occurrence_source
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
@@ -863,6 +866,7 @@ def job_for(row, attempt, blueprint_id=None):
         raise ValueError("Choose at least one supported platform")
     if (row.get("visibility") != "private" or row.get("upload_mode") not in ("new", "update")
         or (row.get("upload_mode") == "update") != bool(blueprint_id)
+        or (row.get("upload_mode") == "new" and row.get("update_from_selection_id"))
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
         or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
@@ -927,7 +931,7 @@ def cancel_pending(unity, data, selection_id):
     print("done: cancelled", id_)
 
 
-def run(booth, unity, data, lookup_dependencies, lookup_issues):
+def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
@@ -1002,7 +1006,8 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues):
                     or not current_cau_present(unity, result)):
                     raise ValueError("Recorded output changed or missing; reconcile manually")
                 continue
-            job = job_for(row, attempt)
+            blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
+            job = job_for(row, attempt, blueprint_id)
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
@@ -1186,7 +1191,20 @@ if __name__ == "__main__":
                             where i.state = 'open' and i.event_type in ('error', 'crash')
                               and i.selection_id = ? and e.request_hash = ?
                         """, [selection_id, request_hash]).fetchall()
-                    ok = run(booth, unity, data, lookup_dependencies, lookup_issues)
+                    def lookup_update(row):
+                        target = row.get("update_from_selection_id")
+                        if not isinstance(target, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", target):
+                            raise ValueError("Choose a confirmed local avatar update target")
+                        if target == identity(row):
+                            raise ValueError("An update cannot target itself")
+                        targets = db.execute("""
+                            select blueprint_id, pending_updates from main.mart_update_targets
+                            where selection_id = ? and avatar_product_key = ?
+                        """, [target, row.get("avatar_product_key")]).fetchall()
+                        if len(targets) != 1 or targets[0][1] != 1:
+                            raise ValueError("Update target is unconfirmed, stale or has conflicting reservations")
+                        return targets[0][0]
+                    ok = run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update)
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
