@@ -152,5 +152,82 @@ AnimatorState:
             self.assertEqual(ctx.exception.strict_guids, [unknown_script])
 
 
+def _import_existing_material(existing_path, existing_importer="NativeFormatImporter",
+                              existing_asset=b"%YAML 1.1\nMaterial:\n  serializedVersion: 8\n"):
+    material_guid = "d" * 32
+    prefab_guid = "e" * 32
+    package_material = b"%YAML 1.1\nMaterial:\n  serializedVersion: 6\n"
+    prefab = (
+        "%YAML 1.1\nGameObject:\n  m_Material: {fileID: 2100000, guid: "
+        + material_guid + ", type: 2}\n"
+    ).encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        booth = root / "booth"
+        unity = root / "unity"
+        data = root / "data"
+        existing = unity / existing_path
+        existing.parent.mkdir(parents=True)
+        (unity / "Packages").mkdir(parents=True)
+        data.mkdir()
+        existing.write_bytes(existing_asset)
+        existing.with_suffix(existing.suffix + ".meta").write_text(
+            f"fileFormatVersion: 2\nguid: {material_guid}\n{existing_importer}:\n",
+            encoding="utf-8",
+        )
+        package_dir = booth / "b12345"
+        package_dir.mkdir(parents=True)
+        package = package_dir / "reuse.unitypackage"
+        _write_unitypackage(package, [
+            (material_guid, "Assets/TestAvatar/Materials/Body.mat",
+             f"fileFormatVersion: 2\nguid: {material_guid}\nNativeFormatImporter:\n".encode(),
+             package_material),
+            (prefab_guid, "Assets/TestAvatar/Avatar.prefab",
+             f"fileFormatVersion: 2\nguid: {prefab_guid}\nPrefabImporter:\n".encode(),
+             prefab),
+        ])
+        expected = hashlib.sha256(package.read_bytes()).hexdigest()
+        warnings = import_prefabs(
+            booth, unity, data, [("b12345/reuse.unitypackage", prefab_guid, expected)]
+        )
+        return warnings, existing.read_bytes(), (unity / "Assets/TestAvatar/Avatar.prefab").is_file()
+
+
+class ExistingYamlAssetReuseTests(unittest.TestCase):
+    def test_same_guid_path_and_importer_reuses_existing_yaml_with_warning(self):
+        existing_yaml = b"%YAML 1.1\nMaterial:\n  serializedVersion: 8\n  m_Parent: {fileID: 0}\n"
+
+        warnings, actual, prefab_created = _import_existing_material(
+            "Assets/TestAvatar/Materials/Body.mat", existing_asset=existing_yaml
+        )
+
+        self.assertEqual(actual, existing_yaml)
+        self.assertTrue(prefab_created)
+        self.assertEqual(warnings, [{
+            "error_code": "existing_yaml_asset_reused",
+            "reused_assets": [{
+                "guid": "d" * 32,
+                "path": "Assets/TestAvatar/Materials/Body.mat",
+                "importer": "NativeFormatImporter",
+            }],
+        }])
+
+    def test_same_guid_at_different_path_remains_strict(self):
+        with self.assertRaisesRegex(ValueError, "GUID already exists at a different path"):
+            _import_existing_material("Assets/TestAvatar/Materials/Other.mat")
+
+    def test_importer_mismatch_remains_strict(self):
+        with self.assertRaisesRegex(ValueError, "Existing importer mismatch"):
+            _import_existing_material(
+                "Assets/TestAvatar/Materials/Body.mat", existing_importer="TextureImporter"
+            )
+
+    def test_non_yaml_content_mismatch_remains_strict(self):
+        with self.assertRaisesRegex(ValueError, "Existing asset content conflict"):
+            _import_existing_material(
+                "Assets/TestAvatar/Materials/Body.mat", existing_asset=b"\x00binary"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

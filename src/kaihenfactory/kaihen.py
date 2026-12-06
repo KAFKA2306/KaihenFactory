@@ -1245,11 +1245,22 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
     def record_import_warning(attempt, warning):
         event_id = str(uuid.uuid4())
-        missing = warning["guids"]
-        details = "; ".join(
-            guid + " <- " + ", ".join(warning["referenced_by"].get(guid, ()))
-            for guid in missing
-        )
+        error_code = warning["error_code"]
+        missing = warning.get("guids", [])
+        if error_code == "missing_non_script_dependency_guids":
+            details = "; ".join(
+                guid + " <- " + ", ".join(warning["referenced_by"].get(guid, ()))
+                for guid in missing
+            )
+            symptom = f"Missing dependency GUIDs ({len(missing)}): {details}"
+        elif error_code == "existing_yaml_asset_reused":
+            reused = warning["reused_assets"]
+            details = "; ".join(
+                f"{asset['guid']} <- {asset['path']} ({asset['importer']})" for asset in reused
+            )
+            symptom = f"同一GUID・パス・Importerの既存YAMLアセットを再利用しました ({len(reused)}): {details}"
+        else:
+            raise ValueError("Unknown import warning: " + str(error_code))
         path = safe(unity, ".kaihenfactory/events/" + event_id + ".json")
         save(path, {
             "schema_version": 1,
@@ -1260,12 +1271,16 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             "request_hash": attempt["request_hash"],
             "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
             "stage": "BOOTH資産の取り込み",
-            "symptom": f"Missing dependency GUIDs ({len(missing)}): {details}",
-            "error_code": "missing_non_script_dependency_guids",
+            "symptom": symptom,
+            "error_code": error_code,
             "missing_guids": missing,
             "source": "unitypackage_import_warning",
         })
-        print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
+        if error_code == "missing_non_script_dependency_guids":
+            print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
+        else:
+            print(f"warning: {len(warning['reused_assets'])} existing YAML asset(s) reused; local files preserved",
+                  flush=True)
     def resolve_previous(attempt, result_path):
         resolved = False
         for issue_id, event_id, stage, error_code, missing in lookup_issues(
