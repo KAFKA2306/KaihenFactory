@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefabs
+from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefabs, installed, MissingDependencies
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
@@ -848,14 +848,14 @@ def cancel_pending(unity, data, selection_id):
     print("done: cancelled", id_)
 
 
-def run(booth, unity, data, lookup_dependencies):
+def run(booth, unity, data, lookup_dependencies, lookup_issues):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
     def attempt_logs(attempt):
         return safe(unity, ".kaihenfactory/logs/" + str(uuid.UUID(attempt["attempt_id"])))
 
-    def problem(attempt, kind, message, stage=None):
+    def problem(attempt, kind, message, stage=None, **details):
         path = safe(unity, ".kaihenfactory/events/" + str(uuid.UUID(attempt["attempt_id"])) + ".json")
         if not path.exists():
             logs = attempt_logs(attempt)
@@ -864,9 +864,21 @@ def run(booth, unity, data, lookup_dependencies):
             save(path, {**attempt, "schema_version": 1, "event_id": attempt["attempt_id"], "event_type": kind,
                         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                         "stage": stage or attempt.get("stage", "kaihen"), "symptom": message,
-                        "source": source})
+                        "source": source, **details})
             if source is not None:
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
+    def resolve_previous(attempt, result_path):
+        for issue_id, event_id, stage, error_code, missing in lookup_issues(
+                attempt["selection_id"], attempt["request_hash"]):
+            event = str(uuid.uuid4())
+            save(safe(unity, ".kaihenfactory/events/" + event + ".json"), {
+                "schema_version": 1, "event_id": event, "event_type": "resolution",
+                "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "selection_id": attempt["selection_id"], "request_hash": attempt["request_hash"],
+                "issue_id": issue_id, "occurrence_event_id": event_id,
+                "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
+                "resolution_result": "success", "source": "completed_batch",
+                "evidence": str(result_path.relative_to(unity)) + " / attempt " + attempt["attempt_id"]})
     changed = False
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
@@ -880,6 +892,7 @@ def run(booth, unity, data, lookup_dependencies):
                 if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
                     raise ValueError("Original selection changed")
                 save(result, completed_batch(unity, response, old))
+                resolve_previous(old, result)
                 changed = True
                 print("recovered:", identity(old), "CAU registered")
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -940,6 +953,16 @@ def run(booth, unity, data, lookup_dependencies):
                     or Path(source).is_absolute() or ".." in Path(source).parts):
                     raise ValueError("Selected package does not belong to its product")
                 imports.append((source, guid, expected))
+            prior_missing = {guid for _, _, _, code, missing in lookup_issues(id_, attempt["request_hash"])
+                             if code == "missing_dependency_guids" for guid in (missing or [])}
+            if prior_missing:
+                installed_guids, _ = installed(unity)
+                if not any(guid in installed_guids or lookup_dependencies(guid) for guid in prior_missing):
+                    active.unlink()
+                    failed = True
+                    print("blocked:", id_, "不足依存が未解決です。BOOTH資産またはUnity依存を追加後に再開:",
+                          ", ".join(sorted(prior_missing)), file=sys.stderr, flush=True)
+                    continue
             import_prefabs(booth, unity, data, imports, lookup_dependencies)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
@@ -959,6 +982,7 @@ def run(booth, unity, data, lookup_dependencies):
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
+            resolve_previous(attempt, result_path)
             changed = True
             # The durable result is authoritative; successful diagnostics are disposable.
             try:
@@ -983,7 +1007,7 @@ def run(booth, unity, data, lookup_dependencies):
                         try:
                             with unity_log.open(encoding="utf-8", errors="replace") as log:
                                 for line in log:
-                                    if re.search(r"error CS[0-9]+|\\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)", line, re.I):
+                                    if re.search(r"error CS[0-9]+|\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)", line, re.I):
                                         details.append(line.strip()[:500])
                                         details = details[-3:]
                         except OSError as log_error:
@@ -995,7 +1019,8 @@ def run(booth, unity, data, lookup_dependencies):
                 else:
                     message += f" / コマンド: {exc.cmd}"
             print("stopped:", id_, message, file=sys.stderr, flush=True)
-            problem(attempt, "error", message, stage)
+            details = {"error_code": "missing_dependency_guids", "missing_guids": exc.guids} if isinstance(exc, MissingDependencies) else {}
+            problem(attempt, "error", message, stage, **details)
             # Unity may have finished saving before a later process error.
             # Never discard a matching receipt or overwrite a recorded result.
             if active.exists() and not result_path.exists() and response.is_file():
@@ -1074,7 +1099,15 @@ if __name__ == "__main__":
                             where asset.guid = ? and pkg.inspection_error is null
                             order by pkg.source, pkg.sha256
                         """, [guid]).fetchall()
-                    ok = run(booth, unity, data, lookup_dependencies)
+                    def lookup_issues(selection_id, request_hash):
+                        return db.execute("""
+                            select i.issue_id, i.last_event_id, i.stage, i.error_code, e.missing_guids
+                            from main.mart_issues i
+                            join main.stg_local__events e on e.event_id = i.last_event_id
+                            where i.state = 'open' and i.event_type in ('error', 'crash')
+                              and i.selection_id = ? and e.request_hash = ?
+                        """, [selection_id, request_hash]).fetchall()
+                    ok = run(booth, unity, data, lookup_dependencies, lookup_issues)
             refresh_locked(booth, unity, data, db_dir, target)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
