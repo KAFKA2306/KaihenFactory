@@ -333,9 +333,6 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
-        if self.update_target.as_ref().is_some_and(|id| !self.catalog.update_targets.iter().any(|r| r["selection_id"].as_str() == Some(id.as_str()) && r["avatar_product_key"].as_str() == self.avatar.as_deref())) {
-            self.update_target = None;
-        }
         if self.product_filter != "candidates" && !self.catalog.products.iter().any(|p| p.in_filter(self.product_filter)) {
             self.product_filter = "candidates";
         }
@@ -900,8 +897,13 @@ impl eframe::App for App {
                         ui.radio_value(&mut self.update_target, Some(id.to_owned()), label);
                     }
                 }
-                if self.update_target.is_some() {
-                    ui.label("CAUで開始すると既存アバターを更新します。Unityで対象を確認してください。");
+                if let Some(id) = self.update_target.as_deref() {
+                    if self.catalog.update_targets.iter().any(|r| r["selection_id"].as_str() == Some(id)
+                        && r["avatar_product_key"].as_str() == self.avatar.as_deref()) {
+                        ui.label("CAUで開始すると既存アバターを更新します。Unityで対象を確認してください。");
+                    } else {
+                        ui.label("更新先が変更されたか、他の予約が存在します。登録方法を選び直してください。");
+                    }
                 }
                 ui.label("アップロード対象");
                 ui.horizontal_wrapped(|ui| {
