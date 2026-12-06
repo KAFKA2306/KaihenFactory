@@ -705,7 +705,7 @@ def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
     return len(catalog["products"]), len(files)
 
 
-def refresh_locked(booth, unity, data, db_dir, target):
+def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         from concurrent.futures import ThreadPoolExecutor
         print(f"KAIHEN_PROGRESS: DB保存先を準備中: {db_dir}", flush=True)
         owner = safe(db_dir, ".kaihenfactory-db.json")
@@ -738,23 +738,31 @@ def refresh_locked(booth, unity, data, db_dir, target):
                 extract("events", current_events(unity, local / "events")),
             ]
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            dictionary_job = pool.submit(public_dictionary, db_dir)
-            profile_job = pool.submit(mochifitter_rows, db_dir)
-            free_job = pool.submit(boothitemmanager_free_rows, db_dir)
+        # A create-avatar invocation uses one public snapshot for planning and publication.
+        # The local inputs still need refreshing because Unity and the user can change them.
+        with ThreadPoolExecutor(max_workers=4 if public_inputs is None else 1) as pool:
+            if public_inputs is None:
+                dictionary_job = pool.submit(public_dictionary, db_dir)
+                profile_job = pool.submit(mochifitter_rows, db_dir)
+                free_job = pool.submit(boothitemmanager_free_rows, db_dir)
             history_job = pool.submit(extract_history)
             product_hash = extract("products", product_rows(booth, sources))
-            print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             source_hashes = [product_hash, *history_job.result()]
-            dictionary, dictionary_error, compatibility_error = dictionary_job.result()
-            profiles, profile_error = profile_job.result()
-            free_rows, free_catalog_error = free_job.result()
-            source_hashes.append(extract("mochifitter_profiles", profiles))
-            source_hashes.append(extract("free_candidates", free_rows))
-            if profile_error:
-                print("MochiFitter公開一覧の取得失敗: " + profile_error, file=sys.stderr)
-            if free_catalog_error:
-                print("無料BOOTH公開カタログの取得警告: " + free_catalog_error, file=sys.stderr)
+            if public_inputs is None:
+                print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
+                dictionary, dictionary_error, compatibility_error = dictionary_job.result()
+                profiles, profile_error = profile_job.result()
+                free_rows, free_catalog_error = free_job.result()
+                public_inputs = (dictionary, dictionary_error, compatibility_error,
+                                 profile_error, free_catalog_error,
+                                 [extract("mochifitter_profiles", profiles),
+                                  extract("free_candidates", free_rows)])
+        dictionary, dictionary_error, compatibility_error, profile_error, free_catalog_error, public_hashes = public_inputs
+        source_hashes.extend(public_hashes)
+        if profile_error:
+            print("MochiFitter公開一覧の取得失敗: " + profile_error, file=sys.stderr)
+        if free_catalog_error:
+            print("無料BOOTH公開カタログの取得警告: " + free_catalog_error, file=sys.stderr)
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -777,7 +785,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
             products, documents = cached
             print(f"DuckDB: {db_path}\nObsidian Vault: {target}", flush=True)
             print(f"KAIHEN_SYNC_RESULT: 変更なし：商品 {products}件・Vault {documents}ファイル（dbt再構築なし）", flush=True)
-            return
+            return public_inputs
         print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
         from dbt.cli.main import dbtRunner
         result = dbtRunner().invoke([
@@ -848,6 +856,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         print(f"Obsidian Vault: {target}", flush=True)
         print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
         print(f"KAIHEN_SYNC_RESULT: 同期完了：商品 {len(catalog['products'])}件・Vault {len(documents)}ファイル", flush=True)
+        return public_inputs
 
 
 PACKAGE = "com.kaihenfactory.avatar"
@@ -1499,10 +1508,11 @@ if __name__ == "__main__":
             elif args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True
+            public_inputs = None
             if args == ["create-avatar"]:
                 # Refresh the existing input catalog before planning, including the
                 # migration of older product records without the asset index.
-                refresh_locked(booth, unity, data, db_dir, target)
+                public_inputs = refresh_locked(booth, unity, data, db_dir, target)
                 import duckdb
                 # Match the default connection configuration used during refresh; this scope runs SELECTs only.
                 with duckdb.connect(str(safe(db_dir, "kaihen.duckdb"))) as db:
@@ -1535,7 +1545,7 @@ if __name__ == "__main__":
                             raise ValueError("Update target is unconfirmed, stale or has conflicting reservations")
                         return targets[0][0]
                     ok = run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update)
-            refresh_locked(booth, unity, data, db_dir, target)
+            refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
                     deploy(unity, data)

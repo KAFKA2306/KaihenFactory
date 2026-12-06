@@ -155,7 +155,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints と失敗・中断した試行のlogsを保持する。ログは試行IDごとに分離し、成功結果の保存後のみ削除する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` にはcatalog.json・upload-request.json・active-attempt.json・batch-result.json・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
-[mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`create-avatar` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
+[mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`create-avatar` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。改変前後の同期では公開辞書・公開候補を同じ取得結果から使い、ローカル入力と成果だけを再取得する。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 
 `propose` は設定された予算・探索範囲・頻度に従い、所有済み未適用・対応確定・予算内購入候補をSQLで順位付けする（適用可否・選択履歴・追加費用・未使用資産、同条件はproduct_key順、like数は補助）。boothitemmanagerのmanifest契約に従い対応時は変更shardのみ取得する。正規化ハッシュと履歴で重複を除き、却下後は条件・資産・好みの変化時のみ再提案する。requestsへproposedとして保存しGUI・Vaultへ反映する。既存OS/定期実行基盤で起動し、未解決問題の再開条件・解決イベントも差分に含める。
 
