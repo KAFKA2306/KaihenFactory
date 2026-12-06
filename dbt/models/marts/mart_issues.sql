@@ -38,12 +38,17 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
     l.symptom, l.error_code, s.occurrences, s.first_seen, s.last_seen, l.event_id as last_event_id,
     case
         when l.event_type = 'warning' and l.error_code = 'missing_non_script_dependency_guids'
-            then '非スクリプト依存の欠損を警告して取り込みました'
+            then '旧SDK・非スクリプト依存の欠損を警告して取り込みました'
         when l.error_code = 'missing_script_dependency_guids'
             then 'Prefabのスクリプト依存が見つかりません'
         when l.error_code = 'missing_dependency_guids'
             or strpos(lower(coalesce(l.symptom, '')), 'missing dependency guid') > 0
             then 'Prefabの依存アセットが見つかりません'
+        when strpos(lower(coalesce(l.symptom, '')), 'no valid unity editor license') > 0
+            or strpos(lower(coalesce(l.symptom, '')), 'license is not active') > 0
+            then 'Unityライセンスが未認証です（Unity Hubで認証してください）'
+        when strpos(lower(coalesce(l.symptom, '')), 'guid already exists at a different path') > 0
+            then '同一GUIDの別アセットが既にUnityに存在します'
         when nullif(trim(coalesce(l.symptom, '')), '') is null then '診断詳細がありません'
         when l.stage = 'BOOTH資産の取り込み' then 'BOOTH資産の取り込みに失敗しました'
         else '処理中に問題が発生しました'

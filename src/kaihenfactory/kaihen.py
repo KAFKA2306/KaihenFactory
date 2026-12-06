@@ -1412,7 +1412,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                         try:
                             with unity_log.open(encoding="utf-8", errors="replace") as log:
                                 for line in log:
-                                    if re.search(r"error CS[0-9]+|\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)", line, re.I):
+                                    if re.search(r"error CS[0-9]+|\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)|No valid Unity Editor license found|License is not active", line, re.I):
                                         details.append(line.strip()[:500])
                                         details = details[-3:]
                         except OSError as log_error:

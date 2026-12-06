@@ -25,6 +25,8 @@
 !/src/**/
 !/src/**/*.rs
 !/src/kaihenfactory/**/*.py
+!/tests/
+!/tests/**/*.py
 !/unity/
 !/unity/package.json
 !/unity/Editor/
