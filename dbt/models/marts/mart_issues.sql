@@ -36,6 +36,7 @@ with events as (
 )
 select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.target_guid, l.platform,
     l.symptom, l.error_code, s.occurrences, s.first_seen, s.last_seen, l.event_id as last_event_id,
+    l.request_hash, l.missing_guids,
     case
         when l.event_type = 'warning' and l.error_code = 'missing_non_script_dependency_guids'
             then '旧SDK・非スクリプト依存の欠損を警告して取り込みました'

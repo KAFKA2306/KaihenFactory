@@ -1280,6 +1280,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
         })
         print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
     def resolve_previous(attempt, result_path):
+        resolved = False
         for issue_id, event_id, stage, error_code, missing in lookup_issues(
                 attempt["selection_id"], attempt["request_hash"]):
             event = str(uuid.uuid4())
@@ -1291,6 +1292,8 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
                 "resolution_result": "success", "source": "completed_batch",
                 "evidence": str(result_path.relative_to(unity)) + " / attempt " + attempt["attempt_id"]})
+            resolved = True
+        return resolved
     changed = False
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
@@ -1334,6 +1337,17 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                     or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
                     or not current_cau_present(unity, result)):
                     raise ValueError("Recorded output changed or missing; reconcile manually")
+                result_attempt = {
+                    "attempt_id": str(uuid.UUID(result.get("attempt_id", ""))),
+                    "selection_id": id_,
+                    "request_hash": attempt["request_hash"],
+                }
+                changed = resolve_previous(result_attempt, result_path) or changed
+                continue
+            if lookup_issues(id_, attempt["request_hash"]):
+                failed = True
+                print("blocked: this unchanged request has an open issue; resolve it, then cancel and reselect",
+                      file=sys.stderr, flush=True)
                 continue
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
             job = job_for(row, attempt, blueprint_id)
@@ -1524,11 +1538,10 @@ if __name__ == "__main__":
                         """, [guid]).fetchall()
                     def lookup_issues(selection_id, request_hash):
                         return db.execute("""
-                            select i.issue_id, i.last_event_id, i.stage, i.error_code, e.missing_guids
+                            select i.issue_id, i.last_event_id, i.stage, i.error_code, i.missing_guids
                             from main.mart_issues i
-                            join main.stg_local__events e on e.event_id = i.last_event_id
                             where i.state = 'open' and i.event_type in ('error', 'crash')
-                              and i.selection_id = ? and e.request_hash = ?
+                              and i.selection_id = ? and i.request_hash = ?
                         """, [selection_id, request_hash]).fetchall()
                     def lookup_update(row):
                         target = row.get("update_from_selection_id")
