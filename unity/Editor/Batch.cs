@@ -311,6 +311,21 @@ namespace KaihenFactory {
             }
         }
 
+        [MenuItem("Assets/KaihenFactory/Open generated avatar", true)]
+        static bool CanOpenAvatar() => Selection.objects.Length == 1 &&
+            IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
+
+        [MenuItem("Assets/KaihenFactory/Open generated avatar")]
+        static void OpenGeneratedAvatar() {
+            try {
+                var input = ResolveUpload(Selection.activeObject as AvatarUploadSetting);
+                if (!AssetDatabase.OpenAsset(input.prefab))
+                    throw new InvalidOperationException("Could not open the generated prefab");
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
         [MenuItem("Assets/KaihenFactory/Record confirmed Windows upload", true)]
         static bool CanRecordUpload() => IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
 
