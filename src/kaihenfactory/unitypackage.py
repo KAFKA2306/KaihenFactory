@@ -1,5 +1,6 @@
 """Select a prefab and its in-package GUID dependencies without overwriting Assets."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -87,9 +88,46 @@ def references(data):
     return {m.decode().lower() for m in GUID.findall(data)} - BUILTIN
 
 
+def registry_package_roots(unity):
+    """Only include unambiguous registry versions from Unity's resolved lockfile.
+
+    PackageCache may contain stale versions and unrelated cached packages.
+    Embedded/VPM packages are already scanned under Packages.
+    """
+    cache = safe(unity, "Library/PackageCache")
+    lock = safe(unity, "Packages/packages-lock.json")
+    if not cache.is_dir() or not lock.is_file():
+        return []
+    dependencies = json.loads(lock.read_text(encoding="utf-8-sig")).get("dependencies", {})
+    roots = []
+    for name, spec in sorted(dependencies.items()):
+        if (not isinstance(spec, dict) or spec.get("source") != "registry"
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", name)
+                or not isinstance(spec.get("version"), str)
+                or (unity / "Packages" / name).exists()):
+            continue
+        candidates = []
+        for folder in cache.glob(name + "@*"):
+            if not folder.is_dir() or not no_links(folder):
+                continue
+            manifest = safe(cache, folder / "package.json")
+            if not manifest.is_file():
+                continue
+            metadata = json.loads(manifest.read_text(encoding="utf-8-sig"))
+            if metadata.get("name") == name and metadata.get("version") == spec["version"]:
+                candidates.append(folder)
+        if len(candidates) == 1:
+            roots.append(candidates[0])
+    return roots
+
+
+def package_asset(unity, path):
+    return path.is_relative_to(unity / "Packages") or path.is_relative_to(unity / "Library/PackageCache")
+
+
 def installed(unity):
     by_guid, by_path = {}, {}
-    for root in (unity / "Assets", unity / "Packages"):
+    for root in (unity / "Assets", unity / "Packages", *registry_package_roots(unity)):
         if not root.is_dir() or not no_links(root):
             raise ValueError("Missing or linked asset root")
         for directory, dirs, names in os.walk(root, onerror=fail_walk):
@@ -113,7 +151,7 @@ def installed(unity):
                     # are not valid dependency targets; keep them unresolved
                     # so an archive that actually references one still fails
                     # closed in import_archives().
-                    if root == unity / "Packages":
+                    if package_asset(unity, root):
                         continue
                     raise ValueError("Orphan meta: " + asset.relative_to(unity).as_posix())
                 guid = meta_guid(path.read_bytes())
@@ -370,7 +408,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
             closure.add(guid)
             path, meta, asset, tf = entries[guid]
             # Reuse installed packages rather than copying their code into Assets.
-            if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
+            if guid in guids and package_asset(unity, guids[guid]):
                 if guid in selected:
                     raise ValueError("Selected prefab is not an Assets prefab")
                 continue
@@ -426,7 +464,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                 entries[g][2].offset_data if entries[g][2] is not None else -1)):
             path, meta, asset, tf = entries[guid]
             dest = safe(unity, unity / path)
-            if guid in guids and guids[guid].is_relative_to(unity / "Packages"):
+            if guid in guids and package_asset(unity, guids[guid]):
                 continue
             dest_meta = safe(unity, Path(str(dest) + ".meta"))
             existing = guids.get(guid)
