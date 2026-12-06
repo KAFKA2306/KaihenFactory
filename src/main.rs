@@ -141,6 +141,7 @@ struct Catalog {
     #[serde(default)] profile_error: Option<String>,
     #[serde(default)] mochifitter_profiles: Vec<Value>,
     #[serde(default)] outfit_suggestions: Vec<Value>,
+    #[serde(default)] update_targets: Vec<Value>,
     #[serde(default)] duckdb_path: Option<PathBuf>,
     #[serde(default)] vault_path: Option<PathBuf>,
 }
@@ -255,6 +256,7 @@ struct App {
     name: String,
     compatible: bool,
     platforms: [bool; 3],
+    update_target: Option<String>,
 }
 
 fn upload_state_label(state: Option<&str>) -> &str {
@@ -305,7 +307,7 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, input_watch: None, watch_error: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false, platforms: [true, false, false] };
+            ready: false, retry_at: None, input_watch: None, watch_error: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false, platforms: [true, false, false], update_target: None };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -331,6 +333,9 @@ impl App {
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
+        if self.update_target.as_ref().is_some_and(|id| !self.catalog.update_targets.iter().any(|r| r["selection_id"].as_str() == Some(id.as_str()) && r["avatar_product_key"].as_str() == self.avatar.as_deref())) {
+            self.update_target = None;
+        }
         if self.product_filter != "candidates" && !self.catalog.products.iter().any(|p| p.in_filter(self.product_filter)) {
             self.product_filter = "candidates";
         }
@@ -616,7 +621,9 @@ impl App {
 
     fn selection_source(&self) -> Option<&'static str> {
         self.selections.get(self.avatar.as_ref()?)?;
-        if !self.ready || !self.platforms.iter().any(|p| *p) || self.items.iter().any(|key| !self.selections.contains_key(key)) {
+        if !self.ready || !self.platforms.iter().any(|p| *p) || self.items.iter().any(|key| !self.selections.contains_key(key))
+            || self.update_target.as_ref().is_some_and(|id| !self.catalog.update_targets.iter().any(|r|
+                r["selection_id"].as_str() == Some(id.as_str()) && r["avatar_product_key"].as_str() == self.avatar.as_deref())) {
             return None;
         }
         if self.items.is_empty() { Some("avatar_only") }
@@ -643,7 +650,9 @@ impl App {
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
             "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
-            "platforms": platforms, "visibility": "private", "upload_mode": "new",
+            "platforms": platforms, "visibility": "private",
+            "upload_mode": if self.update_target.is_some() { "update" } else { "new" },
+            "update_from_selection_id": self.update_target,
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
             "decision": "accepted", "supersedes_selection_id": null,
             "compatibility_confirmed": matches!(source, "previous_upload" | "manual"),
@@ -653,6 +662,7 @@ impl App {
         atomic_json(&path, &request, false)?;
         // Keep the avatar for the next outfit; clear only the successfully queued draft.
         self.name.clear();
+        self.update_target = None;
         self.items.clear();
         self.selections.retain(|key, _| key == avatar);
         self.compatible = false;
@@ -882,6 +892,17 @@ impl eframe::App for App {
             }
             if self.ready && self.avatar.is_some() {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("アバター名（省略可）").desired_width(f32::INFINITY));
+                ui.label("登録方法");
+                ui.radio_value(&mut self.update_target, None, "新しいアバター");
+                for row in self.catalog.update_targets.iter().filter(|r| r["avatar_product_key"].as_str() == self.avatar.as_deref()) {
+                    if let Some(id) = row["selection_id"].as_str() {
+                        let label = format!("更新: {}", row["avatar_name"].as_str().unwrap_or("確認済みアバター"));
+                        ui.radio_value(&mut self.update_target, Some(id.to_owned()), label);
+                    }
+                }
+                if self.update_target.is_some() {
+                    ui.label("CAUで開始すると既存アバターを更新します。Unityで対象を確認してください。");
+                }
                 ui.label("アップロード対象");
                 ui.horizontal_wrapped(|ui| {
                     for (selected, label) in self.platforms.iter_mut().zip(["Windows", "Quest", "iOS"]) {
@@ -1190,6 +1211,7 @@ impl eframe::App for App {
                                     if self.avatar.as_ref() == Some(&p.product_key) { "選択中のアバター" } else { "アバターに選ぶ" }).clicked() {
                                     if self.avatar.as_ref() != Some(&p.product_key) {
                                         products_changed = true;
+                                        self.update_target = None;
                                         if let Some(old) = &self.avatar { self.selections.remove(old); }
                                         self.selections.remove(&p.product_key);
                                         self.compatible = false;
