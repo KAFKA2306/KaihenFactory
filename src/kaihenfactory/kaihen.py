@@ -846,7 +846,7 @@ class CompatibilityUnconfirmed(ValueError):
     pass
 
 
-def job_for(row, attempt):
+def job_for(row, attempt, blueprint_id=None):
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
@@ -856,18 +856,25 @@ def job_for(row, attempt):
     if items and (row.get("compatibility_confirmed") is not True
                   or row.get("compatibility_source") not in ("manual", "previous_upload")):
         raise CompatibilityUnconfirmed("対応未確認の衣装です。予約を取り消して選び直してください")
-    if (row.get("platforms") != ["windows"] or row.get("visibility") != "private" or row.get("upload_mode") != "new"
+    platforms = row.get("platforms")
+    if (not isinstance(platforms, list) or not platforms
+            or any(p not in ("windows", "quest", "ios") for p in platforms)
+            or len(set(platforms)) != len(platforms)):
+        raise ValueError("Choose at least one supported platform")
+    if (row.get("visibility") != "private" or row.get("upload_mode") not in ("new", "update")
+        or (row.get("upload_mode") == "update") != bool(blueprint_id)
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
         or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only)
         or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
-        raise ValueError("Only avatar-only or supported outfits, new private Windows avatar and no overrides supported")
+        raise ValueError("Only avatar-only or supported outfits, private CAU operation and no overrides supported")
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
     return {**attempt, "avatar_name": row["avatar_name"],
-            "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
+            "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
+            "platforms": platforms, "blueprint_id": blueprint_id}
 
 
 def completed_batch(unity, response, attempt):
