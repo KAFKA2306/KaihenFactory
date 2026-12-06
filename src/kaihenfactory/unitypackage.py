@@ -222,7 +222,7 @@ def member_hash(tf, member):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def import_prefabs(booth, unity, data, selections):
+def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
     if not selections:
         return
     if (unity / "Temp/UnityLockfile").exists():
@@ -258,34 +258,35 @@ def import_prefabs(booth, unity, data, selections):
             if guid not in prefabs:
                 raise ValueError("Selected GUID is not a prefab in its package")
             selected.add(guid)
-        # Only search extra packages belonging to the explicitly selected products.
-        # Do not import unrelated archives or select a candidate by directory order.
-        product_roots = sorted({booth / package.relative_to(booth).parts[0] for package in archives})
-        candidates = None
+        # The synchronized DuckDB catalog identifies archives containing a GUID.
+        # Prefer explicitly selected products, and only open candidate archives.
+        product_roots = {package.relative_to(booth).parts[0] for package in archives}
+        supplemental = {}
         def resolve_missing(guid):
-            nonlocal candidates
-            if candidates is None:
-                candidates = {}
-                for root in product_roots:
-                    for directory, dirs, names in os.walk(root, onerror=fail_walk):
-                        parent = Path(directory)
-                        dirs[:] = sorted(d for d in dirs if no_links(parent / d))
-                        for name in sorted(names):
-                            if not name.lower().endswith(".unitypackage"):
-                                continue
-                            package = package_path(booth, parent / name)
-                            if package in archives:
-                                continue
-                            stream = stack.enter_context(package.open("rb"))
-                            before = os.fstat(stream.fileno())
-                            expected = hashlib.file_digest(stream, "sha256").hexdigest()
-                            stream.seek(0)
-                            tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-                            items, paths, prefabs = inspect_archive(tf)
-                            archives[package] = (stream, before, expected, prefabs)
-                            for key, item in items.items():
-                                candidates.setdefault(key, []).append((item, tf, paths, items, package, expected))
-            matches = candidates.get(guid, [])
+            if lookup_dependencies is None:
+                return False
+            rows = lookup_dependencies(guid)
+            preferred = [row for row in rows if row[0].split("/", 1)[0] in product_roots]
+            rows = preferred or rows
+            matches = []
+            for source, expected in rows:
+                package = package_path(booth, source)
+                if package in archives and package not in supplemental:
+                    continue
+                if package not in supplemental:
+                    stream = stack.enter_context(package.open("rb"))
+                    before = os.fstat(stream.fileno())
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                        raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
+                    stream.seek(0)
+                    tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+                    items, paths, prefabs = inspect_archive(tf)
+                    archives[package] = (stream, before, expected, prefabs)
+                    supplemental[package] = (items, paths, tf)
+                items, paths, tf = supplemental[package]
+                if archives[package][2] != expected or guid not in items:
+                    raise ValueError("Dependency catalog no longer matches package; refresh catalog: " + source)
+                matches.append((items[guid], tf, paths, items, package, expected))
             if not matches:
                 return False
             item, tf, paths, items, package, expected = matches[0]
