@@ -2,13 +2,37 @@ with events as (
     select distinct *, coalesce(try_cast(occurred_at as timestamptz),
         to_timestamp(occurred_at_epoch_ms / 1000.0)) as event_at
     from {{ ref('stg_local__events') }}
+), normalized as (
+    select *,
+        case
+            when nullif(trim(coalesce(error_code, '')), '') is not null then trim(error_code)
+            when strpos(lower(coalesce(symptom, '')), 'missing script dependency guid') > 0 then 'missing_script_dependency_guids'
+            when strpos(lower(coalesce(symptom, '')), 'missing dependency guid') > 0 then 'missing_dependency_guids'
+            when strpos(lower(coalesce(symptom, '')), 'close unity editor first') > 0 then 'unity_editor_open'
+            when strpos(lower(coalesce(symptom, '')), 'no valid unity editor license') > 0
+              or strpos(lower(coalesce(symptom, '')), 'license is not active') > 0 then 'unity_license_inactive'
+            when strpos(lower(coalesce(symptom, '')), 'guid already exists at a different path') > 0 then 'guid_path_collision'
+            when strpos(lower(coalesce(symptom, '')), 'conflicting dependency candidates for guid') > 0 then 'conflicting_dependency_candidates'
+            when strpos(lower(coalesce(symptom, '')), 'manual import required for asset type') > 0 then 'unsupported_asset_type'
+            when strpos(lower(coalesce(symptom, '')), 'existing asset content conflict') > 0 then 'existing_asset_content_conflict'
+            when strpos(lower(coalesce(symptom, '')), 'existing importer mismatch') > 0 then 'existing_importer_mismatch'
+            when strpos(lower(coalesce(symptom, '')), 'missing ancestor folder metadata') > 0 then 'missing_ancestor_folder_metadata'
+            when strpos(lower(coalesce(symptom, '')), 'orphan meta:') > 0 then 'orphan_meta'
+            when stage = 'Unity Batchmode' and strpos(lower(coalesce(symptom, '')), '終了コード') > 0 then 'unity_batchmode_failed'
+            when stage = 'VPM依存・Unity拡張の準備' then 'vpm_dependency_error'
+            else null
+        end as canonical_code
+    from events
 ), observed as (
     select *,
         sha256(to_json(struct_pack(kind := event_type, scope := selection_id,
             stage := stage, target := target_guid, platform := platform,
-            signature := coalesce(nullif(error_code, ''), symptom)))) as problem_key,
+            signature := coalesce(nullif(error_code, ''), symptom)))) as legacy_problem_key,
+        sha256(to_json(struct_pack(kind := event_type, scope := selection_id,
+            stage := stage, target := target_guid, platform := platform,
+            signature := coalesce(canonical_code, regexp_replace(lower(trim(coalesce(symptom, ''))), '\s+', ' ', 'g'))))) as problem_key,
         coalesce(attempt_id, event_id) as occurrence_key
-    from events where event_type in ('error', 'crash', 'issue', 'warning')
+    from normalized where event_type in ('error', 'crash', 'issue', 'warning')
 ), occurrences as (
     select * from observed
     qualify row_number() over (
@@ -24,7 +48,9 @@ with events as (
 ), fixes as (
     select o.problem_key, o.occurrence_key, r.event_id as resolution_event_id,
         r.event_at as resolved_at, r.cause, r.resolution, r.evidence, r.source
-    from events r join observed o on r.issue_id = o.problem_key and r.occurrence_event_id = o.event_id
+    from normalized r
+    join observed o on (r.issue_id = o.problem_key or r.issue_id = o.legacy_problem_key)
+                   and r.occurrence_event_id = o.event_id
     where r.event_type = 'resolution' and r.resolution_result = 'success'
       and nullif(trim(r.resolution), '') is not null
       and nullif(trim(r.evidence), '') is not null
@@ -35,25 +61,41 @@ with events as (
     ) = 1
 )
 select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.target_guid, l.platform,
-    l.symptom, l.error_code, s.occurrences, s.first_seen, s.last_seen, l.event_id as last_event_id,
-    l.request_hash, l.missing_guids,
+    l.symptom, coalesce(nullif(l.error_code, ''), l.canonical_code) as error_code,
+    s.occurrences, s.first_seen, s.last_seen, l.event_id as last_event_id,
+    l.request_hash, l.missing_guids, l.script_guids, l.referenced_by,
+    l.missing_prerequisites, l.resume_condition, l.condition_hash,
     case
-        when l.event_type = 'warning' and l.error_code = 'missing_non_script_dependency_guids'
+        when l.event_type = 'warning' and l.canonical_code = 'missing_non_script_dependency_guids'
             then '旧SDK・非スクリプト依存の欠損を警告して取り込みました'
-        when l.event_type = 'warning' and l.error_code = 'existing_yaml_asset_reused'
+        when l.event_type = 'warning' and l.canonical_code = 'existing_yaml_asset_reused'
             then '同一GUID・パス・Importerの既存YAMLアセットを保持して再利用しました'
-        when l.error_code = 'missing_script_dependency_guids'
+        when l.canonical_code = 'missing_script_dependency_guids'
             then 'Prefabのスクリプト依存が見つかりません'
-        when l.error_code = 'missing_dependency_guids'
-            or strpos(lower(coalesce(l.symptom, '')), 'missing dependency guid') > 0
+        when l.canonical_code = 'missing_dependency_guids'
             then 'Prefabの依存アセットが見つかりません'
-        when strpos(lower(coalesce(l.symptom, '')), 'close unity editor first') > 0
+        when l.canonical_code = 'unity_editor_open'
             then 'Unity Editorを閉じてから実行してください'
-        when strpos(lower(coalesce(l.symptom, '')), 'no valid unity editor license') > 0
-            or strpos(lower(coalesce(l.symptom, '')), 'license is not active') > 0
+        when l.canonical_code = 'unity_license_inactive'
             then 'Unityライセンスが未認証です（Unity Hubで認証してください）'
-        when strpos(lower(coalesce(l.symptom, '')), 'guid already exists at a different path') > 0
+        when l.canonical_code = 'guid_path_collision'
             then '同一GUIDの別アセットが既にUnityに存在します'
+        when l.canonical_code = 'conflicting_dependency_candidates'
+            then '依存GUIDの候補パッケージが複数あり衝突しています'
+        when l.canonical_code = 'unsupported_asset_type'
+            then '自動取り込み非対応のファイル形式が含まれています'
+        when l.canonical_code = 'existing_asset_content_conflict'
+            then '既存アセットと内容が異なるため上書き停止しました'
+        when l.canonical_code = 'existing_importer_mismatch'
+            then '既存アセットとImporter種別が一致しません'
+        when l.canonical_code = 'checkpoint_user_modified'
+            then '失敗後に利用者がファイルを変更したため安全停止しました'
+        when l.canonical_code = 'interrupted_attempt'
+            then '中断した改変試行の未完了変更を復元しました'
+        when l.canonical_code = 'vpm_dependency_error'
+            then 'VPMパッケージ依存の準備に失敗しました'
+        when l.canonical_code = 'unity_batchmode_failed'
+            then 'Unity Batchmodeでの改変生成に失敗しました'
         when nullif(trim(coalesce(l.symptom, '')), '') is null then '診断詳細がありません'
         when l.stage = 'BOOTH資産の取り込み' then 'BOOTH資産の取り込みに失敗しました'
         else '処理中に問題が発生しました'

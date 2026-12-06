@@ -531,6 +531,21 @@ fn compute_cached_flags(
     flags
 }
 
+fn issue_allows_manual_resolution(row: &Value) -> bool {
+    if row["state"] != "open" {
+        return false;
+    }
+    let has_selection = row["selection_id"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
+    let is_batch_failure = matches!(row["event_type"].as_str(), Some("error" | "crash"));
+    !(has_selection && is_batch_failure)
+}
+
+fn can_retry_from_issues(ready: bool, busy: bool, flags: &CachedFlags) -> bool {
+    ready && !busy && (flags.upload_counts[0] > 0 || flags.upload_counts[1] > 0 || flags.open_actionable_issue_count > 0)
+}
+
 fn filter_product_indices(
     products: &[Product],
     search_index: &[ProductSearchEntry],
@@ -2566,11 +2581,28 @@ impl eframe::App for App {
                         .default_open(false)
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new("端末内の記録です。認証情報や個人IDは入力しないでください。")
+                                egui::RichText::new("端末内の記録です。改変・取込エラーは前提解消後に再試行し、成功時に自動で解決済みになります。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
-                            egui::ScrollArea::vertical().id_salt("issues").max_height(180.0).show(ui, |ui| {
+                            let busy = self.child.is_some() || self.retry_at.is_some();
+                            let can_retry = can_retry_from_issues(self.ready, busy, &self.cached_flags);
+                            if ui
+                                .add_enabled(can_retry, egui::Button::new("保存済みを再開（再試行）"))
+                                .on_hover_text("結果入力は不要です。前提条件を解消したらそのまま再試行し、成功後に自動で解決済みになります。")
+                                .on_disabled_hover_text(if !self.ready || busy {
+                                    "同期または処理の完了後に再試行できます。"
+                                } else {
+                                    "再試行対象の未処理または未解決エラーはありません。"
+                                })
+                                .clicked()
+                            {
+                                match self.start_task("create-avatar", &["--", "--review"]) {
+                                    Ok(()) => self.status = "改変を再試行中".into(),
+                                    Err(e) => self.status = e,
+                                }
+                            }
+                            egui::ScrollArea::vertical().id_salt("issues").max_height(220.0).show(ui, |ui| {
                                 for row in &self.catalog.issues {
                                     let is_open = row["state"] == "open";
                                     theme::card_frame(false).show(ui, |ui| {
@@ -2593,12 +2625,93 @@ impl eframe::App for App {
                                                 ))
                                                 .small(),
                                             );
+                                            if let Some(sel_id) = row["selection_id"].as_str().filter(|s| !s.is_empty()) {
+                                                let avatar_label = self
+                                                    .catalog
+                                                    .uploads
+                                                    .iter()
+                                                    .find(|u| u["selection_id"].as_str() == Some(sel_id))
+                                                    .and_then(|u| u["avatar_name"].as_str())
+                                                    .filter(|s| !s.is_empty())
+                                                    .map(|name| format!("{name} ({})", &sel_id[..sel_id.len().min(8)]))
+                                                    .unwrap_or_else(|| sel_id[..sel_id.len().min(8)].to_owned());
+                                                ui.label(
+                                                    egui::RichText::new(avatar_label)
+                                                        .small()
+                                                        .color(theme::MUTED_FOREGROUND),
+                                                );
+                                            }
                                         });
                                         ui.label(row["symptom_summary"].as_str().unwrap_or("診断詳細がありません"));
+                                        if is_open {
+                                            if let Some(resume) = row["resume_condition"].as_str().filter(|s| !s.trim().is_empty()) {
+                                                ui.label(
+                                                    egui::RichText::new(format!("再開条件: {resume}"))
+                                                        .small()
+                                                        .color(if row["event_type"] == "warning" {
+                                                            theme::MUTED_FOREGROUND
+                                                        } else {
+                                                            theme::WARNING_FG
+                                                        }),
+                                                );
+                                            }
+                                        }
                                         egui::CollapsingHeader::new("診断詳細")
                                             .id_salt(("issue-detail", row["issue_id"].as_str().unwrap_or_default()))
                                             .show(ui, |ui| {
-                                                ui.label(row["symptom_detail"].as_str().unwrap_or("診断詳細がありません"));
+                                                ui.add(egui::Label::new(
+                                                    row["symptom_detail"].as_str().unwrap_or("診断詳細がありません"),
+                                                ).selectable(true));
+                                                if let Some(prereqs) = row["missing_prerequisites"].as_array().filter(|a| !a.is_empty()) {
+                                                    ui.label(egui::RichText::new("前提・不足条件:").small().strong());
+                                                    for mp in prereqs {
+                                                        let summary = mp["summary"].as_str().unwrap_or("-");
+                                                        ui.label(egui::RichText::new(format!("・{summary}")).small());
+                                                        if let Some(refs) = mp["referrers"].as_array().filter(|r| !r.is_empty()) {
+                                                            let joined = refs
+                                                                .iter()
+                                                                .filter_map(|v| v.as_str())
+                                                                .collect::<Vec<_>>()
+                                                                .join(", ");
+                                                            ui.label(
+                                                                egui::RichText::new(format!("  参照元: {joined}"))
+                                                                    .small()
+                                                                    .color(theme::MUTED_FOREGROUND),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(ref_rows) = row["referenced_by"].as_array().filter(|a| !a.is_empty()) {
+                                                    ui.label(egui::RichText::new("対象GUIDと全参照元:").small().strong());
+                                                    for rb in ref_rows {
+                                                        let guid = rb["guid"].as_str().unwrap_or("-");
+                                                        let joined = rb["referrers"]
+                                                            .as_array()
+                                                            .map(|arr| {
+                                                                arr.iter()
+                                                                    .filter_map(|v| v.as_str())
+                                                                    .collect::<Vec<_>>()
+                                                                    .join(", ")
+                                                            })
+                                                            .unwrap_or_default();
+                                                        ui.label(
+                                                            egui::RichText::new(format!("・{guid} <- {joined}"))
+                                                                .small()
+                                                                .color(theme::MUTED_FOREGROUND),
+                                                        );
+                                                    }
+                                                } else if let Some(guids) = row["missing_guids"].as_array().filter(|a| !a.is_empty()) {
+                                                    let joined = guids
+                                                        .iter()
+                                                        .filter_map(|v| v.as_str())
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ");
+                                                    ui.label(
+                                                        egui::RichText::new(format!("対象GUID: {joined}"))
+                                                            .small()
+                                                            .color(theme::MUTED_FOREGROUND),
+                                                    );
+                                                }
                                                 if let Some(source) = row["occurrence_source"].as_str() {
                                                     ui.label(egui::RichText::new(format!("根拠: {source}")).small().color(theme::MUTED_FOREGROUND));
                                                 }
@@ -2635,19 +2748,27 @@ impl eframe::App for App {
                                 }
                             }
                             let target = self.issue_target.clone();
-                            let target_is_open = target.as_ref().is_some_and(|(id, occurrence)| {
-                                self.catalog.issues.iter().any(|row| {
+                            let target_row = target.as_ref().and_then(|(id, occurrence)| {
+                                self.catalog.issues.iter().find(|row| {
                                     row["state"] == "open"
                                         && row["issue_id"].as_str() == Some(id)
                                         && row["last_event_id"].as_str() == Some(occurrence)
                                 })
                             });
-                            egui::CollapsingHeader::new("選択した問題を解決")
+                            let target_is_open = target_row.is_some();
+                            let target_manual_resolvable = target_row.is_some_and(issue_allows_manual_resolution);
+                            egui::CollapsingHeader::new("手動メモを解決")
                                 .id_salt("issue-resolution-form")
                                 .default_open(false)
                                 .show(ui, |ui| {
-                                    ui.label(if target_is_open { "選択した問題の対処" } else { "問題を選ぶと記録できます" });
-                                    ui.add_enabled_ui(target_is_open, |ui| {
+                                    ui.label(if target_manual_resolvable {
+                                        "選択した手動課題の対処"
+                                    } else if target_is_open {
+                                        "改変・取込エラーは前提解消後に「保存済みを再開（再試行）」が成功すると自動解決されます（結果入力は不要です）。"
+                                    } else {
+                                        "手動で記録した問題を選ぶと解決を記録できます"
+                                    });
+                                    ui.add_enabled_ui(target_manual_resolvable, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.label("原因（省略可）");
                                             ui.text_edit_singleline(&mut self.issue_cause);
@@ -2663,9 +2784,17 @@ impl eframe::App for App {
                                     });
                                     if ui
                                         .add_enabled(
-                                            self.ready && target_is_open && !self.issue_fix.trim().is_empty() && !self.issue_evidence.trim().is_empty(),
+                                            self.ready
+                                                && target_manual_resolvable
+                                                && !self.issue_fix.trim().is_empty()
+                                                && !self.issue_evidence.trim().is_empty(),
                                             egui::Button::new("解決を記録"),
                                         )
+                                        .on_disabled_hover_text(if target_is_open && !target_manual_resolvable {
+                                            "改変・取込エラーは実際の再実行成功後に自動で解決済みになります。"
+                                        } else {
+                                            "手動課題を選択し、対処と確認できた結果を入力してください。"
+                                        })
                                         .clicked()
                                     {
                                         if let Some((id, occurrence)) = target.as_ref() {
@@ -3322,5 +3451,46 @@ mod tests {
         assert!(serialize_modifications("../escape", false, 0.0, &[]).is_err());
         assert!(serialize_modifications("", true, 5.0, &[]).is_err());
         assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
+    }
+
+    #[test]
+    fn issue_allows_manual_resolution_blocks_batch_failures_and_allows_manual_notes() {
+        let batch_err = json!({
+            "state": "open",
+            "event_type": "error",
+            "selection_id": "00000000-0000-4000-8000-000000000001"
+        });
+        let batch_crash = json!({
+            "state": "open",
+            "event_type": "crash",
+            "selection_id": "00000000-0000-4000-8000-000000000001"
+        });
+        let resolved_err = json!({
+            "state": "resolved",
+            "event_type": "error",
+            "selection_id": "00000000-0000-4000-8000-000000000001"
+        });
+        let manual_issue = json!({
+            "state": "open",
+            "event_type": "issue",
+            "selection_id": null
+        });
+        assert!(!issue_allows_manual_resolution(&batch_err));
+        assert!(!issue_allows_manual_resolution(&batch_crash));
+        assert!(!issue_allows_manual_resolution(&resolved_err));
+        assert!(issue_allows_manual_resolution(&manual_issue));
+    }
+
+    #[test]
+    fn can_retry_from_issues_enables_directly_without_evidence() {
+        let mut flags = CachedFlags::default();
+        assert!(!can_retry_from_issues(true, false, &flags));
+        flags.open_actionable_issue_count = 1;
+        assert!(can_retry_from_issues(true, false, &flags));
+        assert!(!can_retry_from_issues(true, true, &flags));
+        assert!(!can_retry_from_issues(false, false, &flags));
+        flags.open_actionable_issue_count = 0;
+        flags.upload_counts = [0, 1, 0, 0];
+        assert!(can_retry_from_issues(true, false, &flags));
     }
 }

@@ -25,7 +25,38 @@ MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif"
 SAFE_RAW = MEDIA | {".shader"}
 
 
-class MissingDependencies(ValueError):
+class ImportDependencyError(ValueError):
+    """Structured import or dependency-closure failure with provenance."""
+
+    def __init__(
+        self,
+        message,
+        *,
+        error_code,
+        target_guid=None,
+        missing_guids=(),
+        referenced_by=None,
+        missing_prerequisites=(),
+        resume_condition=None,
+        details=None,
+    ):
+        super().__init__(message)
+        self.error_code = error_code
+        self.target_guid = target_guid
+        self.missing_guids = sorted(set(missing_guids))
+        self.referenced_by = {
+            guid: sorted(set(paths)) for guid, paths in (referenced_by or {}).items()
+        }
+        self.missing_prerequisites = list(missing_prerequisites)
+        self.resume_condition = resume_condition
+        self.details = details or {}
+
+
+class ConflictingDependencyCandidates(ImportDependencyError):
+    pass
+
+
+class MissingDependencies(ImportDependencyError):
     def __init__(self, missing, referenced_by, strict_missing=None, warning_missing=None):
         self.guids = sorted(missing)
         self.strict_guids = sorted(strict_missing or missing)
@@ -33,9 +64,30 @@ class MissingDependencies(ValueError):
         self.warning_referenced_by = {
             guid: sorted(referenced_by.get(guid, ())) for guid in self.warning_guids
         }
+        strict_refs = {
+            guid: sorted(referenced_by.get(guid, ())) for guid in self.strict_guids
+        }
+        prerequisites = [
+            {
+                "kind": "missing_script_dependency",
+                "target": guid,
+                "summary": f"不足スクリプトGUID {guid}（参照元 {len(strict_refs[guid])}件）",
+                "referrers": strict_refs[guid],
+            }
+            for guid in self.strict_guids
+        ]
         details = "; ".join(guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
                             for guid in self.guids)
-        super().__init__("Missing script dependency GUIDs (" + str(len(self.guids)) + "): " + details)
+        super().__init__(
+            "Missing script dependency GUIDs (" + str(len(self.guids)) + "): " + details,
+            error_code="missing_script_dependency_guids",
+            target_guid=self.strict_guids[0] if len(self.strict_guids) == 1 else None,
+            missing_guids=self.guids,
+            referenced_by=strict_refs,
+            missing_prerequisites=prerequisites,
+            resume_condition="不足しているスクリプト依存GUIDをBOOTH商品またはVPMパッケージから導入・再同期してください。",
+            details={"strict_guids": self.strict_guids, "warning_guids": self.warning_guids},
+        )
 
 
 def script_references(data):
@@ -213,6 +265,214 @@ def installed_package_controller_scripts(unity):
     return scripts
 
 
+ASSET_TYPE_MAP = {
+    ".prefab": "Prefab",
+    ".mat": "Material",
+    ".controller": "AnimatorController",
+    ".overridecontroller": "AnimatorOverrideController",
+    ".anim": "AnimationClip",
+    ".fbx": "Model",
+    ".obj": "Model",
+    ".shader": "Shader",
+    ".cginc": "ShaderInclude",
+    ".hlsl": "ShaderInclude",
+    ".shadergraph": "ShaderGraph",
+    ".shadersubgraph": "ShaderGraph",
+    ".compute": "ComputeShader",
+    ".png": "Texture",
+    ".jpg": "Texture",
+    ".jpeg": "Texture",
+    ".tga": "Texture",
+    ".psd": "Texture",
+    ".exr": "Texture",
+    ".hdr": "Texture",
+    ".bmp": "Texture",
+    ".tif": "Texture",
+    ".tiff": "Texture",
+    ".wav": "AudioClip",
+    ".ogg": "AudioClip",
+    ".mp3": "AudioClip",
+    ".cs": "Script",
+    ".dll": "Plugin",
+    ".asmdef": "AssemblyDefinition",
+    ".asmref": "AssemblyDefinitionReference",
+    ".mask": "AvatarMask",
+    ".playable": "TimelineAsset",
+    ".physicmaterial": "PhysicMaterial",
+    ".physicsmaterial2d": "PhysicsMaterial2D",
+    ".unity": "SceneAsset",
+}
+
+
+def classify_asset_type(relative_path, is_dir, importer_name):
+    if is_dir:
+        return "Folder"
+    suffix = Path(relative_path).suffix.lower()
+    if suffix in ASSET_TYPE_MAP:
+        return ASSET_TYPE_MAP[suffix]
+    if suffix == ".asset":
+        if relative_path.startswith("Assets/Uploader/"):
+            return "AvatarUploadSetting"
+        return "ScriptableObject"
+    if suffix:
+        return suffix.lstrip(".").upper()
+    return importer_name or "Unknown"
+
+
+def _entry_is_link(entry, st):
+    if entry.is_symlink():
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        return True
+    return not no_links(Path(entry.path))
+
+
+def _package_info_cache(unity):
+    cache = {}
+
+    def lookup(scope, relative_path):
+        if scope == "assets":
+            return None, None
+        parts = relative_path.split("/")
+        if scope == "packages" and len(parts) >= 2:
+            key = ("packages", parts[1])
+            manifest = unity / "Packages" / parts[1] / "package.json"
+        elif scope == "package_cache" and len(parts) >= 3:
+            key = ("package_cache", parts[2])
+            manifest = unity / "Library/PackageCache" / parts[2] / "package.json"
+        else:
+            return None, None
+        if key not in cache:
+            if manifest.is_file() and no_links(manifest):
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+                    cache[key] = (data.get("name"), data.get("version"))
+                except (OSError, ValueError):
+                    cache[key] = (None, None)
+            else:
+                cache[key] = (None, None)
+        return cache[key]
+
+    return lookup
+
+
+def scan_unity_assets(unity, previous_assets_path=None):
+    """Incrementally index Unity project assets across Assets, Packages, and PackageCache."""
+    cached = {}
+    if previous_assets_path is not None and previous_assets_path.is_file():
+        try:
+            with previous_assets_path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    key = row.get("asset_path")
+                    if isinstance(key, str):
+                        cached[key] = row
+        except (OSError, ValueError):
+            cached = {}
+
+    pkg_lookup = _package_info_cache(unity)
+    seen_guids, seen_paths = set(), set()
+    rows = []
+
+    scoped_roots = [
+        ("assets", unity / "Assets"),
+        ("packages", unity / "Packages"),
+        *(("package_cache", root) for root in registry_package_roots(unity)),
+    ]
+    for scope, root in scoped_roots:
+        if not root.is_dir() or not no_links(root):
+            raise ValueError("Missing or linked asset root")
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            entries = []
+            with os.scandir(current) as it:
+                for entry in it:
+                    st = entry.stat(follow_symlinks=False)
+                    if _entry_is_link(entry, st):
+                        raise ValueError("Linked asset path")
+                    entries.append((entry, st, entry.is_dir(follow_symlinks=False)))
+            by_name = {entry.name: (entry, st, is_dir) for entry, st, is_dir in entries}
+            for entry, st, is_dir in entries:
+                rel = Path(entry.path).relative_to(unity).as_posix()
+                key = rel.casefold()
+                if key in seen_paths:
+                    raise ValueError("Case-insensitive installed path collision")
+                seen_paths.add(key)
+                if is_dir:
+                    stack.append(Path(entry.path))
+            for name, (meta_entry, meta_st, meta_is_dir) in sorted(by_name.items()):
+                if not name.endswith(".meta") or meta_is_dir:
+                    continue
+                asset_name = name[:-5]
+                asset_info = by_name.get(asset_name)
+                asset_path_obj = current / asset_name
+                if asset_info is None:
+                    if scope in ("packages", "package_cache"):
+                        continue
+                    raise ValueError("Orphan meta: " + asset_path_obj.relative_to(unity).as_posix())
+                asset_entry, asset_st, asset_is_dir = asset_info
+                rel_asset = asset_path_obj.relative_to(unity).as_posix()
+                package_name, package_version = pkg_lookup(scope, rel_asset)
+                identity = [
+                    asset_is_dir,
+                    0 if asset_is_dir else asset_st.st_size,
+                    0 if asset_is_dir else asset_st.st_mtime_ns,
+                    meta_st.st_size,
+                    meta_st.st_mtime_ns,
+                ]
+                prev = cached.get(rel_asset)
+                if (
+                    prev is not None
+                    and prev.get("identity") == identity
+                    and prev.get("source_scope") == scope
+                    and prev.get("package_name") == package_name
+                    and prev.get("package_version") == package_version
+                    and isinstance(prev.get("guid"), str)
+                    and re.fullmatch(r"[0-9a-f]{32}", prev["guid"])
+                ):
+                    row = prev
+                else:
+                    meta_bytes = Path(meta_entry.path).read_bytes()
+                    guid = meta_guid(meta_bytes)
+                    try:
+                        imp = importer(meta_bytes).decode("ascii")
+                    except ValueError:
+                        imp = "Unknown"
+                    deps = references(meta_bytes) - {guid}
+                    scripts = set()
+                    asset_sha256 = None
+                    if not asset_is_dir:
+                        asset_file = Path(asset_entry.path)
+                        asset_sha256 = hash_file(asset_file).hex()
+                        if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
+                            payload = asset_file.read_bytes()
+                            if payload.startswith(b"%YAML"):
+                                deps |= references(payload) - {guid}
+                                scripts |= script_references(payload)
+                    row = {
+                        "guid": guid,
+                        "asset_path": rel_asset,
+                        "asset_type": classify_asset_type(rel_asset, asset_is_dir, imp),
+                        "importer": imp,
+                        "source_scope": scope,
+                        "package_name": package_name,
+                        "package_version": package_version,
+                        "asset_sha256": asset_sha256,
+                        "dependency_guids": sorted(deps),
+                        "script_guids": sorted(scripts),
+                        "identity": identity,
+                    }
+                guid = row["guid"]
+                if guid in seen_guids:
+                    raise ValueError("Duplicate installed GUID: " + guid)
+                seen_guids.add(guid)
+                rows.append(row)
+    rows.sort(key=lambda item: (item["asset_path"].casefold(), item["guid"]))
+    return rows
+
+
 def read_member(tf, member, limit=16 * 1024 * 1024):
     if member.size > limit:
         raise ValueError("Unsupported metadata or text asset size")
@@ -335,15 +595,30 @@ def member_hash(tf, member):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
+def import_prefabs(
+    booth,
+    unity,
+    data,
+    selections,
+    lookup_dependencies=None,
+    *,
+    before_write=None,
+    lookup_existing_provenance=None,
+):
     if not selections:
         return []
     if (unity / "Temp/UnityLockfile").exists():
-        raise ValueError("Close Unity Editor first")
+        raise ImportDependencyError(
+            "Close Unity Editor first",
+            error_code="unity_editor_open",
+            resume_condition="Unity Editor を閉じてから再実行してください。",
+        )
     with ExitStack() as stack:
         archives, entries, archive_paths, selected = {}, {}, {}, set()
+        entry_sources = {}
         for filename, guid, expected in selections:
             package = package_path(booth, filename)
+            pkg_source = package.relative_to(booth).as_posix()
             if package not in archives:
                 stream = stack.enter_context(package.open("rb"))
                 before = os.fstat(stream.fileno())
@@ -358,12 +633,23 @@ def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
                     if existing:
                         old_path, old_meta, old_asset, old_tf = existing
                         if old_path != path or old_meta != meta or member_hash(old_tf, old_asset) != member_hash(tf, asset):
-                            raise ValueError("Conflicting GUID across selected packages: " + path)
+                            raise ImportDependencyError(
+                                "Conflicting GUID across selected packages: " + path,
+                                error_code="conflicting_selected_guid",
+                                target_guid=key,
+                                missing_guids=[key],
+                                resume_condition=f"選択した複数パッケージ間でGUID {key} ({path}) の内容が衝突しています。パッケージの組み合わせを確認してください。",
+                            )
                     else:
                         if path.casefold() in archive_paths:
-                            raise ValueError("Conflicting path across selected packages: " + path)
+                            raise ImportDependencyError(
+                                "Conflicting path across selected packages: " + path,
+                                error_code="conflicting_selected_path",
+                                resume_condition=f"選択した複数パッケージ間で出力先パス '{path}' が衝突しています。パッケージの組み合わせを確認してください。",
+                            )
                         entries[key] = (path, meta, asset, tf)
                         archive_paths[path.casefold()] = key
+                        entry_sources[key] = {"source": pkg_source, "sha256": expected}
             _, _, original_expected, prefabs = archives[package]
             if expected != original_expected:
                 raise ValueError("Different package versions selected")
@@ -375,6 +661,7 @@ def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
         # Prefer explicitly selected products, and only open candidate archives.
         product_roots = {package.relative_to(booth).parts[0] for package in archives}
         supplemental = {}
+
         def resolve_missing(guid):
             if lookup_dependencies is None:
                 return False
@@ -408,7 +695,33 @@ def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
                 other_path, other_meta, other_asset = other
                 if (other_path != path or other_meta != meta
                         or member_hash(other_tf, other_asset) != member_hash(tf, asset)):
-                    raise ValueError("Conflicting dependency candidates for GUID: " + guid)
+                    candidates = [
+                        {
+                            "source": cand_pkg.relative_to(booth).as_posix(),
+                            "sha256": cand_exp,
+                            "path": cand_item[0],
+                        }
+                        for cand_item, _, _, _, cand_pkg, cand_exp in matches
+                    ]
+                    candidate_summary = ", ".join(
+                        f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in candidates
+                    )
+                    raise ConflictingDependencyCandidates(
+                        f"Conflicting dependency candidates for GUID: {guid} ({candidate_summary})",
+                        error_code="conflicting_dependency_candidates",
+                        target_guid=guid,
+                        missing_guids=[guid],
+                        missing_prerequisites=[{
+                            "kind": "conflicting_dependency_candidates",
+                            "target": guid,
+                            "summary": f"GUID {guid} に内容の異なる依存パッケージ候補が {len(candidates)}件あります: {candidate_summary}",
+                            "referrers": [],
+                        }],
+                        resume_condition=f"依存GUID {guid} の候補パッケージが複数あり内容が一致しません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
+                        details={"candidates": candidates},
+                    )
+            pkg_source = package.relative_to(booth).as_posix()
+
             def include(key):
                 relative, metadata, payload = items[key]
                 existing = entries.get(key)
@@ -416,40 +729,80 @@ def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
                     old_path, old_meta, old_asset, old_tf = existing
                     if (old_path != relative or old_meta != metadata
                             or member_hash(old_tf, old_asset) != member_hash(tf, payload)):
-                        raise ValueError("Conflicting dependency GUID: " + key)
+                        raise ImportDependencyError(
+                            "Conflicting dependency GUID: " + key,
+                            error_code="conflicting_dependency_guid",
+                            target_guid=key,
+                            missing_guids=[key],
+                            resume_condition=f"補完パッケージのGUID {key} ({relative}) が選択済みパッケージと衝突しています。",
+                        )
                     return
                 previous = archive_paths.get(relative.casefold())
                 if previous is not None and previous != key:
-                    raise ValueError("Conflicting dependency path: " + relative)
+                    raise ImportDependencyError(
+                        "Conflicting dependency path: " + relative,
+                        error_code="conflicting_dependency_path",
+                        target_guid=key,
+                        resume_condition=f"補完パッケージのパス '{relative}' が選択済みパッケージと衝突しています。",
+                    )
                 entries[key] = (relative, metadata, payload, tf)
                 archive_paths[relative.casefold()] = key
+                entry_sources[key] = {"source": pkg_source, "sha256": expected}
+
             include(guid)
             for parent in Path(path).parents:
                 key = paths.get(parent.as_posix().casefold())
                 if key is not None:
                     include(key)
-            print("BOOTH dependency:", guid, "<-", package.relative_to(booth).as_posix(),
+            print("BOOTH dependency:", guid, "<-", pkg_source,
                   "sha256:", expected, flush=True)
             return True
 
-        warnings = import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing)
+        warnings = import_archives(
+            unity,
+            data,
+            entries,
+            archive_paths,
+            selected,
+            archives,
+            resolve_missing,
+            entry_sources=entry_sources,
+            before_write=before_write,
+            lookup_existing_provenance=lookup_existing_provenance,
+        )
         return warnings
 
 
-def import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing=None):
+def import_archives(
+    unity,
+    data,
+    entries,
+    archive_paths,
+    selected,
+    archives,
+    resolve_missing=None,
+    *,
+    entry_sources=None,
+    before_write=None,
+    lookup_existing_provenance=None,
+):
     guids, paths = installed(unity)
+    entry_sources = entry_sources or {}
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
         yaml_hashes, implicit_folders = {}, set()
         reused_yaml = []
         closure, visited, queue = set(), set(), sorted(selected)
         missing, referenced_by, script_referenced = set(), {}, set()
+        conflict_errors, unsupported_assets = {}, []
+
         def enqueue(dependencies, source, scripts=()):
             for dependency in sorted(dependencies):
                 referenced_by.setdefault(dependency, set()).add(source)
                 if dependency in scripts:
                     script_referenced.add(dependency)
                 queue.append(dependency)
+
         while queue:
             guid = queue.pop()
             if guid in visited:
@@ -458,7 +811,12 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
             if guid not in entries:
                 if guid in guids:
                     continue
-                if resolve_missing is None or not resolve_missing(guid):
+                try:
+                    resolved = resolve_missing is not None and resolve_missing(guid)
+                except ConflictingDependencyCandidates as exc:
+                    conflict_errors[guid] = exc
+                    continue
+                if not resolved:
                     missing.add(guid)
                     continue
             closure.add(guid)
@@ -484,13 +842,54 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                             out.write(payload)
                     del payload
                 elif suffix not in SAFE_RAW:
-                    raise ValueError("Manual import required for asset type: " + path)
+                    unsupported_assets.append({
+                        "guid": guid,
+                        "path": path,
+                        "suffix": suffix or "(no extension)",
+                        "package": entry_sources.get(guid),
+                    })
             for parent in Path(path).parents:
                 key = parent.as_posix().casefold()
                 if key in archive_paths:
                     queue.append(archive_paths[key])
                 elif parent.as_posix() not in {"Assets", "."} and key not in paths:
                     implicit_folders.add(parent.as_posix())
+
+        if conflict_errors:
+            conflict_guids = sorted(conflict_errors)
+            candidates_by_guid = {
+                g: conflict_errors[g].details.get("candidates", [])
+                for g in conflict_guids
+            }
+            conflict_refs = {
+                g: sorted(referenced_by.get(g, ())) for g in conflict_guids
+            }
+            prerequisites = []
+            parts = []
+            for g in conflict_guids:
+                cands = candidates_by_guid[g]
+                cand_text = ", ".join(
+                    f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in cands
+                )
+                refs = conflict_refs[g]
+                parts.append(f"{g} ({cand_text}) <- {', '.join(refs) or 'selected'}")
+                prerequisites.append({
+                    "kind": "conflicting_dependency_candidates",
+                    "target": g,
+                    "summary": f"GUID {g} に異なる候補が {len(cands)}件あります: {cand_text}",
+                    "referrers": refs,
+                })
+            raise ConflictingDependencyCandidates(
+                "Conflicting dependency candidates for GUID: " + "; ".join(parts),
+                error_code="conflicting_dependency_candidates",
+                target_guid=conflict_guids[0] if len(conflict_guids) == 1 else None,
+                missing_guids=conflict_guids,
+                referenced_by=conflict_refs,
+                missing_prerequisites=prerequisites,
+                resume_condition="依存GUIDの候補パッケージが複数あり内容が一致しません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
+                details={"candidates_by_guid": candidates_by_guid},
+            )
+
         warning_guids = set()
         if missing:
             candidate_scripts = missing & script_referenced
@@ -505,10 +904,41 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                 raise MissingDependencies(
                     strict_missing, referenced_by, strict_missing, warning_guids
                 )
+
+        if unsupported_assets:
+            unsupported_assets.sort(key=lambda item: (item["path"].casefold(), item["guid"]))
+            refs_map = {}
+            prerequisites = []
+            for item in unsupported_assets:
+                refs = sorted(referenced_by.get(item["guid"], ()))
+                item["referrers"] = refs
+                refs_map[item["guid"]] = refs
+                pkg = item.get("package")
+                pkg_label = f" [{pkg['source']}]" if pkg and pkg.get("source") else ""
+                prerequisites.append({
+                    "kind": "unsupported_asset_type",
+                    "target": item["guid"],
+                    "summary": f"手動インポートが必要な形式 {item['suffix']}: {item['path']}{pkg_label}",
+                    "referrers": refs,
+                })
+            suffix_list = ", ".join(sorted({item["suffix"] for item in unsupported_assets}))
+            raise ImportDependencyError(
+                "Manual import required for asset type: "
+                + ", ".join(item["path"] for item in unsupported_assets),
+                error_code="unsupported_asset_type",
+                target_guid=unsupported_assets[0]["guid"] if len(unsupported_assets) == 1 else None,
+                missing_guids=[item["guid"] for item in unsupported_assets],
+                referenced_by=refs_map,
+                missing_prerequisites=prerequisites,
+                resume_condition=f"未対応形式のアセット（{suffix_list}）を該当BOOTHパッケージからUnityへ手動インポートして保存した後、再同期・再実行してください。",
+                details={"unsupported_assets": unsupported_assets},
+            )
+
         # An explicit folder from a supplemental package supersedes an implicit
         # folder discovered earlier in the same dependency traversal.
         implicit_folders = {path for path in implicit_folders if path.casefold() not in archive_paths}
         plan = []
+        guid_path_collisions = []
         # Read asset payloads in archive order; commit directories before children.
         # Sorting by destination during extraction forces gzip to seek backwards.
         archive_order = {id(tf): index for index, tf in enumerate(
@@ -537,13 +967,48 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
             dest_meta = safe(unity, Path(str(dest) + ".meta"))
             existing = guids.get(guid)
             if existing is not None and existing != dest:
-                raise ValueError("GUID already exists at a different path: " + path)
+                existing_rel = existing.relative_to(unity).as_posix()
+                req_prov = entry_sources.get(guid)
+                existing_prov = (
+                    lookup_existing_provenance(guid, existing_rel)
+                    if lookup_existing_provenance is not None else None
+                )
+                referrers = sorted(referenced_by.get(guid, ())) or [path]
+                guid_path_collisions.append({
+                    "guid": guid,
+                    "requested_path": path,
+                    "existing_path": existing_rel,
+                    "requested_package": req_prov,
+                    "existing_provenance": existing_prov,
+                    "referrers": referrers,
+                })
+                continue
+            if guid_path_collisions:
+                continue
             if (path.casefold() in paths and paths[path.casefold()] != dest
                 or (path + ".meta").casefold() in paths and paths[(path + ".meta").casefold()] != dest_meta):
-                raise ValueError("Case-insensitive destination collision: " + path)
+                raise ImportDependencyError(
+                    "Case-insensitive destination collision: " + path,
+                    error_code="case_insensitive_destination_collision",
+                    target_guid=guid,
+                    referenced_by={guid: sorted(referenced_by.get(guid, ())) or [path]},
+                    resume_condition=f"大文字・小文字違いの同名パスが既に存在するため '{path}' を配置できません。Unityで既存資産のパスを確認してください。",
+                )
             if existing is not None:
                 if not dest_meta.is_file() or importer(dest_meta.read_bytes()) != importer(meta):
-                    raise ValueError("Existing importer mismatch: " + path)
+                    raise ImportDependencyError(
+                        "Existing importer mismatch: " + path,
+                        error_code="existing_importer_mismatch",
+                        target_guid=guid,
+                        referenced_by={guid: sorted(referenced_by.get(guid, ())) or [path]},
+                        missing_prerequisites=[{
+                            "kind": "existing_importer_mismatch",
+                            "target": guid,
+                            "summary": f"既存アセット '{path}' (GUID: {guid}) のImporter種別が一致しません",
+                            "referrers": sorted(referenced_by.get(guid, ())) or [path],
+                        }],
+                        resume_condition=f"既存アセット '{path}' (GUID: {guid}) のImporter構成を確認して整理してください。",
+                    )
                 if asset is None:
                     matches = dest.is_dir()
                 else:
@@ -560,7 +1025,21 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                                 "importer": importer(meta).decode("ascii"),
                             })
                 if not matches:
-                    raise ValueError("Existing asset content conflict: " + path)
+                    req_prov = entry_sources.get(guid)
+                    pkg_label = f" [{req_prov['source']}]" if req_prov and req_prov.get("source") else ""
+                    raise ImportDependencyError(
+                        "Existing asset content conflict: " + path,
+                        error_code="existing_asset_content_conflict",
+                        target_guid=guid,
+                        referenced_by={guid: sorted(referenced_by.get(guid, ())) or [path]},
+                        missing_prerequisites=[{
+                            "kind": "existing_asset_content_conflict",
+                            "target": guid,
+                            "summary": f"既存アセット '{path}' (GUID: {guid}) と内容が一致しません{pkg_label}",
+                            "referrers": sorted(referenced_by.get(guid, ())) or [path],
+                        }],
+                        resume_condition=f"既存アセット '{path}' とパッケージ内の同一GUID資産の内容が異なります。上書きしないため既存資産またはパッケージ版を確認してください。",
+                    )
                 continue
             if dest.exists() or dest_meta.exists():
                 raise ValueError("Unowned destination collision: " + path)
@@ -571,15 +1050,54 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                     with tf.extractfile(asset) as src, source.open("xb") as out:
                         shutil.copyfileobj(src, out)
             plan.append((dest, dest_meta, source, meta))
+        if guid_path_collisions:
+            refs_map = {c["guid"]: c["referrers"] for c in guid_path_collisions}
+            prerequisites = []
+            parts = []
+            for c in guid_path_collisions:
+                req_pkg = c.get("requested_package") or {}
+                req_label = req_pkg.get("source") or "selected package"
+                ex_prov = c.get("existing_provenance")
+                ex_label = f" / existing: {ex_prov}" if ex_prov else ""
+                parts.append(
+                    f"{c['requested_path']} (guid={c['guid']}, existing={c['existing_path']}, package={req_label}{ex_label})"
+                )
+                prerequisites.append({
+                    "kind": "guid_path_collision",
+                    "target": c["guid"],
+                    "summary": (
+                        f"GUID {c['guid']} は既に '{c['existing_path']}'{ex_label} として存在するため "
+                        f"'{c['requested_path']}' ({req_label}) へ配置できません"
+                    ),
+                    "referrers": c["referrers"],
+                })
+            raise ImportDependencyError(
+                "GUID already exists at a different path: " + "; ".join(parts),
+                error_code="guid_path_collision",
+                target_guid=guid_path_collisions[0]["guid"] if len(guid_path_collisions) == 1 else None,
+                missing_guids=[c["guid"] for c in guid_path_collisions],
+                referenced_by=refs_map,
+                missing_prerequisites=prerequisites,
+                resume_condition="既存アセットと取り込み対象のGUID配置パスが衝突しています。重複するアセット・パッケージの整理後に再実行してください。",
+                details={"collisions": guid_path_collisions},
+            )
         if (unity / "Temp/UnityLockfile").exists():
-            raise ValueError("Close Unity Editor first")
+            raise ImportDependencyError(
+                "Close Unity Editor first",
+                error_code="unity_editor_open",
+                resume_condition="Unity Editor を閉じてから再実行してください。",
+            )
         for stream, before, _, _ in archives.values():
             after = os.fstat(stream.fileno())
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise ValueError("Package changed during import")
         # Preflight is complete. No replacement, deletion, or automatic script import.
-        for dest, dest_meta, source, meta in sorted(
-                plan, key=lambda entry: (len(entry[0].parts), entry[0].as_posix())):
+        sorted_plan = sorted(
+            plan, key=lambda entry: (len(entry[0].parts), entry[0].as_posix())
+        )
+        if before_write is not None:
+            before_write(sorted_plan)
+        for dest, dest_meta, source, meta in sorted_plan:
             if source is None:
                 dest.mkdir()
             else:

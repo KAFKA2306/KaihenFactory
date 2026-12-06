@@ -4,14 +4,26 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
-from unitypackage import fail_walk, no_links, safe, hash_file, list_prefabs, import_prefabs, installed, MissingDependencies
+from unitypackage import (
+    ImportDependencyError,
+    MissingDependencies,
+    fail_walk,
+    hash_file,
+    import_prefabs,
+    installed,
+    list_prefabs,
+    no_links,
+    safe,
+    scan_unity_assets,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
@@ -719,7 +731,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             save(owner, {"unity_project_root": str(unity)})
         db_path = safe(db_dir, "kaihen.duckdb")
         sources = safe(db_dir, "sources")
-        for name in ("products", "requests", "results", "events"):
+        for name in ("products", "assets", "requests", "results", "events"):
             safe(sources, name + ".ndjson")
         print(f"Unity: {unity}\nDuckDB: {db_path}\nVault: {target}", flush=True)
         local = unity / ".kaihenfactory"
@@ -740,14 +752,17 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
 
         # A create-avatar invocation uses one public snapshot for planning and publication.
         # The local inputs still need refreshing because Unity and the user can change them.
-        with ThreadPoolExecutor(max_workers=4 if public_inputs is None else 1) as pool:
+        with ThreadPoolExecutor(max_workers=5 if public_inputs is None else 3) as pool:
             if public_inputs is None:
                 dictionary_job = pool.submit(public_dictionary, db_dir)
                 profile_job = pool.submit(mochifitter_rows, db_dir)
                 free_job = pool.submit(boothitemmanager_free_rows, db_dir)
             history_job = pool.submit(extract_history)
+            asset_job = pool.submit(
+                extract, "assets", scan_unity_assets(unity, safe(sources, "assets.ndjson"))
+            )
             product_hash = extract("products", product_rows(booth, sources))
-            source_hashes = [product_hash, *history_job.result()]
+            source_hashes = [product_hash, asset_job.result(), *history_job.result()]
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
@@ -788,15 +803,17 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             return public_inputs
         print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
         from dbt.cli.main import dbtRunner
+        from dbt.adapters.factory import reset_adapters
         result = dbtRunner().invoke([
             "run", "--project-dir", str(ROOT / "dbt"),
             "--profiles-dir", str(ROOT / "dbt"),
             "--no-send-anonymous-usage-stats",
         ])
+        reset_adapters()
         if not result.success:
             raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
         import duckdb
-        with duckdb.connect(str(db_path)) as db:
+        with closing(duckdb.connect(str(db_path))) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
                        "free_catalog_error": free_catalog_error,
@@ -834,14 +851,18 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.mart_update_targets where pending_updates = 0
                     order by saved_at_ns desc nulls last, selection_id"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
-                ("issues", """select issue_id, event_type, state, stage, stage_label, symptom, symptom_summary, symptom_detail,
-                    occurrences, resolution, last_event_id, occurrence_source
+                ("issues", """select issue_id, event_type, state, selection_id, stage, stage_label,
+                    error_code, target_guid, symptom, symptom_summary, symptom_detail,
+                    occurrences, resolution, last_event_id, occurrence_source,
+                    missing_guids, referenced_by, missing_prerequisites,
+                    resume_condition, condition_hash
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
             ):
                 cursor = db.execute(sql)
                 columns = [column[0] for column in cursor.description]
                 catalog[name] = [dict(zip(columns, row)) for row in cursor.fetchall()]
             documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
+            db.execute("CHECKPOINT")
         catalog["sync_fingerprint"] = fingerprint
         catalog["database_stamp"] = database_stamp(db_path)
         payload = json.dumps(
@@ -1224,7 +1245,513 @@ def cancel_pending(unity, data, selection_id):
     print("done: cancelled", id_)
 
 
-def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
+class CheckpointUserModifiedError(RuntimeError):
+    pass
+
+
+def checkpoint_dir(unity, attempt_id):
+    return safe(unity, ".kaihenfactory/checkpoints/" + str(uuid.UUID(attempt_id)))
+
+
+def _entry_disk_state(unity, relative_path):
+    target = safe(unity, relative_path)
+    for part in (target, *target.parents):
+        if not no_links(part):
+            raise ValueError("Link in checkpoint target path: " + relative_path)
+        if part == unity:
+            break
+    if not target.exists():
+        return {"exists": False, "is_dir": False, "sha256": None, "size": None, "mtime_ns": None}
+    st = target.stat()
+    if target.is_dir():
+        return {"exists": True, "is_dir": True, "sha256": None, "size": 0, "mtime_ns": st.st_mtime_ns}
+    return {
+        "exists": True,
+        "is_dir": False,
+        "sha256": hash_file(target).hex(),
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+    }
+
+
+def create_checkpoint(unity, cp_dir, attempt, scope, targets):
+    manifest_path = safe(cp_dir, "manifest.json")
+    if manifest_path.is_file():
+        manifest = read_json(manifest_path)
+    else:
+        cp_dir.mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "schema_version": 1,
+            "attempt_id": attempt["attempt_id"],
+            "selection_id": attempt["selection_id"],
+            "request_hash": attempt["request_hash"],
+            "import_completed": False,
+            "entries": [],
+        }
+    seen = {entry["relative_path"] for entry in manifest["entries"]}
+    for target in targets:
+        rel = target["relative_path"]
+        if rel in seen:
+            continue
+        seen.add(rel)
+        state = _entry_disk_state(unity, rel)
+        backup_rel = None
+        if state["exists"] and not state["is_dir"]:
+            files_dir = safe(cp_dir, "files")
+            files_dir.mkdir(parents=True, exist_ok=True)
+            backup_rel = f"files/{len(manifest['entries'])}.bin"
+            shutil.copyfile(safe(unity, rel), safe(cp_dir, backup_rel))
+        manifest["entries"].append({
+            "scope": scope,
+            "relative_path": rel,
+            "is_dir": bool(target.get("is_dir") or state["is_dir"]),
+            "existed_before": state["exists"],
+            "before_sha256": state["sha256"],
+            "backup_file": backup_rel,
+            "expected_after_sha256": target.get("expected_after_sha256"),
+        })
+    save(manifest_path, manifest)
+    return manifest_path
+
+
+def mark_checkpoint_import_complete(cp_dir):
+    manifest_path = safe(cp_dir, "manifest.json")
+    if not manifest_path.is_file():
+        return
+    manifest = read_json(manifest_path)
+    manifest["import_completed"] = True
+    save(manifest_path, manifest)
+
+
+def _unity_material_dir_files(unity, selection_id):
+    mat_dir = safe(unity, f"Assets/KaihenFactory/Materials/{selection_id}")
+    if not mat_dir.is_dir() or not no_links(mat_dir):
+        return []
+    rels = []
+    for directory, dirs, names in os.walk(mat_dir, onerror=fail_walk):
+        parent = Path(directory)
+        for name in dirs + names:
+            p = parent / name
+            if not no_links(p):
+                raise ValueError("Link in derived materials path")
+            rels.append(p.relative_to(unity).as_posix())
+    return rels
+
+
+def record_checkpoint_failure_snapshot(unity, cp_dir):
+    manifest_path = safe(cp_dir, "manifest.json")
+    if not manifest_path.is_file():
+        return
+    manifest = read_json(manifest_path)
+    tracked = {entry["relative_path"] for entry in manifest.get("entries", [])}
+    tracked.update(_unity_material_dir_files(unity, manifest["selection_id"]))
+    manifest["failure_snapshot"] = {
+        rel: _entry_disk_state(unity, rel) for rel in sorted(tracked)
+    }
+    save(manifest_path, manifest)
+
+
+def cleanup_checkpoint(cp_dir):
+    if cp_dir.exists():
+        if not no_links(cp_dir):
+            raise ValueError("Linked checkpoint directory")
+        shutil.rmtree(cp_dir)
+
+
+def restore_checkpoint(
+    unity,
+    cp_dir,
+    *,
+    allow_import_rollback=True,
+    allow_unity_rollback=True,
+    reference_end_ns=None,
+):
+    manifest_path = safe(cp_dir, "manifest.json")
+    if not manifest_path.is_file():
+        return False
+    manifest = read_json(manifest_path)
+    manifest_mtime_ns = manifest_path.stat().st_mtime_ns
+    failure_snapshot = manifest.get("failure_snapshot")
+    if isinstance(failure_snapshot, dict):
+        for rel, snap in failure_snapshot.items():
+            curr = _entry_disk_state(unity, rel)
+            if (curr["exists"], curr["is_dir"], curr["sha256"]) != (
+                snap.get("exists"), snap.get("is_dir"), snap.get("sha256")
+            ):
+                raise CheckpointUserModifiedError(
+                    "失敗後に利用者がファイルを変更したため復元を停止しました: " + rel
+                )
+    if manifest.get("import_completed"):
+        for entry in manifest.get("entries", []):
+            if entry.get("scope") != "import":
+                continue
+            rel = entry["relative_path"]
+            curr = _entry_disk_state(unity, rel)
+            if entry.get("is_dir"):
+                if not (curr["exists"] and curr["is_dir"]):
+                    raise CheckpointUserModifiedError(
+                        "失敗後にインポート済みフォルダが変更・削除されたため停止しました: " + rel
+                    )
+            elif entry.get("expected_after_sha256"):
+                if not (
+                    curr["exists"] and not curr["is_dir"]
+                    and curr["sha256"] == entry["expected_after_sha256"]
+                ):
+                    raise CheckpointUserModifiedError(
+                        "失敗後にインポート済みアセットが変更されたため停止しました: " + rel
+                    )
+
+    for entry in manifest.get("entries", []):
+        rel = entry["relative_path"]
+        curr = _entry_disk_state(unity, rel)
+        if entry.get("existed_before") and not entry.get("is_dir") and curr["exists"]:
+            if (
+                curr["sha256"] != entry.get("before_sha256")
+                and curr["sha256"] != entry.get("expected_after_sha256")
+                and not failure_snapshot
+            ):
+                raise CheckpointUserModifiedError(
+                    "変更前の対象ファイルに外部編集を検知したため停止しました: " + rel
+                )
+        elif (
+            not entry.get("existed_before")
+            and curr["exists"]
+            and not curr["is_dir"]
+            and not failure_snapshot
+        ):
+            if entry.get("scope") == "import" and not manifest.get("import_completed"):
+                if (
+                    curr["sha256"] != entry.get("expected_after_sha256")
+                    and curr["mtime_ns"] is not None
+                    and curr["mtime_ns"] > manifest_mtime_ns + 2_000_000_000
+                ):
+                    raise CheckpointUserModifiedError(
+                        "中断後に新しいファイル変更を検知したため停止しました: " + rel
+                    )
+            elif entry.get("scope") == "unity_output" and reference_end_ns is not None:
+                if curr["mtime_ns"] is not None and curr["mtime_ns"] > reference_end_ns + 2_000_000_000:
+                    raise CheckpointUserModifiedError(
+                        "失敗後に生成出力への変更を検知したため停止しました: " + rel
+                    )
+
+    scopes = set()
+    if allow_import_rollback and not manifest.get("import_completed"):
+        scopes.add("import")
+    if allow_unity_rollback:
+        scopes.add("unity_output")
+
+    # Remove incomplete derived materials directory created during an unfinished Unity run.
+    if "unity_output" in scopes:
+        mat_entry = next(
+            (e for e in manifest.get("entries", [])
+             if e.get("scope") == "unity_output"
+             and e.get("relative_path") == f"Assets/KaihenFactory/Materials/{manifest['selection_id']}"),
+            None,
+        )
+        if mat_entry is not None and not mat_entry.get("existed_before"):
+            mat_rels = _unity_material_dir_files(unity, manifest["selection_id"])
+            for rel in sorted(mat_rels, key=lambda p: (len(Path(p).parts), p), reverse=True):
+                p = safe(unity, rel)
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+                elif p.is_dir():
+                    try:
+                        p.rmdir()
+                    except OSError:
+                        pass
+
+    restore_entries = [e for e in manifest.get("entries", []) if e.get("scope") in scopes]
+    for entry in sorted(
+        restore_entries,
+        key=lambda e: (-len(Path(e["relative_path"]).parts), bool(e.get("is_dir")), e["relative_path"]),
+    ):
+        rel = entry["relative_path"]
+        target = safe(unity, rel)
+        if entry.get("existed_before"):
+            if entry.get("is_dir"):
+                target.mkdir(parents=True, exist_ok=True)
+            elif entry.get("backup_file"):
+                backup = safe(cp_dir, entry["backup_file"])
+                write_atomic(target, backup.read_bytes())
+        else:
+            if not target.exists():
+                continue
+            if not no_links(target):
+                raise ValueError("Link in checkpoint restore target: " + rel)
+            if entry.get("is_dir") and target.is_dir():
+                try:
+                    target.rmdir()
+                except OSError:
+                    pass
+            elif target.is_file():
+                target.unlink(missing_ok=True)
+    cleanup_checkpoint(cp_dir)
+    return True
+
+
+def _code_fingerprint():
+    files = [
+        Path(__file__),
+        Path(__file__).with_name("unitypackage.py"),
+        ROOT / "unity/Editor/Batch.cs",
+        ROOT / "unity/package.json",
+    ]
+    for directory in ("models", "macros"):
+        dbt_dir = ROOT / "dbt" / directory
+        if dbt_dir.is_dir():
+            files.extend(sorted(p for p in dbt_dir.rglob("*") if p.is_file() and p.suffix in (".sql", ".yml", ".yaml")))
+    items = []
+    for p in files:
+        if p.is_file():
+            items.append((p.relative_to(ROOT).as_posix(), hash_file(p).hex()))
+    return digest(json.dumps(items, sort_keys=True).encode())
+
+
+def _assets_tree_stamp(unity):
+    assets = unity / "Assets"
+    if not assets.is_dir() or not no_links(assets):
+        return ""
+    rows = []
+    stack = [assets]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+                rel = Path(entry.path).relative_to(unity).as_posix()
+                rows.append((rel, is_dir, 0 if is_dir else st.st_size, 0 if is_dir else st.st_mtime_ns))
+                if is_dir:
+                    stack.append(Path(entry.path))
+    rows.sort()
+    return digest(json.dumps(rows, separators=(",", ":")).encode())
+
+
+def _unity_license_stamp():
+    candidates = []
+    if os.name == "nt":
+        prog = os.environ.get("PROGRAMDATA", "C:/ProgramData")
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        appdata = os.environ.get("APPDATA", "")
+        candidates.append(Path(prog) / "Unity/Unity_lic.ulf")
+        if local_app:
+            candidates.append(Path(local_app) / "Unity/licenses")
+        if appdata:
+            candidates.append(Path(appdata) / "UnityHub/licenseVerification.json")
+    else:
+        candidates.extend([
+            Path.home() / ".local/share/unity3d/Unity/Unity_lic.ulf",
+            Path("/Library/Application Support/Unity/Unity_lic.ulf"),
+        ])
+    stamps = []
+    for p in candidates:
+        if p.is_file():
+            st = p.stat()
+            stamps.append([str(p), "file", st.st_size, st.st_mtime_ns])
+        elif p.is_dir():
+            children = sorted((c.name, c.stat().st_size, c.stat().st_mtime_ns) for c in p.iterdir() if c.is_file())
+            stamps.append([str(p), "dir", children])
+        else:
+            stamps.append([str(p), "missing"])
+    return digest(json.dumps(stamps, sort_keys=True).encode())
+
+
+def _unity_editor_stamp(unity):
+    try:
+        ed = editor(unity)
+        st = ed.stat()
+        return [str(ed), st.st_size, st.st_mtime_ns]
+    except (OSError, ValueError):
+        return "missing"
+
+
+def _project_manifests_stamp(unity):
+    items = []
+    for rel in (
+        "ProjectSettings/ProjectVersion.txt",
+        "Packages/manifest.json",
+        "Packages/packages-lock.json",
+        "Packages/vpm-manifest.json",
+        "Library/KaihenFactory/embedded-package.json",
+    ):
+        p = unity / rel
+        items.append((rel, hash_file(p).hex() if p.is_file() else None))
+    return digest(json.dumps(items, sort_keys=True).encode())
+
+
+def compute_condition_hash(
+    unity,
+    db_dir,
+    lookup_dependencies,
+    *,
+    selection_id,
+    request_hash,
+    stage,
+    error_code,
+    target_guid=None,
+    missing_guids=(),
+):
+    dep_targets = sorted({g for g in (missing_guids or ()) if g} | ({target_guid} if target_guid else set()))
+    dep_resolution = {}
+    if lookup_dependencies is not None and dep_targets:
+        for guid in dep_targets:
+            try:
+                dep_resolution[guid] = [list(row) for row in lookup_dependencies(guid)]
+            except Exception:
+                dep_resolution[guid] = []
+    products_stamp = None
+    if db_dir is not None:
+        products_ndjson = safe(db_dir, "sources/products.ndjson")
+        if products_ndjson.is_file():
+            products_stamp = hash_file(products_ndjson).hex()
+    payload = {
+        "selection_id": selection_id,
+        "request_hash": request_hash,
+        "stage": stage,
+        "error_code": error_code,
+        "target_guid": target_guid,
+        "missing_guids": list(sorted(set(missing_guids or ()))),
+        "code_fingerprint": _code_fingerprint(),
+        "unity_lock_present": (unity / "Temp/UnityLockfile").exists(),
+        "unity_editor": _unity_editor_stamp(unity),
+        "unity_license": _unity_license_stamp(),
+        "project_manifests": _project_manifests_stamp(unity),
+        "products_stamp": products_stamp,
+        "assets_stamp": _assets_tree_stamp(unity),
+        "dependency_lookup": dep_resolution,
+    }
+    return digest(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _referenced_by_rows(referenced_by):
+    if not referenced_by:
+        return []
+    return [
+        {"guid": guid, "referrers": sorted(set(paths))}
+        for guid, paths in sorted(referenced_by.items())
+    ]
+
+
+def classify_runtime_error(stage, exc, message):
+    if isinstance(exc, ImportDependencyError):
+        return {
+            "error_code": exc.error_code,
+            "target_guid": exc.target_guid,
+            "missing_guids": exc.missing_guids,
+            "script_guids": getattr(exc, "strict_guids", []),
+            "referenced_by": _referenced_by_rows(exc.referenced_by),
+            "missing_prerequisites": exc.missing_prerequisites,
+            "resume_condition": exc.resume_condition,
+        }
+    if isinstance(exc, CheckpointUserModifiedError):
+        return {
+            "error_code": "checkpoint_user_modified",
+            "missing_prerequisites": [{
+                "kind": "checkpoint_user_modified",
+                "target": None,
+                "summary": str(exc),
+                "referrers": [],
+            }],
+            "resume_condition": "失敗後に利用者が変更したファイルをUnityで確認・整理してから再実行してください。",
+        }
+    low = (message or "").lower()
+    if "close unity editor first" in low:
+        return {
+            "error_code": "unity_editor_open",
+            "missing_prerequisites": [{
+                "kind": "unity_lock",
+                "target": "Temp/UnityLockfile",
+                "summary": "Unity Editor が起動中です（Temp/UnityLockfile が存在）",
+                "referrers": [],
+            }],
+            "resume_condition": "Unity Editor を閉じてから再実行してください。",
+        }
+    if "no valid unity editor license" in low or "license is not active" in low:
+        return {
+            "error_code": "unity_license_inactive",
+            "missing_prerequisites": [{
+                "kind": "unity_license",
+                "target": "UnityHub",
+                "summary": "Unity Editor のライセンスが未認証・非アクティブです",
+                "referrers": [],
+            }],
+            "resume_condition": "Unity Hub でライセンスを有効化・ログインしてから再実行してください。",
+        }
+    if "matching unity executable not found" in low:
+        return {
+            "error_code": "unity_editor_missing",
+            "missing_prerequisites": [{
+                "kind": "unity_editor",
+                "target": "config.json",
+                "summary": "一致する Unity Editor 実行ファイルが見つかりません",
+                "referrers": [],
+            }],
+            "resume_condition": "Unity 2022.3.22f1 を導入するか config.json の unity_editor を設定してから再実行してください。",
+        }
+    if "existing partial output" in low or "existing output" in low:
+        return {
+            "error_code": "output_conflict",
+            "missing_prerequisites": [{
+                "kind": "output_conflict",
+                "target": None,
+                "summary": str(exc),
+                "referrers": [],
+            }],
+            "resume_condition": "既存の部分生成物・出力ファイルを確認・整理してから再実行してください。",
+        }
+    if stage == "VPM依存・Unity拡張の準備":
+        return {
+            "error_code": "vpm_dependency_error",
+            "missing_prerequisites": [{
+                "kind": "vpm_dependency",
+                "target": "Packages/vpm-manifest.json",
+                "summary": str(exc),
+                "referrers": [],
+            }],
+            "resume_condition": "Unity を閉じた状態で VPM 依存とネットワーク接続を確認し、再同期してください。",
+        }
+    if stage == "Unity Batchmode":
+        return {
+            "error_code": "unity_batchmode_failed",
+            "missing_prerequisites": [{
+                "kind": "unity_batchmode",
+                "target": None,
+                "summary": message,
+                "referrers": [],
+            }],
+            "resume_condition": "Unity Batchmode の診断ログを確認して原因を解消してから再実行してください。",
+        }
+    return {
+        "error_code": "kaihen_error",
+        "missing_prerequisites": [{
+            "kind": "runtime_error",
+            "target": None,
+            "summary": message,
+            "referrers": [],
+        }],
+        "resume_condition": "原因を解消してから「保存済みを再開」で再実行してください。",
+    }
+
+
+def _unpack_issue_row(row):
+    if len(row) == 5:
+        issue_id, event_id, stage, error_code, missing_guids = row
+        return issue_id, event_id, stage, error_code, missing_guids or (), None, None, None
+    issue_id, event_id, stage, error_code, missing_guids, target_guid, condition_hash, resume_condition = row[:8]
+    return issue_id, event_id, stage, error_code, missing_guids or (), target_guid, condition_hash, resume_condition
+
+
+def run(
+    booth,
+    unity,
+    data,
+    lookup_dependencies,
+    lookup_issues,
+    lookup_update,
+    *,
+    db_dir=None,
+    lookup_existing_provenance=None,
+):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
@@ -1237,9 +1764,22 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             logs = attempt_logs(attempt)
             source = str(logs) if any(safe(logs, name).is_file()
                                      for name in ("unity.log", "launcher.log")) else None
+            effective_stage = stage or attempt.get("stage", "kaihen")
+            if "condition_hash" not in details:
+                details["condition_hash"] = compute_condition_hash(
+                    unity,
+                    db_dir,
+                    lookup_dependencies,
+                    selection_id=attempt["selection_id"],
+                    request_hash=attempt["request_hash"],
+                    stage=effective_stage,
+                    error_code=details.get("error_code"),
+                    target_guid=details.get("target_guid"),
+                    missing_guids=details.get("missing_guids") or (),
+                )
             save(path, {**attempt, "schema_version": 1, "event_id": attempt["attempt_id"], "event_type": kind,
                         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-                        "stage": stage or attempt.get("stage", "kaihen"), "symptom": message,
+                        "stage": effective_stage, "symptom": message,
                         "source": source, **details})
             if source is not None:
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
@@ -1247,9 +1787,12 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
         event_id = str(uuid.uuid4())
         error_code = warning["error_code"]
         missing = warning.get("guids", [])
+        referenced_by_rows = []
         if error_code == "missing_non_script_dependency_guids":
+            ref_map = warning.get("referenced_by", {})
+            referenced_by_rows = _referenced_by_rows(ref_map)
             details = "; ".join(
-                guid + " <- " + ", ".join(warning["referenced_by"].get(guid, ()))
+                guid + " <- " + ", ".join(ref_map.get(guid, ()))
                 for guid in missing
             )
             symptom = f"Missing dependency GUIDs ({len(missing)}): {details}"
@@ -1262,7 +1805,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
         else:
             raise ValueError("Unknown import warning: " + str(error_code))
         path = safe(unity, ".kaihenfactory/events/" + event_id + ".json")
-        save(path, {
+        payload = {
             "schema_version": 1,
             "event_id": event_id,
             "event_type": "warning",
@@ -1275,7 +1818,10 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             "error_code": error_code,
             "missing_guids": missing,
             "source": "unitypackage_import_warning",
-        })
+        }
+        if referenced_by_rows:
+            payload["referenced_by"] = referenced_by_rows
+        save(path, payload)
         if error_code == "missing_non_script_dependency_guids":
             print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
         else:
@@ -1283,8 +1829,8 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                   flush=True)
     def resolve_previous(attempt, result_path):
         resolved = False
-        for issue_id, event_id, stage, error_code, missing in lookup_issues(
-                attempt["selection_id"], attempt["request_hash"]):
+        for row_issue in lookup_issues(attempt["selection_id"], attempt["request_hash"]):
+            issue_id, event_id, *_ = _unpack_issue_row(row_issue)
             event = str(uuid.uuid4())
             save(safe(unity, ".kaihenfactory/events/" + event + ".json"), {
                 "schema_version": 1, "event_id": event, "event_type": "resolution",
@@ -1302,6 +1848,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
             return False
         old = read_json(active)
+        old_cp = checkpoint_dir(unity, old["attempt_id"])
         result = safe(unity, ".kaihenfactory/results/" + identity(old) + ".json")
         if not result.exists():
             try:
@@ -1309,13 +1856,42 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
                     raise ValueError("Original selection changed")
                 save(result, completed_batch(unity, response, old))
+                cleanup_checkpoint(old_cp)
                 resolve_previous(old, result)
                 changed = True
                 print("recovered:", identity(old), "CAU registered")
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                problem(old, "crash", "Interrupted operation; preserve partial output: " + str(exc))
-        elif read_json(result).get("request_hash") != old["request_hash"]:
-            problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
+                old_logs = attempt_logs(old)
+                ref_end = None
+                for log_name in ("unity.log", "launcher.log"):
+                    log_file = safe(old_logs, log_name)
+                    if log_file.is_file():
+                        ref_end = max(ref_end or 0, log_file.stat().st_mtime_ns)
+                if old_cp.exists():
+                    try:
+                        restore_checkpoint(unity, old_cp, reference_end_ns=ref_end)
+                    except CheckpointUserModifiedError as cp_exc:
+                        problem(
+                            old,
+                            "crash",
+                            "Interrupted operation stopped fail-closed; user modified target files: " + str(cp_exc),
+                            **classify_runtime_error(old.get("stage", "kaihen"), cp_exc, str(cp_exc)),
+                        )
+                        active.unlink()
+                        return False
+                    problem(
+                        old,
+                        "crash",
+                        "Interrupted operation; incomplete changes restored from checkpoint: " + str(exc),
+                        error_code="interrupted_attempt",
+                        resume_condition="中断前の未完了変更を復元しました。内容を確認してから「保存済みを再開」で再試行してください。",
+                    )
+                else:
+                    problem(old, "crash", "Interrupted operation; preserve partial output: " + str(exc))
+        else:
+            if read_json(result).get("request_hash") != old["request_hash"]:
+                problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
+            cleanup_checkpoint(old_cp)
         active.unlink()
     requests = list(history_rows(safe(unity, ".kaihenfactory/requests")))
     accepted = [r for r in requests if r.get("decision") == "accepted"]
@@ -1329,6 +1905,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             continue
         result_path = safe(unity, ".kaihenfactory/results/" + id_ + ".json")
         attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": id_, "request_hash": request_hash(row)}
+        cp_dir = checkpoint_dir(unity, attempt["attempt_id"])
         stage = "入力確認"
         unity_log = None
         try:
@@ -1346,11 +1923,39 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 }
                 changed = resolve_previous(result_attempt, result_path) or changed
                 continue
-            if lookup_issues(id_, attempt["request_hash"]):
+            open_issues = lookup_issues(id_, attempt["request_hash"])
+            blocking = []
+            for row_issue in open_issues:
+                _, _, issue_stage, err_code, missing_g, tgt_guid, cond_hash, resume_cond = _unpack_issue_row(row_issue)
+                if cond_hash:
+                    current_cond = compute_condition_hash(
+                        unity,
+                        db_dir,
+                        lookup_dependencies,
+                        selection_id=id_,
+                        request_hash=attempt["request_hash"],
+                        stage=issue_stage,
+                        error_code=err_code,
+                        target_guid=tgt_guid,
+                        missing_guids=missing_g,
+                    )
+                    if current_cond == cond_hash:
+                        blocking.append((err_code, cond_hash, resume_cond))
+            if blocking:
                 failed = True
-                print("blocked: this request has an open prerequisite issue; resolve it, then rerun the same request",
-                      file=sys.stderr, flush=True)
+                err_code, cond_hash, resume_cond = blocking[0]
+                print(
+                    f"blocked: {id_} unresolved prerequisite unchanged ({err_code or 'error'}, {cond_hash[:8]}): "
+                    f"{resume_cond or '前提条件を解消してから同じ選択を再実行してください'}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 continue
+            if open_issues:
+                print(
+                    f"retry: {id_} prerequisite state changed; retrying ({len(open_issues)} open issue(s))",
+                    flush=True,
+                )
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
             job = job_for(row, attempt, blueprint_id)
             for relative in (output, cau):
@@ -1382,7 +1987,37 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                     or Path(source).is_absolute() or ".." in Path(source).parts):
                     raise ValueError("Selected package does not belong to its product")
                 imports.append((source, guid, expected))
-            import_warnings = import_prefabs(booth, unity, data, imports, lookup_dependencies)
+
+            def snapshot_import_plan(plan_items):
+                if not plan_items:
+                    return
+                targets = []
+                for dest, dest_meta, source, meta_bytes in plan_items:
+                    rel_dest = dest.relative_to(unity).as_posix()
+                    rel_meta = dest_meta.relative_to(unity).as_posix()
+                    targets.append({
+                        "relative_path": rel_dest,
+                        "is_dir": source is None,
+                        "expected_after_sha256": None if source is None else hash_file(source).hex(),
+                    })
+                    targets.append({
+                        "relative_path": rel_meta,
+                        "is_dir": False,
+                        "expected_after_sha256": digest(meta_bytes),
+                    })
+                create_checkpoint(unity, cp_dir, attempt, "import", targets)
+
+            import_warnings = import_prefabs(
+                booth,
+                unity,
+                data,
+                imports,
+                lookup_dependencies,
+                before_write=snapshot_import_plan,
+                lookup_existing_provenance=lookup_existing_provenance,
+            )
+            if cp_dir.exists():
+                mark_checkpoint_import_complete(cp_dir)
             for warning in import_warnings:
                 record_import_warning(attempt, warning)
             response.unlink(missing_ok=True)
@@ -1390,6 +2025,25 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             stage = "Unity Batchmode"
             attempt["stage"] = stage
             save(active, attempt)
+            unity_targets = [
+                {"relative_path": "Assets/KaihenFactory", "is_dir": True},
+                {"relative_path": "Assets/KaihenFactory.meta", "is_dir": False},
+                {"relative_path": "Assets/KaihenFactory/Prefabs", "is_dir": True},
+                {"relative_path": "Assets/KaihenFactory/Prefabs.meta", "is_dir": False},
+                {"relative_path": "Assets/KaihenFactory/Materials", "is_dir": True},
+                {"relative_path": "Assets/KaihenFactory/Materials.meta", "is_dir": False},
+                {"relative_path": f"Assets/KaihenFactory/Materials/{id_}", "is_dir": True},
+                {"relative_path": f"Assets/KaihenFactory/Materials/{id_}.meta", "is_dir": False},
+                {"relative_path": output, "is_dir": False},
+                {"relative_path": output + ".meta", "is_dir": False},
+                {"relative_path": "Assets/Uploader", "is_dir": True},
+                {"relative_path": "Assets/Uploader.meta", "is_dir": False},
+                {"relative_path": "Assets/Uploader/KaihenFactory", "is_dir": True},
+                {"relative_path": "Assets/Uploader/KaihenFactory.meta", "is_dir": False},
+                {"relative_path": cau, "is_dir": False},
+                {"relative_path": cau + ".meta", "is_dir": False},
+            ]
+            create_checkpoint(unity, cp_dir, attempt, "unity_output", unity_targets)
             logs = attempt_logs(attempt)
             logs.mkdir(parents=True, exist_ok=False)
             unity_log = safe(logs, "unity.log")
@@ -1403,6 +2057,7 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
+            cleanup_checkpoint(cp_dir)
             resolve_previous(attempt, result_path)
             changed = True
             # The durable result is authoritative; successful diagnostics are disposable.
@@ -1442,21 +2097,31 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
             print("stopped:", id_, message, file=sys.stderr, flush=True)
             if isinstance(exc, MissingDependencies) and exc.warning_guids:
                 record_import_warning(attempt, {
+                    "error_code": "missing_non_script_dependency_guids",
                     "guids": exc.warning_guids,
                     "referenced_by": exc.warning_referenced_by,
                 })
-            details = {"error_code": "missing_script_dependency_guids", "missing_guids": exc.guids,
-                       "script_guids": exc.strict_guids} if isinstance(exc, MissingDependencies) else {}
-            problem(attempt, "error", message, stage, **details)
             # Unity may have finished saving before a later process error.
             # Never discard a matching receipt or overwrite a recorded result.
+            recovered_batch = False
             if active.exists() and not result_path.exists() and response.is_file():
                 try:
                     save(result_path, completed_batch(unity, response, attempt))
+                    cleanup_checkpoint(cp_dir)
                     changed = True
+                    recovered_batch = True
                     print("recovered:", id_, "CAU registered")
                 except (OSError, ValueError, KeyError, TypeError):
-                    pass  # The failure event above remains; preserve all output files.
+                    recovered_batch = False
+            if not recovered_batch and cp_dir.exists():
+                try:
+                    restore_checkpoint(unity, cp_dir)
+                except CheckpointUserModifiedError as cp_exc:
+                    exc = cp_exc
+                    message = f"{stage}: {type(exc).__name__}: {exc}"
+                    record_checkpoint_failure_snapshot(unity, cp_dir)
+            error_details = classify_runtime_error(stage, exc, message)
+            problem(attempt, "error", message, stage, **error_details)
             active.unlink(missing_ok=True)
             if stage == "VPM依存・Unity拡張の準備":
                 print("共通のVPM依存を復元できないため、残りの予約は未処理のまま保持します。", flush=True)
@@ -1541,7 +2206,7 @@ if __name__ == "__main__":
                 public_inputs = refresh_locked(booth, unity, data, db_dir, target)
                 import duckdb
                 # Match the default connection configuration used during refresh; this scope runs SELECTs only.
-                with duckdb.connect(str(safe(db_dir, "kaihen.duckdb"))) as db:
+                with closing(duckdb.connect(str(safe(db_dir, "kaihen.duckdb")))) as db:
                     def lookup_dependencies(guid):
                         return db.execute("""
                             select distinct pkg.source, pkg.sha256
@@ -1552,11 +2217,29 @@ if __name__ == "__main__":
                         """, [guid]).fetchall()
                     def lookup_issues(selection_id, request_hash):
                         return db.execute("""
-                            select i.issue_id, i.last_event_id, i.stage, i.error_code, i.missing_guids
+                            select i.issue_id, i.last_event_id, i.stage, i.error_code,
+                                   i.missing_guids, i.target_guid, i.condition_hash, i.resume_condition
                             from main.mart_issues i
                             where i.state = 'open' and i.event_type in ('error', 'crash')
                               and i.selection_id = ? and i.request_hash = ?
                         """, [selection_id, request_hash]).fetchall()
+                    def lookup_existing_provenance(guid, existing_rel):
+                        rows = db.execute("""
+                            select provenance_summary
+                            from main.mart_assets
+                            where asset_guid = ?
+                        """, [guid]).fetchall()
+                        if rows and rows[0][0]:
+                            return rows[0][0]
+                        pkg_rows = db.execute("""
+                            select distinct pkg.source
+                            from main.mart_products p, unnest(p.packages) as t(pkg),
+                                 unnest(pkg.assets) as a(asset)
+                            where a.guid = ? and lower(a.path) = lower(?)
+                              and pkg.inspection_error is null
+                            order by pkg.source
+                        """, [guid, existing_rel]).fetchall()
+                        return ", ".join(r[0] for r in pkg_rows) if pkg_rows else None
                     def lookup_update(row):
                         target = row.get("update_from_selection_id")
                         if not isinstance(target, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", target):
@@ -1570,7 +2253,16 @@ if __name__ == "__main__":
                         if len(targets) != 1 or targets[0][1] != 1:
                             raise ValueError("Update target is unconfirmed, stale or has conflicting reservations")
                         return targets[0][0]
-                    ok = run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update)
+                    ok = run(
+                        booth,
+                        unity,
+                        data,
+                        lookup_dependencies,
+                        lookup_issues,
+                        lookup_update,
+                        db_dir=db_dir,
+                        lookup_existing_provenance=lookup_existing_provenance,
+                    )
             refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
