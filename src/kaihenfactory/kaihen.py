@@ -611,7 +611,6 @@ def boothitemmanager_free_rows(db_dir):
     shard_errors = []
     source_shards = manifest.get("source_shards") or []
     valid_parts = {s.get("part") for s in source_shards if isinstance(s, dict) and isinstance(s.get("part"), int)}
-
     def load_shard(shard):
         part = shard.get("part")
         sha = str(shard.get("sha256") or "").lower()
@@ -678,7 +677,8 @@ def boothitemmanager_free_rows(db_dir):
     return rows, err_msg
 
 
-def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error, free_catalog_error=None):
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
+                     free_catalog_error=None, *, platform_support=None):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -689,6 +689,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
         "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error],
+        "platform_support": platform_support or {},
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -998,6 +999,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, product_rows_li
 
 def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         from concurrent.futures import ThreadPoolExecutor
+        platform_support = check_platform_support_for_unity(unity)
         print(f"KAIHEN_PROGRESS: DB保存先を準備中: {db_dir}", flush=True)
         owner = safe(db_dir, ".kaihenfactory-db.json")
         if owner.is_file():
@@ -1079,7 +1081,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         catalog_path = safe(data, "catalog.json")
         fingerprint = sync_fingerprint(
             booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
-            free_catalog_error=free_catalog_error,
+            free_catalog_error=free_catalog_error, platform_support=platform_support,
         )
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
@@ -1103,6 +1105,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
                        "free_catalog_error": free_catalog_error,
+                       "platform_support": platform_support,
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
@@ -1147,6 +1150,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.mart_update_targets where pending_updates = 0
                     order by saved_at_ns desc nulls last, selection_id"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
+                ("proposals", "select * from main.mart_proposals order by (decision = 'proposed') desc, proposal_score desc, selection_id"),
                 ("issues", """select issue_id, event_type, state, selection_id, stage, stage_label,
                     error_code, target_guid, symptom, symptom_summary, symptom_detail,
                     occurrences, resolution, last_event_id, occurrence_source,
@@ -1349,6 +1353,33 @@ def editor(unity):
     raise ValueError("Matching Unity executable not found; set local config.json unity_editor")
 
 
+def check_platform_support(executable):
+    """Detect installed Unity PlaybackEngines for Windows, Quest (Android), and iOS."""
+    engines_dirs = [
+        executable.parent / "Data/PlaybackEngines",
+        executable.parent.parent / "PlaybackEngines",
+        executable.parent.parent.parent / "PlaybackEngines",
+    ]
+    found_dirs = set()
+    for base in engines_dirs:
+        if base.is_dir():
+            for child in base.iterdir():
+                if child.is_dir():
+                    found_dirs.add(child.name.casefold())
+    return {
+        "windows": any(n in found_dirs for n in ("windowsstandalonesupport",)),
+        "quest": any(n in found_dirs for n in ("androidplayer", "android")),
+        "ios": any(n in found_dirs for n in ("iossupport", "ios")),
+    }
+
+
+def check_platform_support_for_unity(unity):
+    try:
+        return check_platform_support(editor(unity))
+    except (OSError, ValueError):
+        return {"windows": False, "quest": False, "ios": False}
+
+
 def open_review(unity, data):
     # The catalog is published before launching; Unity revalidates the pending settings.
     catalog = read_json(safe(data, "catalog.json"))
@@ -1481,10 +1512,24 @@ def job_for(row, attempt, blueprint_id=None):
             or any(p not in ("windows", "quest", "ios") for p in platforms)
             or len(set(platforms)) != len(platforms)):
         raise ValueError("Choose at least one supported platform")
-    expected_visibility = "preserve" if row.get("upload_mode") == "update" else "private"
-    if (row.get("visibility") != expected_visibility or row.get("upload_mode") not in ("new", "update")
-        or (row.get("upload_mode") == "update") != bool(blueprint_id)
-        or (row.get("upload_mode") == "new" and row.get("update_from_selection_id"))
+    upload_mode = row.get("upload_mode")
+    visibility = row.get("visibility")
+    if upload_mode == "new":
+        allowed_vis = ("private", "public")
+        if visibility is None:
+            visibility = "private"
+    elif upload_mode == "update":
+        allowed_vis = ("preserve", "private", "public")
+        if visibility is None:
+            visibility = "preserve"
+    else:
+        allowed_vis = ()
+    public_confirmed = row.get("public_confirmed") is True
+    if visibility == "public" and not public_confirmed:
+        raise ValueError("Public upload requires explicit pre-upload confirmation (public_confirmed=true)")
+    if (visibility not in allowed_vis or upload_mode not in ("new", "update")
+        or (upload_mode == "update") != bool(blueprint_id)
+        or (upload_mode == "new" and row.get("update_from_selection_id"))
         or row.get("blueprint_id") or row.get("upload_setting_id")
         or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
@@ -1524,6 +1569,7 @@ def job_for(row, attempt, blueprint_id=None):
     return {**attempt, "avatar_name": row["avatar_name"],
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "platforms": platforms, "blueprint_id": blueprint_id,
+            "visibility": visibility, "public_confirmed": public_confirmed,
             "fit_mode": fit_mode, "source_character": source_character,
             "target_character": target_character, "profile_id": profile_id,
             "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
@@ -1779,11 +1825,14 @@ def run_check_setup(unity, data, *, fix=False):
         manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     missing = vpm_missing(unity, expected, manifest)
     try:
-        ed_path = str(editor(unity))
+        ed = editor(unity)
+        ed_path = str(ed)
         ed_error = None
+        platform_support = check_platform_support(ed)
     except (OSError, ValueError) as exc:
         ed_path = None
         ed_error = str(exc)
+        platform_support = {"windows": False, "quest": False, "ios": False}
     ors_ed = unity / "Assets/OutfitRetargetingSystem/Editor"
     mf_core = (
         (ors_ed / "OutfitRetargetingSystem.dll").is_file()
@@ -1795,6 +1844,7 @@ def run_check_setup(unity, data, *, fix=False):
         "unity_project": str(unity),
         "unity_editor": ed_path,
         "unity_editor_error": ed_error,
+        "platform_support": platform_support,
         "vpm_repositories": list(VPM_REPOSITORIES),
         "vpm_missing": missing,
         "vpm_ok": len(missing) == 0,
@@ -1848,7 +1898,10 @@ def restore_checkpoint(
                 raise CheckpointUserModifiedError(
                     "失敗後に利用者がファイルを変更したため復元を停止しました: " + rel
                 )
-    if manifest.get("import_completed"):
+    # Unity may serialize a just-imported YAML asset differently from the raw
+    # package bytes. After a failed attempt, the recorded disk snapshot is the
+    # authoritative guard against later user edits.
+    if manifest.get("import_completed") and not failure_snapshot:
         for entry in manifest.get("entries", []):
             if entry.get("scope") != "import":
                 continue
@@ -2082,6 +2135,7 @@ def compute_condition_hash(
         "unity_lock_present": (unity / "Temp/UnityLockfile").exists(),
         "unity_editor": _unity_editor_stamp(unity),
         "unity_license": _unity_license_stamp(),
+        "platform_support": check_platform_support_for_unity(unity),
         "project_manifests": _project_manifests_stamp(unity),
         "products_stamp": products_stamp,
         "assets_stamp": _assets_tree_stamp(unity),
@@ -2434,6 +2488,24 @@ def run(
                 raise ValueError("Close Unity Editor first")
             stage = "Unityの起動条件"
             executable = editor(unity)
+            platform_support = check_platform_support(executable)
+            missing_platforms = [p for p in job["platforms"] if not platform_support.get(p, False)]
+            if missing_platforms:
+                raise ImportDependencyError(
+                    "Missing Unity Build Support for platform(s): " + ", ".join(missing_platforms),
+                    error_code="missing_unity_build_support",
+                    missing_prerequisites=[{
+                        "kind": "unity_build_support",
+                        "target": plat,
+                        "summary": f"Unity {plat} Build Support が未導入です",
+                        "referrers": [],
+                    } for plat in missing_platforms],
+                    resume_condition=(
+                        "Unity Hub から対象エディタの "
+                        + ", ".join(p.upper() for p in missing_platforms)
+                        + " Build Support をインストールしてから再試行してください。"
+                    ),
+                )
             save(active, attempt)
             if not deployed:
                 stage = "VPM依存・Unity拡張の準備"
@@ -2550,10 +2622,13 @@ def run(
             # Keep each failed or interrupted attempt outside Unity's regenerable Library.
             # Launcher output also survives failures before Unity creates its own log.
             with launcher_log.open("xb") as launch:
+                batch_cmd = [str(executable), "-batchmode"]
+                if os.environ.get("KAIHEN_NOGRAPHICS") == "1":
+                    batch_cmd.append("-nographics")
+                batch_cmd.extend(["-projectPath", str(unity), "-executeMethod", "KaihenFactory.Batch.Run"])
                 if job.get("fit_mode") == "mochifitter":
                     import time
-                    cmd = [str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
-                           "-executeMethod", "KaihenFactory.Batch.Run", "-logFile", str(unity_log)]
+                    cmd = [*batch_cmd, "-logFile", str(unity_log)]
                     proc = subprocess.Popen(cmd, stdout=launch, stderr=subprocess.STDOUT)
                     deadline = time.monotonic() + 360.0
                     aborted_reason = None
@@ -2585,9 +2660,8 @@ def run(
                     if proc.returncode:
                         raise subprocess.CalledProcessError(proc.returncode, cmd)
                 else:
-                    subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
-                                    "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
-                                    "-logFile", str(unity_log)], stdout=launch, stderr=subprocess.STDOUT, check=True)
+                    subprocess.run([*batch_cmd, "-quit", "-logFile", str(unity_log)],
+                                   stdout=launch, stderr=subprocess.STDOUT, check=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
@@ -2705,6 +2779,249 @@ def vault(unity, target, documents):
     save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
+def _pick_default_prefab(product, *, for_avatar):
+    prev = product.get("previous_avatar") if for_avatar else product.get("previous_item")
+    if prev and prev.get("guid") and prev.get("source") and prev.get("sha256"):
+        return prev["guid"], {"source": prev["source"], "sha256": prev["sha256"]}
+    if for_avatar:
+        last_av = product.get("last_avatar")
+        if last_av and last_av.get("guid") and last_av.get("source") and last_av.get("sha256"):
+            return last_av["guid"], {"source": last_av["source"], "sha256": last_av["sha256"]}
+    single = product.get("single_prefab")
+    if single and single.get("guid") and single.get("source") and single.get("sha256"):
+        return single["guid"], {"source": single["source"], "sha256": single["sha256"]}
+    best = None
+    for pkg in product.get("packages") or []:
+        if pkg.get("inspection_error"):
+            continue
+        for pf in pkg.get("prefabs") or []:
+            is_desc = bool(pf.get("has_avatar_descriptor") or pf.get("prefab_role") == "avatar"
+                           or pf.get("role_hint") == "descriptor_candidate")
+            is_util = pf.get("prefab_role") == "utility"
+            rank = (
+                0 if (is_desc == for_avatar and not is_util) else (1 if not is_util else 2),
+                0 if pf.get("preview_png") else 1,
+                pf.get("path") or "",
+            )
+            if best is None or rank < best[0]:
+                best = (rank, pf.get("guid"), {"source": pkg.get("source"), "sha256": pkg.get("sha256")})
+    if best is None or not best[1]:
+        return None, None
+    return best[1], best[2]
+
+
+def run_propose(booth, unity, data, db_dir, target):
+    """Generate deterministic zero-token outfit proposals directly into requests/."""
+    from contextlib import closing
+    import duckdb
+
+    public_inputs = refresh_locked(booth, unity, data, db_dir, target)
+    requests_dir = safe(unity, ".kaihenfactory/requests")
+    requests_dir.mkdir(parents=True, exist_ok=True)
+    all_requests = list(history_rows(requests_dir, request_source=True))
+    superseded_ids = {
+        r.get("supersedes_selection_id")
+        for r in all_requests
+        if r.get("decision") in ("accepted", "rejected", "cancelled") and r.get("supersedes_selection_id")
+    }
+    active_proposed = [
+        r for r in all_requests
+        if r.get("decision") == "proposed" and r.get("selection_id") not in superseded_ids
+        and not r.get("external_product_id")
+    ]
+    active_keys = {r.get("proposal_key") for r in active_proposed if r.get("proposal_key")}
+
+    accepted_pairs = set()
+    avatar_affinity = {}
+    for r in all_requests:
+        if (r.get("decision") != "accepted" or r.get("selection_id") in superseded_ids
+                or r.get("compatibility_confirmed") is not True
+                or r.get("compatibility_source") == "proposal"):
+            continue
+        av_key = r.get("avatar_product_key")
+        if av_key:
+            avatar_affinity[av_key] = avatar_affinity.get(av_key, 0) + 1
+        for it in r.get("items") or []:
+            if av_key and it.get("product_key"):
+                accepted_pairs.add((av_key, it["product_key"]))
+
+    rejected_records = {}
+    for r in all_requests:
+        if r.get("decision") != "rejected":
+            continue
+        pk = r.get("proposal_key")
+        items = r.get("items") or []
+        if not pk:
+            av_k = r.get("avatar_product_key") or ""
+            it_k = (items[0].get("product_key") if items else "") or ""
+            fm = r.get("fit_mode") or "native"
+            pk = f"{av_k}::{it_k}::{fm}"
+        inferred_actionable = bool(items)
+        act = r.get("actionable_now")
+        rejected_records.setdefault(pk, []).append({
+            "condition_hash": r.get("condition_hash"),
+            "actionable_now": inferred_actionable if act is None else bool(act),
+        })
+
+    db_path = safe(db_dir, "kaihen.duckdb")
+    with closing(duckdb.connect(str(db_path))) as db:
+        prod_rows = db.execute("""
+            select product_key, name, product_id, selection_role, can_select_avatar, can_add_item,
+                   image_uri, packages, previous_avatar, last_avatar, previous_item, single_prefab
+            from main.mart_products where saved is true
+        """).fetchall()
+        products_by_key = {
+            r[0]: {
+                "product_key": r[0], "name": r[1], "product_id": r[2], "selection_role": r[3],
+                "can_select_avatar": r[4], "can_add_item": r[5], "image_uri": r[6],
+                "packages": r[7], "previous_avatar": r[8], "last_avatar": r[9],
+                "previous_item": r[10], "single_prefab": r[11],
+            }
+            for r in prod_rows
+        }
+        combos = db.execute("""
+            select avatar_product_key, item_product_key,
+                   arg_min(compatibility_tier, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as tier,
+                   arg_min(fit_mode, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as fit_mode,
+                   arg_min(source_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as source_char,
+                   arg_min(target_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as target_char,
+                   arg_min(profile_id, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as profile_id,
+                   arg_min(item_package_source, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_pkg_src,
+                   arg_min(item_package_sha256, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_pkg_sha,
+                   arg_min(item_prefab_guid, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_guid,
+                   bool_or(coalesce(mochifitter_profiles_owned, false)) as mf_owned,
+                   bool_or(coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) as mf_free
+            from main.mart_combinations
+            where used_before is false and compatibility_tier in ('listed', 'convertible')
+            group by avatar_product_key, item_product_key
+            order by avatar_product_key, item_product_key
+        """).fetchall()
+
+    owned_signature = digest(json.dumps({
+        "owned": sorted(products_by_key.keys()),
+        "combos": combos,
+        "accepted_pairs": sorted([list(pair) for pair in accepted_pairs]),
+        "avatar_affinity": sorted(avatar_affinity.items()),
+    }, sort_keys=True).encode())
+
+    condition_hash = owned_signature
+
+    def is_suppressed(proposal_key):
+        return any(prev["condition_hash"] == condition_hash for prev in rejected_records.get(proposal_key, ()))
+
+    candidates = []
+    seen_combo = set()
+    for av_key, it_key, tier, fit_mode, src_char, dst_char, prof_id, it_src, it_sha, it_guid, mf_owned, mf_free in combos:
+        if (av_key, it_key) in accepted_pairs:
+            continue
+        av_prod = products_by_key.get(av_key)
+        it_prod = products_by_key.get(it_key)
+        if not av_prod or not it_prod or not av_prod["can_select_avatar"] or not it_prod["can_add_item"]:
+            continue
+        av_guid, av_pkg = _pick_default_prefab(av_prod, for_avatar=True)
+        if not av_guid or not av_pkg or not it_guid or not it_src or not it_sha:
+            continue
+        proposal_key = f"{av_key}::{it_key}::{fit_mode}"
+        if proposal_key in active_keys or proposal_key in seen_combo:
+            continue
+        conv_req = fit_mode == "mochifitter"
+        actionable_now = not conv_req or bool(mf_owned)
+        if is_suppressed(proposal_key):
+            continue
+        seen_combo.add(proposal_key)
+        affinity = avatar_affinity.get(av_key, 0)
+        if not conv_req:
+            score = 100.0 + affinity * 5.0 + (10.0 if av_prod.get("single_prefab") else 0.0)
+            reason = f"所持アバター向け商品記載の未着用コーデ ({it_prod['name']})"
+            caveats = ["Unity適用・見た目確認は未実施です"]
+        else:
+            score = (80.0 if mf_owned else (65.0 if mf_free else 45.0)) + affinity * 4.0
+            reason = f"所持アバター向けMochiFitter変換候補 ({src_char} -> {dst_char})"
+            caveats = ["MochiFitter自動変換が必要・見た目/干渉は要確認"]
+            if not mf_owned:
+                caveats.append("無料プロファイル取得済み確認が必要" if mf_free else "MochiFitterプロファイル所持・費用を確認してください")
+        candidates.append({
+            "score": round(score, 2),
+            "proposal_key": proposal_key,
+            "avatar_product_key": av_key,
+            "avatar_prefab_guid": av_guid,
+            "avatar_package": av_pkg,
+            "items": [{
+                "product_key": it_key,
+                "prefab_guid": it_guid,
+                "package": {"source": it_src, "sha256": it_sha},
+                "remove_objects": [],
+            }],
+            "avatar_name": f"{av_prod['name']} + {it_prod['name']}",
+            "fit_mode": fit_mode,
+            "source_character": src_char if conv_req else None,
+            "target_character": dst_char if conv_req else None,
+            "profile_id": prof_id if conv_req else None,
+            "conversion_required": conv_req,
+            "actionable_now": actionable_now,
+            "caveats": caveats,
+            "proposal_reason": reason,
+        })
+
+    candidates.sort(key=lambda c: (-c["score"], c["proposal_key"]))
+    slots_left = max(0, 5 - len(active_proposed))
+    chosen = []
+    used_items = {it.get("product_key") for r in active_proposed for it in (r.get("items") or [])}
+    for cand in candidates:
+        if len(chosen) >= slots_left:
+            break
+        it_id = cand["items"][0]["product_key"]
+        if it_id in used_items:
+            continue
+        used_items.add(it_id)
+        chosen.append(cand)
+
+    written = 0
+    for cand in chosen:
+        prop_id = str(uuid.uuid4())
+        payload = {
+            "selection_id": prop_id,
+            "origin": "scheduled",
+            "decision": "proposed",
+            "avatar_product_key": cand["avatar_product_key"],
+            "avatar_prefab_guid": cand["avatar_prefab_guid"],
+            "avatar_package": cand["avatar_package"],
+            "items": cand["items"],
+            "avatar_name": cand["avatar_name"],
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": cand["fit_mode"],
+            "update_from_selection_id": None,
+            "upload_setting_id": None,
+            "blueprint_id": None,
+            "overrides": [],
+            "supersedes_selection_id": None,
+            "compatibility_confirmed": False,
+            "compatibility_source": "proposal",
+            "proposal_key": cand["proposal_key"],
+            "proposal_score": cand["score"],
+            "conversion_required": cand["conversion_required"],
+            "actionable_now": cand["actionable_now"],
+            "caveats": cand["caveats"],
+            "proposal_reason": cand["proposal_reason"],
+            "condition_hash": condition_hash,
+        }
+        if cand["source_character"]:
+            payload["source_character"] = cand["source_character"]
+        if cand["target_character"]:
+            payload["target_character"] = cand["target_character"]
+        if cand["profile_id"]:
+            payload["profile_id"] = cand["profile_id"]
+        save(safe(requests_dir, prop_id + ".json"), payload)
+        written += 1
+    if written == 0:
+        print(f"noop: {len(active_proposed)} active proposal(s) already up to date", flush=True)
+    else:
+        print(f"generated: {written} proposal(s)", flush=True)
+    return written, public_inputs
+
+
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
@@ -2714,6 +3031,7 @@ if __name__ == "__main__":
                 "Commands:\n"
                 "  refresh-catalog                 Refresh the local catalog and Vault\n"
                 "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
+                "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  create-avatar [--review]        Create saved avatar modifications\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "Options:\n"
@@ -2727,6 +3045,9 @@ if __name__ == "__main__":
             with writer_lock(safe(data, "writer.lock")):
                 ok = run_check_setup(unity, data, fix=("--fix" in args))
             raise SystemExit(0 if ok else 2)
+        is_propose = len(args) >= 1 and args[0] == "propose"
+        if is_propose and args != ["propose"]:
+            raise ValueError("Usage: kaihen.py propose")
         review = args == ["create-avatar", "--review"]
         if review:
             args = ["create-avatar"]
@@ -2738,11 +3059,13 @@ if __name__ == "__main__":
         with writer_lock(safe(data, "writer.lock")):
             if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancel_pending(unity, data, args[1])
-            elif args not in (["create-avatar"], ["refresh-catalog"]):
+            elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True
             public_inputs = None
-            if args == ["create-avatar"]:
+            if is_propose:
+                written, public_inputs = run_propose(booth, unity, data, db_dir, target)
+            elif args == ["create-avatar"]:
                 # Refresh the existing input catalog before planning, including the
                 # migration of older product records without the asset index.
                 public_inputs = refresh_locked(booth, unity, data, db_dir, target)
