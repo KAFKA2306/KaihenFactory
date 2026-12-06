@@ -254,6 +254,7 @@ struct App {
     items: Vec<String>,
     name: String,
     compatible: bool,
+    platforms: [bool; 3],
 }
 
 fn upload_state_label(state: Option<&str>) -> &str {
@@ -304,7 +305,7 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let mut app = Self { root, config, config_error, paths, catalog: Catalog::default(), selections: Default::default(), issue_note: String::new(), issue_target: None,
             issue_cause: String::new(), issue_fix: String::new(), issue_evidence: String::new(), child: None,
-            ready: false, retry_at: None, input_watch: None, watch_error: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false };
+            ready: false, retry_at: None, input_watch: None, watch_error: None, status, search: String::new(), product_filter: "candidates", listed_only: false, avatar: None, restore_avatar: true, items: vec![], name: String::new(), compatible: false, platforms: [true, false, false] };
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
             let _ = app.load_catalog();
@@ -615,7 +616,7 @@ impl App {
 
     fn selection_source(&self) -> Option<&'static str> {
         self.selections.get(self.avatar.as_ref()?)?;
-        if !self.ready || self.items.iter().any(|key| !self.selections.contains_key(key)) {
+        if !self.ready || !self.platforms.iter().any(|p| *p) || self.items.iter().any(|key| !self.selections.contains_key(key)) {
             return None;
         }
         if self.items.is_empty() { Some("avatar_only") }
@@ -637,10 +638,12 @@ impl App {
         let items: Vec<Value> = self.items.iter().map(|key|
             json!({"product_key": key, "prefab_guid": self.selections.get(key).map(|s| &s.guid),
                 "package": self.selections.get(key).and_then(|s| s.package.as_ref()), "remove_objects": []})).collect();
+        let platforms: Vec<_> = ["windows", "quest", "ios"].into_iter().zip(self.platforms)
+            .filter_map(|(platform, selected)| selected.then_some(platform)).collect();
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
             "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
-            "platforms": ["windows"], "visibility": "private", "upload_mode": "new",
+            "platforms": platforms, "visibility": "private", "upload_mode": "new",
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
             "decision": "accepted", "supersedes_selection_id": null,
             "compatibility_confirmed": matches!(source, "previous_upload" | "manual"),
@@ -879,6 +882,16 @@ impl eframe::App for App {
             }
             if self.ready && self.avatar.is_some() {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("アバター名（省略可）").desired_width(f32::INFINITY));
+                ui.label("アップロード対象");
+                ui.horizontal_wrapped(|ui| {
+                    for (selected, label) in self.platforms.iter_mut().zip(["Windows", "Quest", "iOS"]) {
+                        ui.checkbox(selected, label);
+                    }
+                });
+                if !self.platforms.iter().any(|p| *p) { ui.label("対象を1つ以上選んでください。"); }
+                if self.platforms[1] || self.platforms[2] {
+                    ui.label("対応するUnity Build Supportとモバイル向け資産が必要です。");
+                }
                 egui::CollapsingHeader::new("もちふぃった～プロファイル")
                     .id_salt("mochifitter-profiles").show(ui, |ui| {
                     if let Some(error) = &self.catalog.profile_error {
