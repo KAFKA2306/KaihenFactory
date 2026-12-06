@@ -953,6 +953,7 @@ impl eframe::App for App {
                             row["stage"].as_str().unwrap_or("unknown"),
                             row["symptom"].as_str().unwrap_or(""),
                             row["occurrences"].as_u64().unwrap_or(0)));
+                        if let Some(source) = row["occurrence_source"].as_str() { ui.label(format!("根拠: {source}")); }
                         if let Some(fix) = row["resolution"].as_str() { ui.label(format!("対処済み: {fix}")); }
                         if row["state"] == "open" && ui.button("この問題の解決を記録").clicked() {
                             if let (Some(id), Some(occurrence)) = (row["issue_id"].as_str(), row["last_event_id"].as_str()) {

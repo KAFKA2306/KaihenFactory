@@ -39,14 +39,15 @@ select 'wiki/issues.md', '# Local issues' || chr(10) || chr(10) ||
         ' (' || occurrences::varchar || ' occurrence(s))' || chr(10) ||
         '  - Issue: ' || issue_id || chr(10) ||
         '  - Symptom: ' || coalesce(symptom, 'Unknown') ||
+        case when occurrence_source is not null then chr(10) || '  - Source: ' || occurrence_source else '' end ||
         case when resolution is not null then chr(10) ||
             '  - ' || case when state = 'open' then 'Previous resolution: ' else 'Resolution: ' end || resolution ||
             chr(10) || '  - Cause: ' || coalesce(cause, 'Unknown') ||
             chr(10) || '  - Evidence: ' || coalesce(evidence, 'Unknown') else '' end,
         chr(10) order by (state = 'open') desc, occurrences desc, issue_id)
         from (
-            select * exclude (stage, symptom, cause, resolution, evidence),
-                {% for column in ['stage', 'symptom', 'cause', 'resolution', 'evidence'] %}
+            select * exclude (stage, symptom, cause, resolution, evidence, occurrence_source),
+                {% for column in ['stage', 'symptom', 'cause', 'resolution', 'evidence', 'occurrence_source'] %}
                 left(regexp_replace(regexp_replace(split_part({{ column }}, chr(10), 1),
         '(?i)(avtr|usr)_[0-9a-z-]+|bearer[[:space:]]+[^[:space:]]+', '[redacted]', 'g'),
         '(?i)(token|password|secret|authorization|api[_-]?key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+', '[redacted]', 'g'), 600) as {{ column }}{% if not loop.last %},{% endif %}

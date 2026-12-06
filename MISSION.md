@@ -143,7 +143,7 @@ Vaultは閲覧専用の生成物とし、全内容を `mart_vault_files` のpath
 
 ## 実行契約
 
-Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints を保持する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` にはcatalog.json・upload-request.json・active-attempt.json・batch-result.json・unity.log・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
+Unityの `.kaihenfactory/` には requests・results・events・knowledge・previews・checkpoints と失敗・中断した試行のlogsを保持する。ログは試行IDごとに分離し、成功結果の保存後のみ削除する。Unityの兄弟DBディレクトリにsources・kaihen.duckdb・dbt target/logs・公開辞書を置く。DBの所有元は .kaihenfactory-db.json に保持する。Unity内の `Library/KaihenFactory/` にはcatalog.json・upload-request.json・active-attempt.json・batch-result.json・埋込パッケージ台帳を保持する。DB・Vault・catalog.jsonは再生成可能な派生物とする。catalog.jsonはGUIとCAUが必要とする項目だけを出力し、全項目の閲覧と分析はDuckDBを使う。派生資産・CAU設定は `Assets/KaihenFactory/`・`Assets/Uploader/` に保持する。
 
 [mise.toml](mise.toml)を共通実行入口とし、Rust依存は [Cargo.toml](Cargo.toml)、Unity依存は [unity/package.json](unity/package.json)、SQLモデルと接続は [dbt/](dbt/) を正本とする。Pythonの環境・実行はuvに委譲する。miseの環境でPYTHONUTF8=1・PYTHONIOENCODING=utf-8を指定し、Rustのログ末尾取得はUTF-8文字境界からデコードする。`create-avatar` は変更取得→dbt→未完了改変→結果取得→Vaultの順に進める。実行開始時の選択・入力更新識別子を固定し、追加分は次回に回す。必要なスキャン・型解決・生成を可能な限り同じBatchmodeで実行する。未完了だけ再開し、Upload結果の取込みのみでも実行できる。
 

@@ -553,7 +553,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
-                ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id
+                ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id, occurrence_source
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
             ):
                 cursor = db.execute(sql)
@@ -837,11 +837,19 @@ def run(booth, unity, data):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
-    def problem(attempt, kind, message):
+    def attempt_logs(attempt):
+        return safe(unity, ".kaihenfactory/logs/" + str(uuid.UUID(attempt["attempt_id"])))
+
+    def problem(attempt, kind, message, stage=None):
         path = safe(unity, ".kaihenfactory/events/" + str(uuid.UUID(attempt["attempt_id"])) + ".json")
         if not path.exists():
+            logs = attempt_logs(attempt)
+            source = str(logs) if any(safe(logs, name).is_file()
+                                     for name in ("unity.log", "launcher.log")) else None
             save(path, {**attempt, "schema_version": 1, "event_id": attempt["attempt_id"], "event_type": kind,
-                        "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(), "stage": "kaihen", "symptom": message})
+                        "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                        "stage": stage or attempt.get("stage", "kaihen"), "symptom": message,
+                        "source": source})
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
@@ -923,16 +931,29 @@ def run(booth, unity, data):
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), {**job, "attempt_id": attempt["attempt_id"]})
             stage = "Unity Batchmode"
-            unity_log = safe(data, "unity.log")
-            # Clear only the previous generated log, so a failed launch cannot report stale errors.
-            unity_log.unlink(missing_ok=True)
-            subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
-                            "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
-                            "-logFile", str(unity_log)], check=True)
+            attempt["stage"] = stage
+            save(active, attempt)
+            logs = attempt_logs(attempt)
+            logs.mkdir(parents=True, exist_ok=False)
+            unity_log = safe(logs, "unity.log")
+            launcher_log = safe(logs, "launcher.log")
+            # Keep each failed or interrupted attempt outside Unity's regenerable Library.
+            # Launcher output also survives failures before Unity creates its own log.
+            with launcher_log.open("xb") as launch:
+                subprocess.run([str(executable), "-batchmode", "-nographics", "-projectPath", str(unity),
+                                "-executeMethod", "KaihenFactory.Batch.Run", "-quit",
+                                "-logFile", str(unity_log)], stdout=launch, stderr=subprocess.STDOUT, check=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             active.unlink()
             changed = True
+            # The durable result is authoritative; successful diagnostics are disposable.
+            try:
+                unity_log.unlink(missing_ok=True)
+                launcher_log.unlink(missing_ok=True)
+                logs.rmdir()
+            except OSError as cleanup_error:
+                print("Unityログの削除に失敗:", cleanup_error, file=sys.stderr)
             print("done:", id_, "CAU registered")
         except Exception as exc:
             failed = True
@@ -952,11 +973,14 @@ def run(booth, unity, data):
                             details.append(f"ログを読めません: {log_error}")
                     if details:
                         message += " / " + " / ".join(details)
-                    message += f" / 詳細ログ: {unity_log}"
+                    if not unity_log.is_file():
+                        message += " / Unityログ未生成（起動時の出力を参照）"
                 else:
                     message += f" / コマンド: {exc.cmd}"
+            if unity_log is not None:
+                print("診断ログの保存先:", attempt_logs(attempt), file=sys.stderr, flush=True)
             print("stopped:", id_, message, file=sys.stderr, flush=True)
-            problem(attempt, "error", message)
+            problem(attempt, "error", message, stage)
             # Unity may have finished saving before a later process error.
             # Never discard a matching receipt or overwrite a recorded result.
             if active.exists() and not result_path.exists() and response.is_file():
