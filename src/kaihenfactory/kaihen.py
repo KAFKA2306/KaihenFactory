@@ -1512,7 +1512,8 @@ if __name__ == "__main__":
                 # migration of older product records without the asset index.
                 refresh_locked(booth, unity, data, db_dir, target)
                 import duckdb
-                with duckdb.connect(str(safe(db_dir, "kaihen.duckdb")), read_only=True) as db:
+                # Match the default connection configuration used during refresh; this scope runs SELECTs only.
+                with duckdb.connect(str(safe(db_dir, "kaihen.duckdb"))) as db:
                     def lookup_dependencies(guid):
                         return db.execute("""
                             select distinct pkg.source, pkg.sha256
