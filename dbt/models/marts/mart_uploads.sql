@@ -60,7 +60,22 @@ where r.is_current
         else decision end as state
     from joined
 )
-select selection_id, platform, avatar_name, state, output_prefab_guid, upload_setting_id,
+select selection_id, platform, avatar_name, state,
+    case state
+        when 'pending' then '改変待ち'
+        when 'stopped' then '改変停止'
+        when 'compatibility_unconfirmed' then '対応未確認'
+        when 'output_missing' then '出力要確認'
+        when 'cau_registered' then 'アップロード待ち'
+        when 'upload_review_required' then 'Unityで確認'
+        when 'upload_confirmed_cau' then 'アップロード済み'
+        when 'upload_confirmed_manual' then 'アップロード済み'
+        when 'proposed' then '提案'
+        when 'rejected' then '却下済み'
+        when 'cancelled' then '取消済み'
+        else '状態不明'
+    end as progress_label,
+    output_prefab_guid, upload_setting_id,
     case when registered and prefab_missing
             then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
          when registered and cau_missing

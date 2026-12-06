@@ -819,6 +819,8 @@ def refresh_locked(booth, unity, data, db_dir, target):
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
+                    selection_action, can_select_avatar, can_add_item, can_remove_item, selection_block_reason,
+                    selection_status, selectable_prefab_count, listed_outfit_count,
                     image_uri, package_count,
                     [struct_pack(
                         package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256,
@@ -827,6 +829,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     previous_avatar, last_avatar, previous_item,
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
+                ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
                 ("mochifitter_profiles", """select m.*, exists (
                     select 1 from main.mart_products p
                     where p.product_id = m.download_product_id and p.saved is true
@@ -847,7 +850,8 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     from main.mart_update_targets where pending_updates = 0
                     order by saved_at_ns desc nulls last, selection_id"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
-                ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id, occurrence_source
+                ("issues", """select issue_id, event_type, state, stage, stage_label, symptom, symptom_summary, symptom_detail,
+                    occurrences, resolution, last_event_id, occurrence_source
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
             ):
                 cursor = db.execute(sql)
@@ -1252,6 +1256,29 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                         "source": source, **details})
             if source is not None:
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
+    def record_import_warning(attempt, warning):
+        event_id = str(uuid.uuid4())
+        missing = warning["guids"]
+        details = "; ".join(
+            guid + " <- " + ", ".join(warning["referenced_by"].get(guid, ()))
+            for guid in missing
+        )
+        path = safe(unity, ".kaihenfactory/events/" + event_id + ".json")
+        save(path, {
+            "schema_version": 1,
+            "event_id": event_id,
+            "event_type": "warning",
+            "attempt_id": attempt["attempt_id"],
+            "selection_id": attempt["selection_id"],
+            "request_hash": attempt["request_hash"],
+            "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "stage": "BOOTH資産の取り込み",
+            "symptom": f"Missing dependency GUIDs ({len(missing)}): {details}",
+            "error_code": "missing_non_script_dependency_guids",
+            "missing_guids": missing,
+            "source": "unitypackage_import_warning",
+        })
+        print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
     def resolve_previous(attempt, result_path):
         for issue_id, event_id, stage, error_code, missing in lookup_issues(
                 attempt["selection_id"], attempt["request_hash"]):
@@ -1339,17 +1366,9 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                     or Path(source).is_absolute() or ".." in Path(source).parts):
                     raise ValueError("Selected package does not belong to its product")
                 imports.append((source, guid, expected))
-            prior_missing = {guid for _, _, _, code, missing in lookup_issues(id_, attempt["request_hash"])
-                             if code == "missing_dependency_guids" for guid in (missing or [])}
-            if prior_missing:
-                installed_guids, _ = installed(unity)
-                if not any(guid in installed_guids or lookup_dependencies(guid) for guid in prior_missing):
-                    active.unlink()
-                    failed = True
-                    print("blocked:", id_, "不足依存が未解決です。BOOTH資産またはUnity依存を追加後に再開:",
-                          ", ".join(sorted(prior_missing)), file=sys.stderr, flush=True)
-                    continue
-            import_prefabs(booth, unity, data, imports, lookup_dependencies)
+            import_warnings = import_prefabs(booth, unity, data, imports, lookup_dependencies)
+            for warning in import_warnings:
+                record_import_warning(attempt, warning)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
             stage = "Unity Batchmode"
@@ -1405,7 +1424,13 @@ def run(booth, unity, data, lookup_dependencies, lookup_issues, lookup_update):
                 else:
                     message += f" / コマンド: {exc.cmd}"
             print("stopped:", id_, message, file=sys.stderr, flush=True)
-            details = {"error_code": "missing_dependency_guids", "missing_guids": exc.guids} if isinstance(exc, MissingDependencies) else {}
+            if isinstance(exc, MissingDependencies) and exc.warning_guids:
+                record_import_warning(attempt, {
+                    "guids": exc.warning_guids,
+                    "referenced_by": exc.warning_referenced_by,
+                })
+            details = {"error_code": "missing_script_dependency_guids", "missing_guids": exc.guids,
+                       "script_guids": exc.strict_guids} if isinstance(exc, MissingDependencies) else {}
             problem(attempt, "error", message, stage, **details)
             # Unity may have finished saving before a later process error.
             # Never discard a matching receipt or overwrite a recorded result.

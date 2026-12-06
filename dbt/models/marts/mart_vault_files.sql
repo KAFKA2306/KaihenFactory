@@ -72,20 +72,16 @@ asset_role_sections as (
     select
         ps.role_rank,
         '## ' || ps.role_label_ja || chr(10) || chr(10) ||
-        '| ID | 商品名 | パッケージ | Prefab | 前回ペア / メモ | BOOTH |' || chr(10) ||
-        '| --- | --- | ---: | ---: | --- | --- |' || chr(10) ||
+        '| ID | 商品名 | 選択状態 | パッケージ | Prefab | 対応候補数 | BOOTH |' || chr(10) ||
+        '| --- | --- | --- | ---: | ---: | ---: | --- |' || chr(10) ||
         string_agg(
             '| ' || {{ vault_code_span("coalesce(nullif(ps.product_id, ''), ps.product_key)") }} ||
             ' | ' || {{ vault_table_cell('ps.name') }} ||
+            ' | ' || {{ vault_table_cell('ps.selection_status') }} ||
             ' | ' || coalesce(ps.package_count, 0)::varchar ||
             ' | ' || ps.prefab_count::varchar ||
-            ' | ' || case
-                when ps.single_prefab is not null then '単一Prefab'
-                when ps.last_avatar is not null then '前回アバター構成あり'
-                when ps.previous_item is not null then '単一アイテム構成あり'
-                when coalesce(len(ps.known_combinations), 0) > 0 then '対応辞書 ' || len(ps.known_combinations)::varchar || '件'
-                else '-'
-            end ||
+            ' | ' || case when ps.selection_role = 'avatar' then ps.listed_outfit_count
+                else coalesce(len(ps.listed_avatar_product_ids), 0) end::varchar ||
             ' | ' || {{ vault_booth_link('ps.product_id') }} || ' |',
             chr(10) order by coalesce(ps.name, ps.product_key), ps.product_key
         ) || chr(10) || chr(10) ||
@@ -96,7 +92,9 @@ asset_role_sections as (
                     then '![thumb](' || replace(ps.image_uri, ' ', '%20') || ')' || chr(10) || chr(10)
                 else ''
             end ||
-            '- 区分: `' || coalesce(nullif(ps.selection_role, ''), 'unknown') || '`' ||
+            '- 区分: `' || coalesce(nullif(ps.selection_role, ''), 'unknown') || '` · 選択状態: ' || {{ vault_table_cell('ps.selection_status') }} ||
+            case when nullif(trim(coalesce(ps.selection_block_reason, '')), '') is not null
+                then ' — ' || {{ vault_table_cell('ps.selection_block_reason') }} else '' end ||
             case when nullif(ps.product_id, '') is not null then ' · 商品ID: `' || ps.product_id || '`' else '' end ||
             case when regexp_matches(coalesce(ps.product_id, ''), '^[0-9]+$') then ' · ' || {{ vault_booth_link('ps.product_id') }} else '' end ||
             case when ps.error_package_count > 0 then ' · ⚠️ 検査エラー ' || ps.error_package_count::varchar || '件' else '' end ||
@@ -170,10 +168,10 @@ resolved_issues as (
 ),
 upload_summary_by_state as (
     select
-        coalesce(nullif(state, ''), 'unknown') as state_label,
-        count(*) as cnt
-    from {{ ref('mart_uploads') }}
-    group by 1
+        coalesce(nullif(category, ''), '状態不明') as state_label,
+        count as cnt
+    from {{ ref('mart_overview') }}
+    where metric = 'upload_progress'
 ),
 log_items as (
     select
@@ -187,7 +185,7 @@ log_items as (
         case when nullif(stage, '') is not null then ' [' || {{ vault_table_cell('stage') }} || ']' else '' end ||
         case when nullif(upload_result, '') is not null then ' result=`' || upload_result || '`' else '' end ||
         case when nullif(resolution_result, '') is not null then ' resolution=`' || resolution_result || '`' else '' end ||
-        case when nullif(symptom, '') is not null then ' — ' || {{ vault_table_cell(vault_scrub_ids('symptom')) }} else '' end as line
+        case when nullif(symptom, '') is not null then ' — 詳細は課題台帳を参照' else '' end as line
     from {{ ref('stg_local__events') }}
     where occurred_at_epoch_ms is not null and occurred_at_epoch_ms > 0
     union all
@@ -327,8 +325,8 @@ req_page_docs as (
         '## 関連 Issue' || chr(10) || chr(10) ||
         coalesce((
             select string_agg(
-                '- `' || i.issue_id || '` **[' || i.state || ']** `' || i.stage || '` (' || coalesce(nullif(i.platform, ''), '-') || ') · 発生' || i.occurrences::varchar || '回: ' ||
-                {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom, ''), '-')")) }},
+                '- ' || case when i.event_type = 'warning' then '⚠ ' else '' end || '`' || i.issue_id || '` **[' || i.state || ']** `' || i.stage_label || '` (' || coalesce(nullif(i.platform, ''), '-') || ') · 発生' || i.occurrences::varchar || '回: ' ||
+                {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }},
                 chr(10) order by (i.state = 'open') desc, i.last_seen desc, i.issue_id
             )
             from {{ ref('mart_issues') }} i
@@ -352,10 +350,11 @@ select
     '---' || chr(10) || chr(10) ||
     '# KaihenFactory Vault' || chr(10) || chr(10) ||
     case
-        when (select count(*) from open_issues) > 0 or (select count(*) from {{ ref('mart_uploads') }} where state = 'stop') > 0 then
+        when (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open') > 0
+          or (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention') > 0 then
             '> [!warning] 要確認事項があります' || chr(10) ||
-            '> 未解決Issue **' || (select count(*) from open_issues)::varchar || '件** / 要停止(Stop)リクエスト **' ||
-            (select count(*) from {{ ref('mart_uploads') }} where state = 'stop')::varchar || '件** を確認してください。詳細は [wiki/issues](wiki/issues.md) を参照。' || chr(10) || chr(10)
+            '> 未解決Issue **' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open')::varchar || '件** / 要確認Upload **' ||
+            (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention')::varchar || '件** を確認してください。詳細は [wiki/issues](wiki/issues.md) を参照。' || chr(10) || chr(10)
         else
             '> [!tip] すべての記録済みジョブは正常です' || chr(10) ||
             '> 未解決のIssue・停止状態のリクエストはありません。[組み合わせ候補](wiki/combinations.md) から次の改変を選べます。' || chr(10) || chr(10)
@@ -366,13 +365,16 @@ select
     '| 保存済みBOOTH商品 | ' || (select count(*) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| Unityパッケージ | ' || (select coalesce(sum(package_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| 検出Prefab総数 | ' || (select coalesce(sum(prefab_count), 0) from product_stats)::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| 選択可能なアバター・衣装 | ' || (select count from {{ ref('mart_overview') }} where metric = 'product_readiness' and category = 'selectable')::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
+    '| UnityPackage / Prefab待ち | ' || (select count from {{ ref('mart_overview') }} where metric = 'product_readiness' and category = 'package_or_prefab_wait')::varchar || ' | [アセット台帳](wiki/assets.md) |' || chr(10) ||
     '| 現在リクエスト (Selection) | ' || (select count(*) from request_pages)::varchar || ' | [Wiki索引](wiki/index.md) |' || chr(10) ||
-    '| Upload記録（確認済 / 停止 / 進行・待機） | ' ||
-        (select count(*) from {{ ref('mart_uploads') }} where state in ('upload_confirmed_cau', 'upload_confirmed_manual'))::varchar || ' / ' ||
-        (select count(*) from {{ ref('mart_uploads') }} where state = 'stop')::varchar || ' / ' ||
-        (select count(*) from {{ ref('mart_uploads') }} where state not in ('upload_confirmed_cau', 'upload_confirmed_manual', 'stop'))::varchar ||
+    '| Upload記録（確認済 / 要確認 / 進行・待機） | ' ||
+        (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'confirmed')::varchar || ' / ' ||
+        (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention')::varchar || ' / ' ||
+        ((select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'pending') +
+         (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'cau_registered'))::varchar ||
         ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
-    '| Issue（未解決 / 解決済み） | ' || (select count(*) from open_issues)::varchar || ' / ' || (select count(*) from resolved_issues)::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
+    '| Issue（未解決 / 解決済み） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'open')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
     '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
     '| 未所持の無料BOOTH候補（所持アバター適合 / 全体） | ' ||
         (select count(*) from {{ ref('mart_free_candidates') }} where matched_count > 0)::varchar || ' / ' ||
@@ -382,9 +384,9 @@ select
     '## 要対応アクション' || chr(10) || chr(10) ||
     coalesce((
         select string_agg(
-            '- ❗ **`' || i.issue_id || '`** (' || i.stage || ' / ' || coalesce(nullif(i.platform, ''), '-') || ', ' || i.occurrences::varchar || '回): ' ||
+            '- ' || case when i.event_type = 'warning' then '⚠' else '❗' end || ' **`' || i.issue_id || '`** (' || i.stage_label || ' / ' || coalesce(nullif(i.platform, ''), '-') || ', ' || i.occurrences::varchar || '回): ' ||
             case when i.req_slug is not null then '[`' || i.selection_id || '`](wiki/requests/' || i.req_slug || '.md) — ' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '` — ' end ||
-            {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }},
+            {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }},
             chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
         )
         from (select * from open_issues order by occurrences desc, last_seen desc, issue_id limit 10) i
@@ -631,12 +633,12 @@ select
             '| ' || case when rp.slug is not null then '[`' || u.selection_id || '`](requests/' || rp.slug || '.md)' else '`' || coalesce(nullif(u.selection_id, ''), '-') || '`' end ||
             ' | ' || {{ vault_table_cell('u.avatar_name') }} ||
             ' | `' || coalesce(nullif(u.platform, ''), '-') || '`' ||
-            ' | `' || coalesce(nullif(u.state, ''), '-') || '`' ||
+            ' | ' || {{ vault_table_cell("coalesce(nullif(u.progress_label, ''), '状態不明')") }} ||
             ' | `' || coalesce(nullif(u.blueprint_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
             ' | ' || {{ vault_table_cell('u.stop_reason') }} || ' |',
-            chr(10) order by (u.state = 'stop') desc, u.selection_id, u.platform
+            chr(10) order by (u.state in ('stopped', 'compatibility_unconfirmed', 'output_missing')) desc, u.selection_id, u.platform
         )
         from {{ ref('mart_uploads') }} u
         left join request_pages rp on rp.selection_id = u.selection_id
@@ -702,43 +704,45 @@ select
     '## 未解決の Issue (`open`)' || chr(10) || chr(10) ||
     coalesce((
         select string_agg(
-            '### `' || i.issue_id || '` — `' || coalesce(nullif(i.stage, ''), '-') || '` / `' || coalesce(nullif(i.platform, ''), '-') || '`' || chr(10) || chr(10) ||
-            '- リクエスト: ' || case when i.req_slug is not null then '[`' || i.selection_id || '`](requests/' || i.req_slug || '.md)' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '`' end ||
+            '### ' || coalesce(nullif(i.stage_label, ''), '-') || ' / ' || coalesce(nullif(i.platform, ''), '-') || chr(10) || chr(10) ||
+            '- リクエスト: ' || case when i.req_slug is not null then '[選択記録](requests/' || i.req_slug || '.md)' else '選択記録なし' end ||
             ' · 発生回数: **' || coalesce(i.occurrences, 0)::varchar || '回**' ||
             ' · 初回/最終: `' || coalesce(nullif(i.first_seen::varchar, ''), '-') || '` 〜 `' || coalesce(nullif(i.last_seen::varchar, ''), '-') || '`' || chr(10) ||
-            '- エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '` · Target GUID: `' || coalesce(nullif(i.target_guid, ''), '-') || '`' || chr(10) ||
-            '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }} ||
-            case
-                when strpos(coalesce(i.symptom, ''), '; Missing dependency GUIDs: ') > 0 then
-                    chr(10) || '- **欠損依存GUID**:' || chr(10) ||
-                    '  - `' || replace(replace({{ vault_scrub_ids("split_part(i.symptom, '; Missing dependency GUIDs: ', 2)") }}, ', ', '`' || chr(10) || '  - `'), '; ', '`' || chr(10) || '  - `') || '`'
-                else ''
-            end || chr(10) ||
+            '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }} || chr(10) ||
+            '<details><summary>診断詳細</summary>' || chr(10) || chr(10) ||
+            '- 問題キー: `' || i.issue_id || '` · エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '` · Target GUID: `' || coalesce(nullif(i.target_guid, ''), '-') || '`' || chr(10) ||
+            '- 選択ID: `' || coalesce(nullif(i.selection_id, ''), '-') || '`' || chr(10) || chr(10) ||
+            {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_detail, ''), '診断詳細なし')")) }} || chr(10) || chr(10) ||
             case when nullif(trim(coalesce(i.cause, '')), '') is not null
                 then '- **原因**: ' || {{ vault_table_cell(vault_scrub_ids('i.cause')) }} || chr(10)
                 else '' end ||
             case when nullif(trim(coalesce(i.evidence, '')), '') is not null
                 then '- **根拠**: ' || {{ vault_table_cell(vault_scrub_ids('i.evidence')) }} || chr(10)
-                else '' end,
+                else '' end ||
+            '</details>' || chr(10),
             chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
         )
         from open_issues i
     ), '未解決の Issue はありません。') || chr(10) || chr(10) ||
     '## 解決済みの Issue (`resolved`)' || chr(10) || chr(10) ||
-    '| Issue ID | 対象 | Stage | 症状 | 解決策・根拠 | 解決日時 |' || chr(10) ||
-    '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
     coalesce((
         select string_agg(
-            '| `' || i.issue_id || '`' ||
-            ' | ' || case when i.req_slug is not null then '[`' || i.selection_id || '`](requests/' || i.req_slug || '.md)' else '`' || coalesce(nullif(i.selection_id, ''), '-') || '`' end ||
-            ' | `' || coalesce(nullif(i.stage, ''), '-') || '`' ||
-            ' | ' || {{ vault_table_cell(vault_scrub_ids("split_part(coalesce(nullif(i.symptom, ''), '-'), '; Missing dependency GUIDs: ', 1)")) }} ||
-            ' | ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.resolution, ''), '-') || case when nullif(i.evidence, '') is not null then ' (' || i.evidence || ')' else '' end")) }} ||
-            ' | ' || {{ vault_table_cell("coalesce(i.resolved_at::varchar, '-')") }} || ' |',
+            '### ' || coalesce(nullif(i.stage_label, ''), '-') || chr(10) || chr(10) ||
+            '- リクエスト: ' || case when i.req_slug is not null then '[選択記録](requests/' || i.req_slug || '.md)' else '選択記録なし' end ||
+            ' · 解決日時: `' || coalesce(i.resolved_at::varchar, '-') || '`' || chr(10) ||
+            '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }} || chr(10) ||
+            '<details><summary>解決と診断の詳細</summary>' || chr(10) || chr(10) ||
+            '- 問題キー: `' || i.issue_id || '` · エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '` · Target GUID: `' || coalesce(nullif(i.target_guid, ''), '-') || '`' || chr(10) ||
+            '- 選択ID: `' || coalesce(nullif(i.selection_id, ''), '-') || '`' || chr(10) ||
+            '- 診断: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_detail, ''), '診断詳細なし')")) }} || chr(10) ||
+            '- 原因: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.cause, ''), '-')")) }} || chr(10) ||
+            '- 対処: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.resolution, ''), '-')")) }} || chr(10) ||
+            '- 根拠: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.evidence, ''), '-')")) }} || chr(10) || chr(10) ||
+            '</details>',
             chr(10) order by i.resolved_at desc nulls last, i.issue_id
         )
         from resolved_issues i
-    ), '| - | - | - | 解決済みIssueはまだありません | - | - |') || chr(10) as content
+    ), '解決済みのIssueはまだありません。') || chr(10) as content
 
 union all
 

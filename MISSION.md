@@ -52,7 +52,8 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 | `mart_product_compatibility` | 衣装product ID × アバターproduct ID × 出典revision。根拠種別、出典URL、対象粒度を1行に保持する。商品ページ記載の関係と実際のPrefab適用結果を混ぜない |
 | `mart_combinations` | アバターproduct_key・改変元Prefab GUID（未特定ならNULL）× 選択可能なproduct_key・Prefab候補。対応根拠、適用方法、不足依存、適用可否。個々の候補をGUIで組み合わせる |
 | `mart_uploads` | 選択ID × 指定Platform。選択ID単位のPrefab生成・CAU登録結果と、Platform単位のBuild・Upload結果をstagingから結合する。入力・出力GUID、入力更新識別子、Blueprint ID、根拠を保持する |
-| `mart_issues` | 問題の識別子 × 適用範囲。エラー・クラッシュ・不具合の発生履歴、原因、対処、再発条件、解決根拠、現在の状態を1つのtableに集約する |
+| `mart_issues` | 問題の識別子 × 適用範囲。エラー・クラッシュ・不具合・警告の発生履歴、分類済みの短い症状、折りたたみ詳細、原因、対処、再発条件、解決根拠、現在の状態を1つのtableに集約する |
+| `mart_overview` | GUIとVault共通の件数・状態要約。商品分類、選択可否、改変進捗、問題・警告数を決定的に集計する |
 | `mart_vault_files` | Vaultの相対pathとUTF-8 content。1行1ファイルのビュー。Markdown本文は物理テーブルに保存しない |
 
 配布元Prefab（購入ファイルGUID）と利用者指定の改変元を区別し、Regular Prefab・Variant・衣装やギミックを含むPrefabを扱う。PrefabAssetType・継承関係と用途を混同しない。商品説明上の候補・根拠付き対応・実際の適用結果を区別する。avatars2509のModifications/records.json・Inventory・CAU結果は読み取り専用の移行元とし、GUIDと履歴を結ぶ。変換経路・各itemの入出力GUID・Profile/config・結果を保持する。
@@ -62,6 +63,8 @@ Unity情報の取得は初回・関連資産/manifest/Editor版の変更時に�
 [もちふぃった～プロファイル公開一覧](https://github.com/eringiriri/mochifitter_list/blob/18a1a389398b122855059f692bd910cf55e652df/data/profiles.json)の固定版をローカルに取得し、BOOTH商品IDと方向（衣装元は逆方向、変換先は順方向）で候補を結合する。無料配布ページを案内し、取得は本人が既存経路で行う。公開一覧の掲載や商品の保存だけでは導入・適合・変換成功と判定しない。非対応衣装の実際の変換は未実装。
 
 [egui / eframe](https://github.com/emilk/egui)のローカルGUIはUnity・Webサーバーを起動せず、[共通デザイン契約](https://github.com/KAFKA2306/kafstyler/blob/main/COMMANDS.md#共通デザインの適用)・[paperトークン](https://github.com/KAFKA2306/design/blob/main/tokens/foundation.tokens.json)に従う。日本語・キーボード操作、読込中/空/失敗/未確認の表示、検索解除と分類復帰を備える。画面操作はREADMEと[src/main.rs](src/main.rs)を正本とする。
+
+状態が変わっても操作コントロールの数と位置は固定し、使えない操作はその場で無効化する。追加・削除の可否、商品分類、進捗段階、Issue/警告・概要件数はdbtで決定し、GUIとVaultは同じmartを読む。GUIは表示・入力に専念し、状態の判定を重複実装しない。
 
 個々のPrefabに配布元の `preview.png` があればパッケージSHA-256・GUIDでローカルに再利用し、中央の候補選択に表示する。画像がなければ画像なしと明示する。YAMLから得たDescriptorの痕跡は候補の並べ替えにだけ使い、実際の型はUnityで確定する。Editorによる画像生成は未実装。
 
@@ -81,7 +84,7 @@ GUIは最後の成功カタログと予約・中断情報を読み、未取得�
 
 拡張時もorigin（manual / request / scheduled）、decision（proposed / accepted / rejected / cancelled）、platforms（windows / quest / ios）、upload_mode（new / update）、visibility、順序付きitems、参考画像・自由記述を共通入力とする。更新時はCAU設定（パスとavatarName）・確定済みBlueprint IDを指定する。remove_objectsと型付きoverrides（object_ref、property_path、value）のobject_refはtarget_scope（avatarまたはitem位置）、asset_guid、fileID、入れ子インスタンス識別子で構成し、GlobalObjectIdを解決根拠とする。
 
-候補時のみGUID未特定を許し、採用後は入力・適用方法・依存・更新先を一意に特定する。dbtで依存欠損・GUID/パス衝突・未解決Object・同一対象プロパティの異値を判定し、同値操作を統合する。外見の干渉はPreviewで扱う。採用時に内容を固定し、実行中・実行済みの変更は新IDを発行する。supersedes_selection_idで旧選択を未処理から除外し、履歴と確定済みBlueprint IDを保持する。未生成の取消はwriter.lock下でdecision=cancelledの新IDを保存し、旧選択を実行対象から外す。生成済み・部分出力・Upload履歴・中断中の対象には適用しない。変更後の成果に対応する成功根拠のみ使う。選択は原子的に保存する。
+候補時のみGUID未特定を許し、採用後は入力・適用方法・依存・更新先を一意に特定する。dbtで依存欠損・GUID/パス衝突・未解決Object・同一対象プロパティの異値を判定し、同値操作を統合する。非スクリプト参照の欠損は警告として記録して取り込みを続ける。`m_Script`欠損、GUID/パス衝突、未解決Objectは停止する。外見の干渉はPreviewで扱う。採用時に内容を固定し、実行中・実行済みの変更は新IDを発行する。supersedes_selection_idで旧選択を未処理から除外し、履歴と確定済みBlueprint IDを保持する。未生成の取消はwriter.lock下でdecision=cancelledの新IDを保存し、旧選択を実行対象から外す。生成済み・部分出力・Upload履歴・中断中の対象には適用しない。変更後の成果に対応する成功根拠のみ使う。選択は原子的に保存する。
 
 提案では選択・採用・却下・修正履歴から好みを導出する。追加購入が必要な場合は不足条件・商品・費用を示し、購入は利用者が行う。
 

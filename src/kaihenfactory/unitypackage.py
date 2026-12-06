@@ -11,6 +11,9 @@ import uuid
 from contextlib import ExitStack
 
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
+SCRIPT_GUID = re.compile(
+    rb"(?m)^\s*m_Script:\s*\{[^}\r\n]*\bguid:\s*([0-9a-fA-F]{32})\b"
+)
 META = re.compile(rb"^guid:\s*([0-9a-fA-F]{32})\s*$", re.M)
 BUILTIN = {"0" * 32, "0000000000000000e000000000000000",
            "0000000000000000f000000000000000"}
@@ -23,11 +26,26 @@ SAFE_RAW = MEDIA | {".shader"}
 
 
 class MissingDependencies(ValueError):
-    def __init__(self, missing, referenced_by):
+    def __init__(self, missing, referenced_by, strict_missing=None, warning_missing=None):
         self.guids = sorted(missing)
+        self.strict_guids = sorted(strict_missing or missing)
+        self.warning_guids = sorted(warning_missing or ())
+        self.warning_referenced_by = {
+            guid: sorted(referenced_by.get(guid, ())) for guid in self.warning_guids
+        }
         details = "; ".join(guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
                             for guid in self.guids)
-        super().__init__("Missing dependency GUIDs (" + str(len(self.guids)) + "): " + details)
+        super().__init__("Missing script dependency GUIDs (" + str(len(self.guids)) + "): " + details)
+
+
+def script_references(data):
+    return {match.decode().lower() for match in SCRIPT_GUID.findall(data)}
+
+
+def classify_missing_dependencies(missing, script_referenced):
+    missing = set(missing)
+    strict = missing & set(script_referenced)
+    return strict, missing - strict
 
 
 def no_links(path):
@@ -285,7 +303,7 @@ def member_hash(tf, member):
 
 def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
     if not selections:
-        return
+        return []
     if (unity / "Temp/UnityLockfile").exists():
         raise ValueError("Close Unity Editor first")
     with ExitStack() as stack:
@@ -380,7 +398,8 @@ def import_prefabs(booth, unity, data, selections, lookup_dependencies=None):
                   "sha256:", expected, flush=True)
             return True
 
-        import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing)
+        warnings = import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing)
+        return warnings
 
 
 def import_archives(unity, data, entries, archive_paths, selected, archives, resolve_missing=None):
@@ -389,10 +408,12 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
         staged = Path(scratch)
         yaml_hashes, implicit_folders = {}, set()
         closure, visited, queue = set(), set(), sorted(selected)
-        missing, referenced_by = set(), {}
-        def enqueue(dependencies, source):
+        missing, referenced_by, script_referenced = set(), {}, set()
+        def enqueue(dependencies, source, scripts=()):
             for dependency in sorted(dependencies):
                 referenced_by.setdefault(dependency, set()).add(source)
+                if dependency in scripts:
+                    script_referenced.add(dependency)
                 queue.append(dependency)
         while queue:
             guid = queue.pop()
@@ -419,7 +440,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                     payload = read_member(tf, asset, 128 * 1024 * 1024)
                     if not payload.startswith(b"%YAML"):
                         raise ValueError("Unsupported non-text Unity asset: " + path)
-                    enqueue(references(payload) - {guid}, path)
+                    enqueue(references(payload) - {guid}, path, script_references(payload))
                     # Reuse this payload instead of decompressing the same YAML again.
                     if guid in guids:
                         yaml_hashes[guid] = hashlib.sha256(payload).digest()
@@ -435,8 +456,13 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                     queue.append(archive_paths[key])
                 elif parent.as_posix() not in {"Assets", "."} and key not in paths:
                     implicit_folders.add(parent.as_posix())
+        warning_guids = set()
         if missing:
-            raise MissingDependencies(missing, referenced_by)
+            strict_missing, warning_guids = classify_missing_dependencies(missing, script_referenced)
+            if strict_missing:
+                raise MissingDependencies(
+                    strict_missing, referenced_by, strict_missing, warning_guids
+                )
         # An explicit folder from a supplemental package supersedes an implicit
         # folder discovered earlier in the same dependency traversal.
         implicit_folders = {path for path in implicit_folders if path.casefold() not in archive_paths}
@@ -510,3 +536,11 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
             with dest_meta.open("xb") as out:
                 out.write(meta)
         print("done" if plan else "noop", "selected prefabs", len(selected), "new assets", len(plan))
+        if warning_guids:
+            return [{
+                "guids": sorted(warning_guids),
+                "referenced_by": {
+                    guid: sorted(referenced_by.get(guid, ())) for guid in sorted(warning_guids)
+                },
+            }]
+        return []
