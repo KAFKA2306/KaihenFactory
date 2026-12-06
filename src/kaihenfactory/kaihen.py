@@ -758,7 +758,7 @@ def identity(row):
     return id_
 
 
-def job_for(row):
+def job_for(row, attempt):
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
@@ -778,9 +778,8 @@ def job_for(row):
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
-    return {"selection_id": identity(row),
-            "request_hash": request_hash(row),
-            "avatar_name": row["avatar_name"], "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
+    return {**attempt, "avatar_name": row["avatar_name"],
+            "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids}
 
 
 def completed_batch(unity, response, attempt):
@@ -850,6 +849,8 @@ def run(booth, unity, data):
                         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                         "stage": stage or attempt.get("stage", "kaihen"), "symptom": message,
                         "source": source})
+            if source is not None:
+                print("診断ログの保存先:", source, file=sys.stderr, flush=True)
     if active.exists():
         if (unity / "Temp/UnityLockfile").exists():
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
@@ -887,17 +888,12 @@ def run(booth, unity, data):
             output, cau = output_paths(id_)
             if result_path.exists():
                 result = read_json(result_path)
-                if (result.get("request_hash") != request_hash(row) or result.get("state") != "cau_registered"
+                if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "cau_registered"
                     or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
                     or not current_cau_present(unity, result)):
                     raise ValueError("Recorded output changed or missing; reconcile manually")
                 continue
-            if row.get("items") and (row.get("compatibility_confirmed") is not True
-                    or row.get("compatibility_source") not in ("manual", "previous_upload")):
-                print("stopped:", id_, "衣装の対応が未確認です。取り消して選び直してください", file=sys.stderr)
-                failed = True
-                continue
-            job = job_for(row)
+            job = job_for(row, attempt)
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
@@ -929,7 +925,7 @@ def run(booth, unity, data):
                 imports.append((source, guid, expected))
             import_prefabs(booth, unity, data, imports)
             response.unlink(missing_ok=True)
-            save(safe(data, "upload-request.json"), {**job, "attempt_id": attempt["attempt_id"]})
+            save(safe(data, "upload-request.json"), job)
             stage = "Unity Batchmode"
             attempt["stage"] = stage
             save(active, attempt)
@@ -977,8 +973,6 @@ def run(booth, unity, data):
                         message += " / Unityログ未生成（起動時の出力を参照）"
                 else:
                     message += f" / コマンド: {exc.cmd}"
-            if unity_log is not None:
-                print("診断ログの保存先:", attempt_logs(attempt), file=sys.stderr, flush=True)
             print("stopped:", id_, message, file=sys.stderr, flush=True)
             problem(attempt, "error", message, stage)
             # Unity may have finished saving before a later process error.
