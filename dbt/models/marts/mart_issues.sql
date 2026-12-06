@@ -45,6 +45,8 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
         when l.error_code = 'missing_dependency_guids'
             or strpos(lower(coalesce(l.symptom, '')), 'missing dependency guid') > 0
             then 'Prefabの依存アセットが見つかりません'
+        when strpos(lower(coalesce(l.symptom, '')), 'close unity editor first') > 0
+            then 'Unity Editorを閉じてから実行してください'
         when strpos(lower(coalesce(l.symptom, '')), 'no valid unity editor license') > 0
             or strpos(lower(coalesce(l.symptom, '')), 'license is not active') > 0
             then 'Unityライセンスが未認証です（Unity Hubで認証してください）'
