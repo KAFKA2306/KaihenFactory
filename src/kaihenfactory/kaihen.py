@@ -864,7 +864,8 @@ def job_for(row, attempt, blueprint_id=None):
             or any(p not in ("windows", "quest", "ios") for p in platforms)
             or len(set(platforms)) != len(platforms)):
         raise ValueError("Choose at least one supported platform")
-    if (row.get("visibility") != "private" or row.get("upload_mode") not in ("new", "update")
+    expected_visibility = "preserve" if row.get("upload_mode") == "update" else "private"
+    if (row.get("visibility") != expected_visibility or row.get("upload_mode") not in ("new", "update")
         or (row.get("upload_mode") == "update") != bool(blueprint_id)
         or (row.get("upload_mode") == "new" and row.get("update_from_selection_id"))
         or row.get("blueprint_id") or row.get("upload_setting_id") or row.get("overrides")
@@ -872,7 +873,7 @@ def job_for(row, attempt, blueprint_id=None):
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only)
         or any(not guid(i.get("prefab_guid")) or i.get("remove_objects") for i in items)):
-        raise ValueError("Only avatar-only or supported outfits, private CAU operation and no overrides supported")
+        raise ValueError("Only avatar-only or supported outfits, new private or existing visibility-preserving CAU operations and no overrides supported")
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
