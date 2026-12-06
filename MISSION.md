@@ -174,7 +174,7 @@ Unityの `.kaihenfactory/` には requests・results・events・knowledge・prev
 
 ### 現行実装の境界
 
-現行の対応範囲は [README](README.md#現在の対応範囲) を正本とする。自動Upload記録はCAU 0.3.12のみ。選択商品外を含む保存済みパッケージのGUID索引を既存dbtに保持し、必要なパッケージだけを開く。選択商品の候補を優先し、異なる内容の同一GUIDは停止する。公開対応表に基づく未使用衣装候補をGUIで提案する。UnityでのPrefab画像生成、足元高さの自動決定、条件指定・定期コーデ提案、VPM配布、他CAU版での自動記録は未実装。日本語フォントは端末のものを利用し、同梱しない。
+現行の対応範囲は [README](README.md#現在の対応範囲) を正本とする。自動Upload記録はCAU 0.3.12のみ。選択商品外を含む保存済みパッケージのGUID索引を既存dbtに保持し、必要なパッケージだけを開く。選択商品の候補を優先し、異なる内容の同一GUIDは停止する。UnityのPackageCacheはpackages-lock.jsonのregistry版とpackage.jsonが一意に一致したものだけ探索する。複数候補・未解決の依存を推測で採用しない。公開対応表に基づく未使用衣装候補をGUIで提案する。UnityでのPrefab画像生成、足元高さの自動決定、条件指定・定期コーデ提案、VPM配布、他CAU版での自動記録は未実装。日本語フォントは端末のものを利用し、同梱しない。
 
 現行の状態定義は [mart_uploads.sql](dbt/models/marts/mart_uploads.sql) を参照する。
 
