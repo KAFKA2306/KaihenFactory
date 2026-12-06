@@ -437,6 +437,63 @@ def public_dictionary(data):
             error_for(("avatars.parquet", "item_avatar_compatibility.parquet")))
 
 
+MOCHIFITTER_REV = "18a1a389398b122855059f692bd910cf55e652df"
+MOCHIFITTER_BLOB = "22dc97c3af6918398e2f773687998b90a0a8a5e0"
+
+
+def mochifitter_rows(db_dir):
+    """Read the public profile directory; no local identifiers leave the device."""
+    import urllib.request
+    from urllib.parse import urlsplit
+    path = safe(db_dir, "mochifitter-profiles.json")
+
+    def matches(raw):
+        return hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() == MOCHIFITTER_BLOB
+
+    def booth_id(value):
+        if not isinstance(value, str):
+            return None
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+        match = re.fullmatch(r"/(?:(?:ja|en)/)?items/([0-9]+)/?", parsed.path)
+        if (parsed.scheme != "https" or parsed.username or parsed.password
+                or not (host == "booth.pm" or host.endswith(".booth.pm")) or not match):
+            return None
+        return match.group(1)
+
+    raw = path.read_bytes() if path.is_file() else b""
+    if not matches(raw):
+        url = f"https://raw.githubusercontent.com/eringiriri/mochifitter_list/{MOCHIFITTER_REV}/data/profiles.json"
+        try:
+            with urllib.request.urlopen(url, timeout=6) as response:
+                raw = response.read(8_000_001)
+            if len(raw) > 8_000_000 or not matches(raw):
+                raise ValueError("Public MochiFitter directory content does not match its pinned revision")
+            write_atomic(path, raw)
+        except (OSError, ValueError) as exc:
+            return [], str(exc)
+    profiles = json.loads(raw)["profiles"]
+    rows = []
+    for profile in profiles:
+        avatar_id = booth_id(profile.get("avatarNameUrl"))
+        download_id = booth_id(profile.get("downloadLocation"))
+        if avatar_id is None or not (profile.get("forwardSupport") is True or profile.get("reverseSupport") is True):
+            continue
+        rows.append({
+            "avatar_product_id": avatar_id,
+            "profile_id": str(profile["id"]),
+            "profile_version": str(profile.get("profileVersion") or ""),
+            "download_product_id": download_id,
+            "download_url": f"https://booth.pm/ja/items/{download_id}" if download_id else None,
+            "free": profile.get("pricing") == "無料" and str(profile.get("price")) == "0",
+            "official": profile.get("official") is True,
+            "forward": profile.get("forwardSupport") is True,
+            "reverse": profile.get("reverseSupport") is True,
+            "source": f"https://github.com/eringiriri/mochifitter_list/blob/{MOCHIFITTER_REV}/data/profiles.json",
+        })
+    return rows, None
+
+
 def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
@@ -516,11 +573,16 @@ def refresh_locked(booth, unity, data, db_dir, target):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             dictionary_job = pool.submit(public_dictionary, db_dir)
+            profile_job = pool.submit(mochifitter_rows, db_dir)
             history_job = pool.submit(extract_history)
             product_hash = extract("products", product_rows(booth, sources))
             print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
             source_hashes = [product_hash, *history_job.result()]
             dictionary, dictionary_error, compatibility_error = dictionary_job.result()
+            profiles, profile_error = profile_job.result()
+            source_hashes.append(extract("mochifitter_profiles", profiles))
+            if profile_error:
+                print("MochiFitter公開一覧の取得失敗: " + profile_error, file=sys.stderr)
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -553,7 +615,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         import duckdb
         with duckdb.connect(str(db_path)) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
-                       "compatibility_error": compatibility_error,
+                       "compatibility_error": compatibility_error, "profile_error": profile_error,
                        "duckdb_path": str(db_path), "vault_path": str(target)}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
