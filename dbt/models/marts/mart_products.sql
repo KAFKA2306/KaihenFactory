@@ -24,6 +24,17 @@ with dictionary_roles as (
     select distinct p.product_key, p.source, p.sha256, prefab.guid
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
+), prefab_counts as (
+    select product_key, count(*) as selectable_prefab_count
+    from current_prefabs
+    group by product_key
+), listed_outfit_counts as (
+    select c.avatar_product_id, count(distinct outfit.product_key) as listed_outfit_count
+    from {{ ref('mart_product_compatibility') }} c
+    join {{ ref('stg_booth__products') }} outfit on outfit.product_id = c.outfit_product_id
+    join prefab_counts ready on ready.product_key = outfit.product_key and ready.selectable_prefab_count > 0
+    where starts_with(outfit.product_key, 'local:') and outfit.saved is true
+    group by c.avatar_product_id
 ), latest_request as (
     select r.*
     from {{ ref('stg_local__requests') }} r
@@ -78,7 +89,7 @@ with dictionary_roles as (
 ), preferred as (
     select product_key, role, case when count(*) = 1 then first(struct_pack(guid := guid, source := source, sha256 := sha256)) end as binding
     from current_bindings group by product_key, role
-)
+), product_base as (
 select p.* exclude (packages), a.binding as previous_avatar, i.binding as previous_item,
        u.binding as single_prefab, c.bindings as known_combinations, recent.binding as last_avatar,
        coalesce(d.roles, []) as dictionary_roles,
@@ -111,4 +122,39 @@ where not (
           and owned.product_id = p.product_id
           and owned.purchased is true
     )
+)), readiness as (
+    select p.*, coalesce(pc.selectable_prefab_count, 0) as selectable_prefab_count,
+        coalesce(loc.listed_outfit_count, 0) as listed_outfit_count
+    from product_base p
+    left join prefab_counts pc using (product_key)
+    left join listed_outfit_counts loc on loc.avatar_product_id = p.product_id
+), actions as (
+    select *,
+        case
+            when selection_role = 'avatar' then 'select_avatar'
+            when selection_role in ('clothing', 'hair', 'accessory', 'item') then 'toggle_item'
+            else 'none'
+        end as selection_action,
+        selection_role = 'avatar' and selectable_prefab_count > 0 as can_select_avatar,
+        selection_role in ('clothing', 'hair', 'accessory', 'item') and selectable_prefab_count > 0 as can_add_item,
+        true as can_remove_item
+    from readiness
 )
+select *,
+    case
+        when selection_role = 'unknown' then '商品分類を確認してください'
+        when selection_action = 'none' then '改変対象外です'
+        when selectable_prefab_count = 0 and package_count = 0 then 'UnityPackageがありません'
+        when selectable_prefab_count = 0 then '選択できるPrefabがありません'
+        else null
+    end as selection_block_reason,
+    case
+        when selection_role = 'unknown' then '分類要確認'
+        when selection_action = 'none' then '対象外'
+        when selectable_prefab_count = 0 then 'Prefabなし'
+        when len(listed_avatar_product_ids) > 0 then '商品ページ対応あり'
+        when previous_avatar is not null or previous_item is not null or last_avatar is not null then '過去使用'
+        when single_prefab is not null then 'Prefab一件'
+        else '適合未確認'
+    end as selection_status
+from actions
