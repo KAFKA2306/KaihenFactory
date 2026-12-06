@@ -177,19 +177,32 @@ def inspect_archive(tf, *, retain_meta=True):
 
 
 def list_prefabs(package, preview_dir=None, asset_index=None):
-    previews = set()
+    previews, hints = set(), {}
     with tarfile.open(package, "r:gz") as tf:
         entries, _, prefabs = inspect_archive(tf, retain_meta=False)
         if asset_index is not None:
             asset_index.extend({"guid": guid, "path": entry[0]} for guid, entry in sorted(entries.items()))
-        if preview_dir is not None:
-            for member in tf.getmembers():
-                name = member.name.lower()
-                if not name.endswith("/preview.png") or name.split("/")[0] not in prefabs:
-                    continue
+        for member in tf.getmembers():
+            guid, _, name = member.name.lower().partition("/")
+            if guid not in prefabs:
+                continue
+            if name == "asset" and member.size <= 16 * 1024 * 1024:
+                payload = read_member(tf, member)
+                if payload.startswith(b"%YAML"):
+                    # A serialized descriptor is only a candidate hint. Unity
+                    # resolves inherited/stripped components and actual SDK types.
+                    for block in re.split(rb"(?m)^--- !u!", payload):
+                        if not block.startswith(b"114 "):
+                            continue
+                        if (re.search(rb"(?m)^  m_EditorClassIdentifier: .*VRCAvatarDescriptor\s*$", block)
+                                or (re.search(rb"(?m)^  ViewPosition:", block)
+                                    and re.search(rb"(?m)^  baseAnimationLayers:", block)
+                                    and re.search(rb"(?m)^  specialAnimationLayers:", block))):
+                            hints[guid] = "descriptor_candidate"
+                            break
+            if name == "preview.png" and preview_dir is not None:
                 if member.size > 4 * 1024 * 1024:
                     continue
-                guid = name.split("/")[0]
                 raw = read_member(tf, member, 4 * 1024 * 1024)
                 # Bound decoded image dimensions as well as the archived byte size.
                 if (len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
@@ -207,7 +220,8 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
                     if temporary is not None:
                         temporary.unlink(missing_ok=True)
                 previews.add(guid)
-    return [{"guid": guid, "path": path, "preview_png": guid in previews}
+    return [{"guid": guid, "path": path, "preview_png": guid in previews,
+             "role_hint": hints.get(guid, "unknown")}
             for guid, path in sorted(prefabs.items(), key=lambda x: x[1])]
 
 
