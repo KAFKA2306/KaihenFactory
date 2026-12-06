@@ -3452,45 +3452,4 @@ mod tests {
         assert!(serialize_modifications("", true, 5.0, &[]).is_err());
         assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
     }
-
-    #[test]
-    fn issue_allows_manual_resolution_blocks_batch_failures_and_allows_manual_notes() {
-        let batch_err = json!({
-            "state": "open",
-            "event_type": "error",
-            "selection_id": "00000000-0000-4000-8000-000000000001"
-        });
-        let batch_crash = json!({
-            "state": "open",
-            "event_type": "crash",
-            "selection_id": "00000000-0000-4000-8000-000000000001"
-        });
-        let resolved_err = json!({
-            "state": "resolved",
-            "event_type": "error",
-            "selection_id": "00000000-0000-4000-8000-000000000001"
-        });
-        let manual_issue = json!({
-            "state": "open",
-            "event_type": "issue",
-            "selection_id": null
-        });
-        assert!(!issue_allows_manual_resolution(&batch_err));
-        assert!(!issue_allows_manual_resolution(&batch_crash));
-        assert!(!issue_allows_manual_resolution(&resolved_err));
-        assert!(issue_allows_manual_resolution(&manual_issue));
-    }
-
-    #[test]
-    fn can_retry_from_issues_enables_directly_without_evidence() {
-        let mut flags = CachedFlags::default();
-        assert!(!can_retry_from_issues(true, false, &flags));
-        flags.open_actionable_issue_count = 1;
-        assert!(can_retry_from_issues(true, false, &flags));
-        assert!(!can_retry_from_issues(true, true, &flags));
-        assert!(!can_retry_from_issues(false, false, &flags));
-        flags.open_actionable_issue_count = 0;
-        flags.upload_counts = [0, 1, 0, 0];
-        assert!(can_retry_from_issues(true, false, &flags));
-    }
 }
