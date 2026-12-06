@@ -18,6 +18,7 @@ YAML = {".prefab", ".mat", ".asset", ".anim", ".controller", ".overridecontrolle
         ".mask", ".playable", ".physicmaterial", ".physicsmaterial2d"}
 MEDIA = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".bmp", ".tif",
          ".tiff", ".fbx", ".obj", ".wav", ".ogg", ".mp3"}
+SAFE_RAW = MEDIA | {".shader"}
 
 
 class MissingDependencies(ValueError):
@@ -388,7 +389,7 @@ def import_archives(unity, data, entries, archive_paths, selected, archives, res
                         with (staged / guid).open("xb") as out:
                             out.write(payload)
                     del payload
-                elif suffix not in MEDIA:
+                elif suffix not in SAFE_RAW:
                     raise ValueError("Manual import required for asset type: " + path)
             for parent in Path(path).parents:
                 key = parent.as_posix().casefold()
