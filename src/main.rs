@@ -647,7 +647,7 @@ impl App {
         let request = json!({
             "selection_id": id, "origin": "manual", "avatar_product_key": avatar,
             "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid), "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()), "items": items, "avatar_name": name,
-            "platforms": platforms, "visibility": "private",
+            "platforms": platforms, "visibility": if self.update_target.is_some() { "preserve" } else { "private" },
             "upload_mode": if self.update_target.is_some() { "update" } else { "new" },
             "update_from_selection_id": self.update_target,
             "upload_setting_id": null, "blueprint_id": null, "overrides": [],
@@ -900,7 +900,7 @@ impl eframe::App for App {
                 if let Some(id) = self.update_target.as_deref() {
                     if self.catalog.update_targets.iter().any(|r| r["selection_id"].as_str() == Some(id)
                         && r["avatar_product_key"].as_str() == self.avatar.as_deref()) {
-                        ui.label("CAUで開始すると既存アバターを更新します。Unityで対象を確認してください。");
+                        ui.label("CAUで開始すると既存アバターを更新します。公開状態は変更しません。UnityとContent Managerで対象を確認してください。");
                     } else {
                         ui.label("更新先が変更されたか、他の予約が存在します。登録方法を選び直してください。");
                     }
