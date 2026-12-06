@@ -91,7 +91,7 @@ if ($LASTEXITCODE -eq 0) { mise run }
 
 ## 3. 衣装を追加する
 
-BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。選択中のアバターに合う未所持の¥0アイテムは[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)公開カタログのSHA-256差分キャッシュから抽出され、GUIおよびVaultの `wiki/combinations.md` で確認できます（BOOTH Free Downloader 等を任意で `config.json` の `free_downloader_exe` に設定して起動することもできます）。また「もちふぃった～プロファイル」には方向別の公開候補と無料配布先が表示されます。取得・導入・実際の変換は利用者が別の操作で行います。
+BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。選択中のアバターに合う未所持の¥0アイテムは[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)公開カタログのSHA-256差分キャッシュから抽出され、GUIおよびVaultの `wiki/combinations.md` で確認できます。無料アバター候補もアバター未選択時に表示します。「もちふぃった～プロファイル」には方向別の公開候補と無料配布先が表示されます。取得・導入・実際の変換は公式BOOTH Library Managerで行ってください。
 
 ## 4. コーデを選んで改変する
 

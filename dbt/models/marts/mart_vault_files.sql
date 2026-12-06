@@ -570,7 +570,7 @@ select
     ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | - | - |') || chr(10) || chr(10) ||
     '## 4. 未所持の無料対応 BOOTH 候補 (`boothitemmanager` 上位40件)' || chr(10) || chr(10) ||
     '> [!note] 導入手順' || chr(10) ||
-    '> KaihenFactory 自体は自動ダウンロードを行いません。気になる無料アイテムは BOOTH で確認し、利用者の操作または BOOTH Free Downloader 経由で BOOTH Library Manager へ取り込んだあと「カタログ更新」を実行してください。' || chr(10) || chr(10) ||
+    '> KaihenFactory は自動ダウンロードを行いません。無料アイテムを BOOTH で確認し、公式 BOOTH Library Manager の「無料ダウンロード履歴」から取り込んだあと「カタログ更新」を実行してください。' || chr(10) || chr(10) ||
     '| 区分 | 商品タイトル | 適合する所持アバター | Quest | いいね | 作者 | BOOTH |' || chr(10) ||
     '| --- | --- | --- | --- | ---: | --- | --- |' || chr(10) ||
     coalesce((
@@ -586,9 +586,13 @@ select
                     then '[BOOTH](' || replace(fc.booth_url, ' ', '%20') || ')'
                 else {{ vault_booth_link('fc.product_id') }}
             end || ' |',
-            chr(10) order by (fc.matched_count > 0) desc, fc.matched_count desc, fc.like_count desc, fc.product_id asc
+            chr(10) order by fc.discovery_priority, fc.matched_count desc, fc.like_count desc, fc.product_id asc
         )
-        from (select * from {{ ref('mart_free_candidates') }} limit 40) fc
+        from (
+            select * from {{ ref('mart_free_candidates') }}
+            order by discovery_priority, matched_count desc, like_count desc, product_id asc
+            limit 40
+        ) fc
     ), '| - | 無料BOOTH候補は未取得または該当なしです | - | - | 0 | - | - |') || chr(10) as content
 
 union all
@@ -800,7 +804,7 @@ select
     '- **所持資産間の対応探索**: VRCatalogue辞書・過去の利用済み履歴・パッケージ内対応表記を組み合わせて、まだ組んでいない所持アイテム候補を [組み合わせ探索](../combinations.md) に出力します。' || chr(10) ||
     '- **MochiFitter プロファイル一覧**: `MochiFitter_Profiles` キャッシュから対象アバターの変換プロファイル有無・配布元・公式区分を表示します（プロファイルの自動ダウンロードや変換実行自体は現在手動・別工程です）。' || chr(10) ||
     '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
-    '- **BOOTH 無料配布・自動DLとの棲み分け**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager および利用者操作ツール（BOOTH Free Downloader 等）に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
+    '- **BOOTH 無料配布**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
 
 union all
 

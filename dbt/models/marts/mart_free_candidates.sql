@@ -50,6 +50,16 @@ select
     f.title,
     f.category,
     f.selection_role,
+    case
+        when f.selection_role = 'avatar' then 'free_avatar'
+        when coalesce(len(m.matched_avatar_keys), 0) > 0 then 'matched_owned_avatar'
+        else 'general'
+    end as discovery_class,
+    case
+        when f.selection_role = 'avatar' then 0
+        when coalesce(len(m.matched_avatar_keys), 0) > 0 then 1
+        else 2
+    end as discovery_priority,
     coalesce(f.like_count, 0) as like_count,
     coalesce(f.quest_compatible, false) as quest_compatible,
     coalesce(f.compatible_avatars, []) as compatible_avatars,
@@ -67,7 +77,7 @@ where not exists (
     where p.saved is true and p.product_id = f.product_id
 )
 order by
-    (coalesce(len(m.matched_avatar_keys), 0) > 0) desc,
+    discovery_priority,
     coalesce(len(m.matched_avatar_keys), 0) desc,
     coalesce(f.like_count, 0) desc,
     f.product_id asc
