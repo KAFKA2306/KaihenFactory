@@ -620,7 +620,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
                     image_uri, package_count,
-                    list_transform(packages, pkg -> struct_pack(
+                    list_transform(packages, lambda pkg: struct_pack(
                         package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256,
                         prefabs := pkg.prefabs, inspection_error := pkg.inspection_error)) as packages,
                     previous_avatar, last_avatar, previous_item,
