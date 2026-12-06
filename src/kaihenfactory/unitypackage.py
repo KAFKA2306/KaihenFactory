@@ -237,14 +237,20 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
     with tempfile.TemporaryDirectory(dir=data, prefix="import-") as scratch:
         staged = Path(scratch)
         yaml_hashes, implicit_folders = {}, set()
-        closure, queue = set(), sorted(selected)
+        closure, visited, queue = set(), set(), sorted(selected)
+        missing, referenced_by = set(), {}
+        def enqueue(dependencies, source):
+            for dependency in sorted(dependencies):
+                referenced_by.setdefault(dependency, set()).add(source)
+                queue.append(dependency)
         while queue:
             guid = queue.pop()
-            if guid in closure:
+            if guid in visited:
                 continue
+            visited.add(guid)
             if guid not in entries:
                 if guid not in guids:
-                    raise ValueError("Missing dependency GUID: " + guid)
+                    missing.add(guid)
                 continue
             closure.add(guid)
             path, meta, asset, tf = entries[guid]
@@ -253,14 +259,14 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
                 if guid in selected:
                     raise ValueError("Selected prefab is not an Assets prefab")
                 continue
-            queue.extend(references(meta) - {guid})
+            enqueue(references(meta) - {guid}, path + ".meta")
             if asset:
                 suffix = Path(path).suffix.lower()
                 if suffix in YAML:
                     payload = read_member(tf, asset, 128 * 1024 * 1024)
                     if not payload.startswith(b"%YAML"):
                         raise ValueError("Unsupported non-text Unity asset: " + path)
-                    queue.extend(references(payload) - {guid})
+                    enqueue(references(payload) - {guid}, path)
                     # Reuse this payload instead of decompressing the same YAML again.
                     if guid in guids:
                         yaml_hashes[guid] = hashlib.sha256(payload).digest()
@@ -276,6 +282,11 @@ def import_archives(unity, data, entries, archive_paths, selected, archives):
                     queue.append(archive_paths[key])
                 elif parent.as_posix() not in {"Assets", "."} and key not in paths:
                     implicit_folders.add(parent.as_posix())
+        if missing:
+            details = "; ".join(
+                guid + " <- " + ", ".join(sorted(referenced_by.get(guid, ())))
+                for guid in sorted(missing))
+            raise ValueError("Missing dependency GUIDs (" + str(len(missing)) + "): " + details)
         plan = []
         # Read asset payloads in archive order; commit directories before children.
         # Sorting by destination during extraction forces gzip to seek backwards.
