@@ -494,7 +494,7 @@ def mochifitter_rows(db_dir):
     return rows, None
 
 
-def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error):
+def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -504,7 +504,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error],
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
 
@@ -596,7 +596,7 @@ def refresh_locked(booth, unity, data, db_dir, target):
         os.environ["DBT_TARGET_PATH"] = str(safe(db_dir, "target"))
         os.environ["DBT_LOG_PATH"] = str(safe(db_dir, "logs"))
         catalog_path = safe(data, "catalog.json")
-        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error)
+        fingerprint = sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error)
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
@@ -626,6 +626,12 @@ def refresh_locked(booth, unity, data, db_dir, target):
                     previous_avatar, last_avatar, previous_item,
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
+                ("mochifitter_profiles", """select m.*, exists (
+                    select 1 from main.mart_products p
+                    where p.product_id = m.download_product_id and p.saved is true
+                      and starts_with(p.product_key, 'local:')) as product_saved
+                    from main.stg_mochifitter__profiles m
+                    order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"""),
                 ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
                 ("issues", """select issue_id, state, stage, symptom, occurrences, resolution, last_event_id, occurrence_source
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
