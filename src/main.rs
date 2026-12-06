@@ -808,7 +808,7 @@ impl eframe::App for App {
             if issues > 0 { ui.label(format!("未解決の問題 {issues}件（改変予約とは別）")); }
         });
         egui::SidePanel::left("selection-tools")
-            .default_width(340.0).min_width(260.0).max_width(440.0).resizable(true)
+            .default_width(290.0).min_width(220.0).max_width(360.0).resizable(true)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("selection-tools-scroll").show(ui, |ui| {
             ui.add_enabled_ui(self.child.is_none() && self.retry_at.is_none() && !self.config_error, |ui| {
@@ -874,7 +874,6 @@ impl eframe::App for App {
                         Err(e) => self.status = e,
                     }
                 }
-                if let Some(key) = self.avatar.clone() { self.choose_package_prefab(ui, &key, true); }
                 for key in self.items.clone() {
                     let name = self.catalog.products.iter().find(|p| p.product_key == key)
                         .map(|p| p.name.as_str()).unwrap_or(&key);
@@ -895,7 +894,6 @@ impl eframe::App for App {
                             Err(e) => self.status = e,
                         }
                     }
-                    self.choose_package_prefab(ui, &key, false);
                 }
                 let avatar_only = self.items.is_empty();
                 if avatar_only {
@@ -910,7 +908,7 @@ impl eframe::App for App {
                     let missing = usize::from(!avatar_selected)
                         + self.items.iter().filter(|key| !self.selections.contains_key(*key)).count();
                     if missing > 0 {
-                        ui.label(format!("未選択のPrefabが{missing}件あります。上の候補から選んでください。"));
+                        ui.label(format!("未選択のPrefabが{missing}件あります。中央の候補から選んでください。"));
                     } else {
                         ui.label("商品ページで対応が記載されていても、別アバター用のPrefabは選ばないでください。");
                     }
@@ -1022,7 +1020,7 @@ impl eframe::App for App {
 
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::SidePanel::right("product-catalog").default_width(340.0).min_width(250.0).max_width(420.0).resizable(true).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.hyperlink_to("BOOTHライブラリを開く", "https://booth.pm/library");
                 ui.hyperlink_to("無料ダウンロード履歴", "https://accounts.booth.pm/library/free_downloads");
@@ -1032,8 +1030,8 @@ impl eframe::App for App {
                     .on_hover_text("Free Downloader（任意）の作者資料を開く。配布先は未確認です。");
             });
             ui.separator();
+            ui.label("商品検索");
             ui.horizontal(|ui| {
-                ui.label("商品検索");
                 let clear_width = if self.search.is_empty() { 0.0 } else { 64.0 };
                 ui.add(egui::TextEdit::singleline(&mut self.search)
                     .hint_text("商品名・カテゴリ・ID")
@@ -1152,6 +1150,22 @@ impl eframe::App for App {
                 }
             });
             if products_changed { self.reuse_known_combination(); }
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Prefabを選ぶ");
+            if self.avatar.is_none() {
+                ui.label("右の商品一覧からアバターを選ぶと候補が表示されます。");
+            }
+            egui::ScrollArea::vertical().id_salt("prefab-candidates").show(ui, |ui| {
+                ui.add_enabled_ui(self.ready && self.child.is_none() && self.retry_at.is_none(), |ui| {
+                    if let Some(key) = self.avatar.clone() {
+                        self.choose_package_prefab(ui, &key, true);
+                    }
+                    for key in self.items.clone() {
+                        self.choose_package_prefab(ui, &key, false);
+                    }
+                });
+            });
         });
     }
 }
