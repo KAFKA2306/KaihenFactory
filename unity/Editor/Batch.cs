@@ -22,6 +22,8 @@ namespace KaihenFactory {
         [Serializable] public class Result {
             public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
             public string output_sha256, output_meta_sha256, setting_sha256, setting_meta_sha256;
+            public string requested_blueprint_id;
+            public string[] platforms;
         }
         static GameObject Prefab(string guid) {
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -58,7 +60,7 @@ namespace KaihenFactory {
         sealed class ObservedUpload {
             public object progress;
             public int index, errors;
-            public string settingPath, requestHash, prefabGuid, fingerprint, platform;
+            public string settingPath, requestHash, prefabGuid, fingerprint, platform, blueprintId;
             public DependencyFile[] dependencies;
         }
         static ObservedUpload observed;
@@ -150,7 +152,15 @@ namespace KaihenFactory {
                 setting.avatarDescriptor == null ||
                 setting.avatarDescriptor.TryResolve() != Components(prefab, DescriptorType).Single())
                 throw new InvalidOperationException("CAU setting and saved output do not match");
-            return (result, prefab, Components(prefab, PipelineType).Single(), root, path, dir);
+            var pipeline = Components(prefab, PipelineType).Single();
+            var requestedPlatforms = result.platforms ?? new[] { "windows" };
+            var enabledPlatforms = new[] { "windows", "quest", "ios" }.Where(p => PlatformEnabled(setting, p));
+            if (!new System.Collections.Generic.HashSet<string>(requestedPlatforms).SetEquals(enabledPlatforms))
+                throw new InvalidOperationException("CAU enabled platforms differ from the saved request");
+            var blueprint = new SerializedObject(pipeline).FindProperty("blueprintId")?.stringValue;
+            if (!string.IsNullOrEmpty(result.requested_blueprint_id) && blueprint != result.requested_blueprint_id)
+                throw new InvalidOperationException("Update target Blueprint ID changed");
+            return (result, prefab, pipeline, root, path, dir);
         }
         static string Fingerprint(AvatarUploadSetting setting, GameObject prefab, Component pipeline, bool allowDirtyPipeline) {
             var text = new StringBuilder();
@@ -244,6 +254,7 @@ namespace KaihenFactory {
                     progress = progress, index = (int)ProgressField(progress, "uploadingAvatarIndex"),
                     errors = ErrorCount(progress), platform = platform, settingPath = input.result.upload_setting_id,
                     requestHash = input.result.request_hash, prefabGuid = input.result.output_prefab_guid,
+                    blueprintId = new SerializedObject(input.pipeline).FindProperty("blueprintId")?.stringValue,
                     fingerprint = Fingerprint(setting, input.prefab, input.pipeline, false),
                     dependencies = Dependencies(input.root, input.path, input.result.upload_setting_id)
                 };
@@ -262,6 +273,7 @@ namespace KaihenFactory {
                 var input = ResolveUpload(setting);
                 if (input.result.upload_setting_id != start.settingPath || input.result.request_hash != start.requestHash ||
                     input.result.output_prefab_guid != start.prefabGuid ||
+                    (!string.IsNullOrEmpty(start.blueprintId) && new SerializedObject(input.pipeline).FindProperty("blueprintId")?.stringValue != start.blueprintId) ||
                     Fingerprint(setting, input.prefab, input.pipeline, true) != start.fingerprint)
                     throw new InvalidOperationException("Upload input changed");
                 // CAU assigns the Blueprint ID to the prefab during its upload.
@@ -568,6 +580,7 @@ namespace KaihenFactory {
                 var result = new Result { selection_id = job.selection_id, request_hash = job.request_hash,
                     attempt_id = job.attempt_id,
                     output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
+                    requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
                     upload_setting_id = cau, state = "cau_registered",
                     output_sha256 = FileSha256(output), output_meta_sha256 = FileSha256(output + ".meta"),
                     setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta") };
