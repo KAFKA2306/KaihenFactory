@@ -805,7 +805,8 @@ select
     '# MochiFitter プロファイルと対応探索の境界' || chr(10) || chr(10) ||
     '[トップ](../../index.md) · [Wiki索引](../index.md) · [組み合わせ探索](../combinations.md) · [アセット台帳](../assets.md)' || chr(10) || chr(10) ||
     '## 対応確認と未活用探索' || chr(10) || chr(10) ||
-    '- **所持資産間の対応探索**: VRCatalogue辞書・過去の利用済み履歴・パッケージ内対応表記を組み合わせて、まだ組んでいない所持アイテム候補を [組み合わせ探索](../combinations.md) に出力します。' || chr(10) ||
+    '- **公開対応表**: [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data) の固定版（2026-10-31、CC BY 4.0）から商品ID同士の関係を取得します。`verified` は商品掲載との一致確認を表し、BOOTH/pixivの保証やUnity上のPrefab適用確認ではありません。根拠種別・出典・revisionを `mart_product_compatibility` に保存します。' || chr(10) ||
+    '- **所持資産間の対応探索**: 公開対応表とローカルの改変・CAU登録・Upload確認履歴を分けて [組み合わせ探索](../combinations.md) に表示します。履歴はパッケージSHA-256・Prefab GUIDで対象を特定しますが、処理履歴やUpload成功は見た目の適合を独立に実証するものではありません。実行前の確認は利用者による確認として別に記録します。' || chr(10) ||
     '- **MochiFitter プロファイル一覧**: `MochiFitter_Profiles` キャッシュから対象アバターの変換プロファイル有無・配布元・公式区分を表示します（プロファイルの自動ダウンロードや変換実行自体は現在手動・別工程です）。' || chr(10) ||
     '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
     '- **BOOTH 無料配布**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content

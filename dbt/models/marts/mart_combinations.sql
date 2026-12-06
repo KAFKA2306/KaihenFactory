@@ -6,7 +6,12 @@ with used_pairs as (
     where u.state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual', 'upload_review_required')
 ), listed as (
     select a.product_key as avatar_product_key, i.product_key as item_product_key,
-        c.relation_scope, c.evidence_type, c.evidence_type as evidence, c.evidence_source,
+        c.relation_scope, c.evidence_type,
+        case c.evidence_type
+            when 'verified_listing_match' then 'VRCatalogue公開データ: 商品掲載との一致確認（Unity適用未確認）'
+            else c.evidence_type
+        end as evidence,
+        c.evidence_source,
         c.source_record_url, c.source_revision,
         c.outfit_listing_url, c.avatar_listing_url,
         pkg.source as item_package_source, pkg.sha256 as item_package_sha256,

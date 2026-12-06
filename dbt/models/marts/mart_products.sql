@@ -152,7 +152,7 @@ select *,
         when selection_role = 'unknown' then '分類要確認'
         when selection_action = 'none' then '対象外'
         when selectable_prefab_count = 0 then 'Prefabなし'
-        when len(listed_avatar_product_ids) > 0 then '商品ページ対応あり'
+        when len(listed_avatar_product_ids) > 0 then '公開対応表に記載'
         when previous_avatar is not null or previous_item is not null or last_avatar is not null then '過去使用'
         when single_prefab is not null then 'Prefab一件'
         else '適合未確認'
