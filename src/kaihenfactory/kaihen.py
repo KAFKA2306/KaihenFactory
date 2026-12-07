@@ -469,13 +469,25 @@ def mochifitter_rows(db_dir):
     def booth_id(value):
         if not isinstance(value, str):
             return None
-        parsed = urlsplit(value)
+        parsed = urlsplit(value.strip())
         host = parsed.hostname or ""
         match = re.fullmatch(r"/(?:(?:ja|en)/)?items/([0-9]+)/?", parsed.path)
         if (parsed.scheme != "https" or parsed.username or parsed.password
                 or not (host == "booth.pm" or host.endswith(".booth.pm")) or not match):
             return None
         return match.group(1)
+
+    def external_https_url(value):
+        if not isinstance(value, str):
+            return None, None
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            return None, None
+        parsed = urlsplit(cleaned)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or parsed.username or parsed.password or not host or "." not in host:
+            return None, None
+        return cleaned, host
 
     raw = path.read_bytes() if path.is_file() else b""
     if not matches(raw):
@@ -492,16 +504,28 @@ def mochifitter_rows(db_dir):
     rows = []
     for profile in profiles:
         avatar_id = booth_id(profile.get("avatarNameUrl"))
-        download_id = booth_id(profile.get("downloadLocation"))
+        raw_dl = profile.get("downloadLocation")
+        download_id = booth_id(raw_dl)
+        if download_id:
+            download_url = f"https://booth.pm/ja/items/{download_id}"
+            download_host = "booth.pm"
+            url_kind = "booth"
+        else:
+            download_url, download_host = external_https_url(raw_dl)
+            url_kind = "external" if download_url else "none"
         if avatar_id is None or not (profile.get("forwardSupport") is True or profile.get("reverseSupport") is True):
             continue
+        avatar_name = str(profile.get("avatarName") or "")
         rows.append({
             "avatar_product_id": avatar_id,
-            "avatar_name": str(profile.get("avatarName") or ""),
+            "avatar_name": avatar_name,
+            "avatar_name_key": _norm_char_key(avatar_name),
             "profile_id": str(profile["id"]),
             "profile_version": str(profile.get("profileVersion") or ""),
             "download_product_id": download_id,
-            "download_url": f"https://booth.pm/ja/items/{download_id}" if download_id else None,
+            "download_url": download_url,
+            "download_host": download_host,
+            "url_kind": url_kind,
             "free": profile.get("pricing") == "無料" and str(profile.get("price")) == "0",
             "official": profile.get("official") is True,
             "forward": profile.get("forwardSupport") is True,
@@ -509,6 +533,101 @@ def mochifitter_rows(db_dir):
             "source": f"https://github.com/eringiriri/mochifitter_list/blob/{MOCHIFITTER_REV}/data/profiles.json",
         })
     return rows, None
+
+
+def local_mochifitter_configs(unity):
+    """Index installed MochiFitter Editor JSON configs locally without storing absolute host paths."""
+    editor_dir = safe(unity, "Assets/OutfitRetargetingSystem/Editor")
+    if not editor_dir.is_dir() or not no_links(editor_dir):
+        return []
+    rows = []
+    for p in sorted(editor_dir.glob("*.json")):
+        if not no_links(p) or not p.is_file():
+            continue
+        stem = p.stem
+        low = stem.lower()
+        is_temp = low.endswith("_temp")
+        clean = stem[:-5] if is_temp else stem
+        low_clean = clean.lower()
+        config_kind = None
+        src_key = None
+        dst_key = None
+        if low_clean.startswith("config_"):
+            pair = clean[len("config_"):]
+            # Handle upstream typo e.g. config_templatel2beryl.json -> template -> beryl
+            if pair.lower().startswith("templatel2"):
+                pair = "template2" + pair[len("templatel2"):]
+            if "2template" in pair.lower():
+                idx = pair.lower().find("2template")
+                src_raw = pair[:idx]
+                src_key = _norm_char_key(src_raw)
+                dst_key = "template"
+                config_kind = "to_template"
+            elif "template2" in pair.lower():
+                idx = pair.lower().find("template2")
+                dst_raw = pair[idx + len("template2"):]
+                src_key = "template"
+                dst_key = _norm_char_key(dst_raw)
+                config_kind = "from_template"
+            elif "2" in pair:
+                src_raw, dst_raw = pair.split("2", 1)
+                src_key = _norm_char_key(src_raw)
+                dst_key = _norm_char_key(dst_raw)
+                config_kind = "pair"
+        elif low_clean.startswith("avatar_data_"):
+            char_raw = clean[len("avatar_data_"):]
+            ck = _norm_char_key(char_raw)
+            src_key = ck
+            dst_key = ck
+            config_kind = "avatar_data"
+        elif low_clean.startswith("pose_basis_"):
+            char_raw = clean[len("pose_basis_"):]
+            ck = _norm_char_key(char_raw)
+            src_key = ck
+            dst_key = ck
+            config_kind = "pose_basis"
+        if config_kind and (src_key or dst_key):
+            rows.append({
+                "file_name": p.name,
+                "config_kind": config_kind,
+                "source_char_key": src_key or "",
+                "target_char_key": dst_key or "",
+                "is_temp": is_temp,
+            })
+    return rows
+
+
+def load_mod_base_override_rows(unity):
+    """Read optional per-avatar-prefab ModBase overrides from .kaihenfactory/mod_bases.json."""
+    path = safe(unity, ".kaihenfactory/mod_bases.json")
+    if not path.is_file():
+        return []
+    raw = read_json(path)
+    if not isinstance(raw, dict):
+        return []
+    rows = []
+    for guid_key in sorted(raw):
+        entry = raw[guid_key]
+        if not isinstance(guid_key, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", guid_key) or not isinstance(entry, dict):
+            continue
+        rem = [
+            _validate_target_path(v)
+            for v in (entry.get("remove_objects") or [])
+            if isinstance(v, str) and v.strip()
+        ]
+        keep = [
+            _validate_target_path(v)
+            for v in (entry.get("keep_objects") or [])
+            if isinstance(v, str) and v.strip()
+        ]
+        rows.append({
+            "avatar_prefab_guid": guid_key.lower(),
+            "strip_base_clothing": bool(entry.get("strip_base_clothing", True)),
+            "remove_objects": sorted(set(rem)),
+            "keep_objects": sorted(set(keep)),
+            "updated_at": str(entry.get("updated_at") or ""),
+        })
+    return rows
 
 
 BOOTHITEMMANAGER_MANIFEST_URL = "https://boothitemmanager.pages.dev/api/v1/manifest.json"
@@ -1252,7 +1371,7 @@ def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
     return len(catalog["products"]), len(files)
 
 
-INSPECTOR_VERSION = 1
+INSPECTOR_VERSION = 2
 
 
 def _unity_output_dir_files(unity, selection_id):
@@ -1475,6 +1594,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, product_rows_li
                                 "blendshapes": [],
                                 "materials": [],
                                 "attachable_paths": [],
+                                "renderer_nodes": [],
                             }
                         if send_targets:
                             need_gpu = any(t["need_preview"] for t in send_targets)
@@ -1541,7 +1661,10 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             save(owner, {"unity_project_root": str(unity)})
         db_path = safe(db_dir, "kaihen.duckdb")
         sources = safe(db_dir, "sources")
-        for name in ("products", "assets", "requests", "results", "events", "prefab_inspections"):
+        for name in (
+            "products", "assets", "requests", "results", "events",
+            "prefab_inspections", "local_mochifitter_configs", "mod_base_overrides",
+        ):
             safe(sources, name + ".ndjson")
         print(f"Unity: {unity}\nDuckDB: {db_path}\nVault: {target}", flush=True)
         local = unity / ".kaihenfactory"
@@ -1559,6 +1682,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                 extract("requests", req_rows),
                 extract("results", current_results(unity, local / "results")),
                 extract("events", current_events(unity, local / "events")),
+                extract("mod_base_overrides", load_mod_base_override_rows(unity)),
             ], req_rows
 
         # A create-avatar invocation uses one public snapshot for planning and publication.
@@ -1573,12 +1697,14 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             asset_job = pool.submit(
                 lambda: list(scan_unity_assets(unity, safe(sources, "assets.ndjson")))
             )
+            mf_local_job = pool.submit(lambda: local_mochifitter_configs(unity))
             product_rows_list = list(product_rows(booth, sources))
             asset_rows_list = asset_job.result()
             product_hash = extract("products", product_rows_list)
             asset_hash = extract("assets", asset_rows_list)
+            mf_local_hash = extract("local_mochifitter_configs", mf_local_job.result())
             history_hashes, request_rows_list = history_job.result()
-            source_hashes = [product_hash, asset_hash, *history_hashes]
+            source_hashes = [product_hash, asset_hash, mf_local_hash, *history_hashes]
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
@@ -1662,12 +1788,32 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
-                ("mochifitter_profiles", """select m.*, exists (
-                    select 1 from main.mart_products p
-                    where p.product_id = m.download_product_id and p.saved is true
-                      and starts_with(p.product_key, 'local:')) as product_saved
+                ("mochifitter_profiles", """select m.*,
+                    exists (
+                        select 1 from main.mart_products p
+                        where p.product_id = m.download_product_id and p.saved is true
+                          and starts_with(p.product_key, 'local:')
+                    ) as product_saved,
+                    exists (
+                        select 1 from main.mart_mochifitter_free_targets t
+                        where t.profile_id = m.profile_id and t.installed_locally is true
+                    ) as installed_locally
                     from main.stg_mochifitter__profiles m
                     order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"""),
+                ("mod_bases", """select avatar_product_key, avatar_product_id, avatar_name,
+                    prefab_guid, prefab_path, is_mod_base_variant, has_override,
+                    strip_base_clothing, char_key,
+                    recommended_remove_objects, recommended_keep_objects, nodes
+                    from main.mart_avatar_mod_bases
+                    order by avatar_product_key, is_mod_base_variant desc, prefab_path"""),
+                ("mochifitter_free_targets", """select profile_id, avatar_product_id, avatar_product_key,
+                    avatar_name, avatar_name_key, profile_version,
+                    download_product_id, download_url, download_host, url_kind,
+                    free, official, forward, reverse,
+                    owned_avatar, product_saved, installed_locally, missing_local,
+                    convertible_item_count, priority_score, priority_reason
+                    from main.mart_mochifitter_free_targets
+                    order by priority_score desc, avatar_name, profile_id"""),
                 ("outfit_suggestions", """select avatar_product_key, item_product_key,
                     bool_or(used_before) as used_before, count(*) as prefab_count,
                     min(case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as tier_rank,
@@ -1956,6 +2102,13 @@ class CompatibilityUnconfirmed(ValueError):
     pass
 
 
+class VisualQaFailedError(RuntimeError):
+    def __init__(self, message, checks=None, preview_paths=None):
+        super().__init__(message)
+        self.checks = list(checks or ())
+        self.preview_paths = list(preview_paths or ())
+
+
 def _validate_target_path(raw, allow_empty=False):
     if raw is None or raw == "":
         if allow_empty:
@@ -2025,7 +2178,7 @@ def _norm_char_key(value):
     return re.sub(r"[^a-z0-9]+", "", value.lower())
 
 
-def job_for(row, attempt, blueprint_id=None):
+def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
     import math
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
@@ -2140,6 +2293,40 @@ def job_for(row, attempt, blueprint_id=None):
             raise ValueError("floor_adjust_offset must be a finite number in [-2.0, 2.0]")
         floor_offset = float(raw_offset)
 
+    if "strip_base_clothing" in row and row.get("strip_base_clothing") is not None:
+        if not isinstance(row.get("strip_base_clothing"), bool):
+            raise ValueError("strip_base_clothing must be a boolean")
+        strip_base_clothing = row["strip_base_clothing"]
+    elif mod_base_plan is not None:
+        strip_base_clothing = bool(mod_base_plan.get("strip_base_clothing"))
+    else:
+        strip_base_clothing = False
+
+    if "mod_base_remove_objects" in row and row.get("mod_base_remove_objects") is not None:
+        raw_mb_rem = row["mod_base_remove_objects"]
+        if not isinstance(raw_mb_rem, list):
+            raise ValueError("mod_base_remove_objects must be a list")
+        mod_base_removes = [_validate_target_path(t) for t in raw_mb_rem]
+    elif strip_base_clothing and mod_base_plan is not None:
+        mod_base_removes = [_validate_target_path(t) for t in (mod_base_plan.get("remove_objects") or [])]
+    else:
+        mod_base_removes = []
+
+    if "mod_base_keep_objects" in row and row.get("mod_base_keep_objects") is not None:
+        raw_mb_keep = row["mod_base_keep_objects"]
+        if not isinstance(raw_mb_keep, list):
+            raise ValueError("mod_base_keep_objects must be a list")
+        mod_base_keeps = [_validate_target_path(t) for t in raw_mb_keep]
+    elif strip_base_clothing and mod_base_plan is not None:
+        mod_base_keeps = [_validate_target_path(t) for t in (mod_base_plan.get("keep_objects") or [])]
+    else:
+        mod_base_keeps = []
+
+    if not strip_base_clothing:
+        mod_base_removes = []
+    keep_set = set(mod_base_keeps)
+    mod_base_removes = [t for t in mod_base_removes if t not in keep_set]
+
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
@@ -2150,6 +2337,9 @@ def job_for(row, attempt, blueprint_id=None):
             "fit_mode": effective_fit_mode, "source_character": source_character,
             "target_character": target_character, "profile_id": profile_id,
             "item_fits": item_fits,
+            "strip_base_clothing": strip_base_clothing,
+            "mod_base_remove_objects": mod_base_removes,
+            "mod_base_keep_objects": mod_base_keeps,
             "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
             "item_removals": item_removals, "overrides": overrides,
             "has_floor_adjust_offset": has_floor_offset, "floor_adjust_offset": floor_offset}
@@ -2229,6 +2419,73 @@ def dismiss_generated(unity, data, selection_id):
          "origin": "manual", "decision": "dismissed", "supersedes_selection_id": id_})
     print("done: dismissed", id_)
     return id_, request_hash(originals[0]), dismiss_id
+
+
+def approve_visual_review(unity, data, selection_id):
+    """Record explicit visual review approval for a generated variant with complete 4-angle previews."""
+    import datetime as dt
+
+    id_ = identity({"selection_id": selection_id})
+    requests = safe(unity, ".kaihenfactory/requests")
+    rows = list(history_rows(requests))
+    originals = [row for row in rows if row.get("selection_id") == id_]
+    if len(originals) != 1 or originals[0].get("decision") != "accepted":
+        raise ValueError("Choose an accepted selection")
+    successors = [row for row in rows if row.get("supersedes_selection_id") == id_
+                  and row.get("decision") in ("accepted", "cancelled", "dismissed")]
+    if successors:
+        raise ValueError("Selection already superseded or dismissed")
+    active = safe(data, "active-attempt.json")
+    if active.exists() and read_json(active).get("selection_id") == id_:
+        raise ValueError("Recover interrupted operation before approving visual review")
+
+    result_path = safe(unity, f".kaihenfactory/results/{id_}.json")
+    if not result_path.is_file():
+        raise ValueError("Generated result missing for selection: " + id_)
+    result = read_json(result_path)
+    if result.get("state") != "cau_registered" or result.get("visual_qa_status") == "failed":
+        raise ValueError("Selection is not eligible for visual review approval")
+    if result.get("preview_status") != "rendered":
+        raise ValueError("4-angle Unity previews are missing; rebuild before approving")
+    preview_paths = [p for p in (result.get("preview_paths") or []) if isinstance(p, str) and p.strip()]
+    if len(preview_paths) < 4 or any(not safe(unity, rel).is_file() for rel in preview_paths):
+        raise ValueError("One or more rendered preview images are missing on disk; rebuild before approving")
+
+    output, _ = output_paths(id_)
+    prefab_file = safe(unity, output)
+    meta_file = safe(unity, output + ".meta")
+    if (result.get("output_prefab_path") != output or not prefab_file.is_file()
+            or not meta_file.is_file() or not current_cau_present(unity, result)):
+        raise ValueError("Generated prefab or CAU setting missing or modified")
+    meta_match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta_file.read_text(encoding="utf-8"), re.M)
+    guid = str(result.get("output_prefab_guid") or "").lower()
+    if not meta_match or meta_match.group(1).lower() != guid:
+        raise ValueError("Generated prefab GUID mismatch")
+    prefab_sha256 = hash_file(prefab_file).hex()
+
+    events_dir = safe(unity, ".kaihenfactory/events")
+    for ev in history_rows(events_dir):
+        if (ev.get("event_type") == "visual_review_approved"
+                and ev.get("selection_id") == id_
+                and str(ev.get("output_prefab_guid") or "").lower() == guid
+                and ev.get("prefab_sha256") == prefab_sha256):
+            print("noop: visual review already approved", id_)
+            return id_, guid, ev.get("event_id")
+
+    event_id = str(uuid.uuid4())
+    save(safe(events_dir, f"{event_id}.json"), {
+        "schema_version": 1,
+        "event_id": event_id,
+        "event_type": "visual_review_approved",
+        "selection_id": id_,
+        "request_hash": request_hash(originals[0]),
+        "output_prefab_guid": guid,
+        "prefab_sha256": prefab_sha256,
+        "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "source": "gui_visual_review",
+    })
+    print("done: visual review approved", id_)
+    return id_, guid, event_id
 
 
 def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id):
@@ -2915,6 +3172,22 @@ def _referenced_by_rows(referenced_by):
 
 
 def classify_runtime_error(stage, exc, message):
+    if isinstance(exc, VisualQaFailedError):
+        return {
+            "error_code": "visual_qa_failed",
+            "missing_prerequisites": [{
+                "kind": "visual_qa_failed",
+                "target": c.get("code"),
+                "summary": c.get("summary"),
+                "referrers": exc.preview_paths,
+            } for c in (exc.checks or []) if c.get("severity") == "critical"] or [{
+                "kind": "visual_qa_failed",
+                "target": None,
+                "summary": str(exc),
+                "referrers": exc.preview_paths,
+            }],
+            "resume_condition": "4アングルプレビューと素体除去・BlendShape・シェーダー設定を確認してから再実行してください。",
+        }
     if isinstance(exc, ImportDependencyError):
         return {
             "error_code": exc.error_code,
@@ -3034,6 +3307,7 @@ def run(
     db_dir=None,
     lookup_existing_provenance=None,
     lookup_mochifitter=None,
+    lookup_mod_base=None,
 ):
     import datetime as dt
     active = safe(data, "active-attempt.json")
@@ -3240,7 +3514,8 @@ def run(
                     flush=True,
                 )
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
-            job = job_for(row, attempt, blueprint_id)
+            mod_base_plan = lookup_mod_base(row) if lookup_mod_base is not None else None
+            job = job_for(row, attempt, blueprint_id, mod_base_plan=mod_base_plan)
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
@@ -3455,6 +3730,21 @@ def run(
             print("stopped:", id_, str(exc), file=sys.stderr, flush=True)
         except Exception as exc:
             failed = True
+            if (stage == "Unity Batchmode" and isinstance(exc, subprocess.CalledProcessError)
+                    and response.is_file()):
+                try:
+                    batch_res = read_json(response)
+                    if (batch_res.get("attempt_id") == attempt["attempt_id"]
+                            and batch_res.get("selection_id") == id_
+                            and batch_res.get("state") == "visual_qa_failed"):
+                        summary = batch_res.get("visual_qa_summary") or "0-token Visual QA で不具合を検出しました"
+                        exc = VisualQaFailedError(
+                            summary,
+                            checks=batch_res.get("visual_qa_checks") or [],
+                            preview_paths=batch_res.get("preview_paths") or [],
+                        )
+                except (OSError, json.JSONDecodeError, ValueError):
+                    pass
             message = f"{stage}: {type(exc).__name__}: {exc}"
             if isinstance(exc, subprocess.CalledProcessError):
                 message = f"{stage}: 終了コード {exc.returncode}"
@@ -3579,10 +3869,19 @@ def _pick_default_prefab(product, *, for_avatar):
             is_desc = bool(pf.get("has_avatar_descriptor") or pf.get("prefab_role") == "avatar"
                            or pf.get("role_hint") == "descriptor_candidate")
             is_util = pf.get("prefab_role") == "utility"
+            pf_path = pf.get("path") or ""
+            pf_low = pf_path.lower()
+            is_mod_base = bool(
+                pf.get("is_mod_base_variant")
+                or any(tok in pf_low for tok in ("_kisekae", "kisekae_prefab", "_sotai", "sotai.", "_basebody", "_modifybase"))
+            )
+            is_mukuchi = "mukuchi" in pf_low
             rank = (
                 0 if (is_desc == for_avatar and not is_util) else (1 if not is_util else 2),
+                0 if (for_avatar and is_mod_base) else 1,
+                1 if (for_avatar and is_mukuchi) else 0,
                 0 if pf.get("preview_png") else 1,
-                pf.get("path") or "",
+                pf_path,
             )
             if best is None or rank < best[0]:
                 best = (rank, pf.get("guid"), {"source": pkg.get("source"), "sha256": pkg.get("sha256")})
@@ -3816,6 +4115,7 @@ if __name__ == "__main__":
                 "  create-avatar [--review]        Create saved avatar modifications\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
+                "  approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n"
                 "Options:\n"
                 "  -h, --help                      Show this help without changing local data"
             )
@@ -3850,6 +4150,8 @@ if __name__ == "__main__":
                         print(f"resolved {resolved} issue(s): request cancellation recorded", flush=True)
             elif len(args) == 2 and args[0] == "dismiss-avatar-upload":
                 dismiss_generated(unity, data, args[1])
+            elif len(args) == 2 and args[0] == "approve-avatar-visual":
+                approve_visual_review(unity, data, args[1])
             elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True
@@ -3911,6 +4213,41 @@ if __name__ == "__main__":
                         return targets[0][0]
                     def lookup_mochifitter(src_char, dst_char, profile_id=None):
                         return resolve_mochifitter_package_specs(unity, db, src_char, dst_char, profile_id)
+                    def lookup_mod_base(req_row):
+                        items_list = req_row.get("items") or []
+                        if not items_list:
+                            return {"strip_base_clothing": False, "remove_objects": [], "keep_objects": []}
+                        item_keys = [str(it.get("product_key") or "") for it in items_list if it.get("product_key")]
+                        item_guids = [str(it.get("prefab_guid") or "").lower() for it in items_list if it.get("prefab_guid")]
+                        strip_clothing = False
+                        if item_keys:
+                            placeholders = ", ".join(["?"] * len(item_keys))
+                            role_rows = db.execute(
+                                f"select product_key, selection_role, product_type from main.mart_products where product_key in ({placeholders})",
+                                item_keys,
+                            ).fetchall()
+                            strip_clothing = any(r[1] == "clothing" for r in role_rows)
+                            if not strip_clothing and item_guids and all(r[1] not in ("hair",) for r in role_rows):
+                                g_placeholders = ", ".join(["?"] * len(item_guids))
+                                pf_rows = db.execute(
+                                    f"select has_skinned_mesh, is_humanoid from main.mart_avatar_prefabs where lower(prefab_guid) in ({g_placeholders})",
+                                    item_guids,
+                                ).fetchall()
+                                strip_clothing = any(bool(r[0]) and bool(r[1]) for r in pf_rows)
+                        av_guid = str(req_row.get("avatar_prefab_guid") or "").lower()
+                        mb_rows = db.execute(
+                            "select strip_base_clothing, recommended_remove_objects, recommended_keep_objects "
+                            "from main.mart_avatar_mod_bases where lower(prefab_guid) = ? limit 1",
+                            [av_guid],
+                        ).fetchall()
+                        if mb_rows:
+                            mb_strip, rem, keep = mb_rows[0]
+                            return {
+                                "strip_base_clothing": bool(strip_clothing and mb_strip),
+                                "remove_objects": list(rem or ()),
+                                "keep_objects": list(keep or ()),
+                            }
+                        return {"strip_base_clothing": bool(strip_clothing), "remove_objects": [], "keep_objects": []}
                     ok = run(
                         booth,
                         unity,
@@ -3921,6 +4258,7 @@ if __name__ == "__main__":
                         db_dir=db_dir,
                         lookup_existing_provenance=lookup_existing_provenance,
                         lookup_mochifitter=lookup_mochifitter,
+                        lookup_mod_base=lookup_mod_base,
                     )
             refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
