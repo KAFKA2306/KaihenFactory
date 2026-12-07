@@ -985,19 +985,52 @@ enum OverrideKind {
     MaterialColor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum FitMode {
     #[default]
     Native,
     MochiFitter,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 struct ItemFitDraft {
     fit_mode: FitMode,
     source_character: String,
     target_character: String,
     profile_id: String,
+}
+
+fn resolve_restored_item_fit(
+    item: &Value,
+    has_per_item_fit: bool,
+    req_fit: &str,
+    req_src: &str,
+    req_dst: &str,
+    req_prof: &str,
+) -> ItemFitDraft {
+    let item_fit_str = if has_per_item_fit {
+        item["fit_mode"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("native")
+    } else {
+        req_fit
+    };
+    if !item_fit_str.eq_ignore_ascii_case("mochifitter") {
+        return ItemFitDraft::default();
+    }
+    if has_per_item_fit {
+        ItemFitDraft {
+            fit_mode: FitMode::MochiFitter,
+            source_character: item["source_character"].as_str().unwrap_or("").trim().to_owned(),
+            target_character: item["target_character"].as_str().unwrap_or("").trim().to_owned(),
+            profile_id: item["profile_id"].as_str().unwrap_or("").trim().to_owned(),
+        }
+    } else {
+        ItemFitDraft {
+            fit_mode: FitMode::MochiFitter,
+            source_character: req_src.trim().to_owned(),
+            target_character: req_dst.trim().to_owned(),
+            profile_id: req_prof.trim().to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1949,24 +1982,7 @@ impl App {
     }
 
     fn effective_item_fit(&self, key: &str) -> ItemFitDraft {
-        self.item_fits.get(key).cloned().unwrap_or_else(|| ItemFitDraft {
-            fit_mode: self.fit_mode,
-            source_character: if self.fit_mode == FitMode::MochiFitter {
-                self.mochifitter_source.clone()
-            } else {
-                String::new()
-            },
-            target_character: if self.fit_mode == FitMode::MochiFitter {
-                self.mochifitter_target.clone()
-            } else {
-                String::new()
-            },
-            profile_id: if self.fit_mode == FitMode::MochiFitter {
-                self.mochifitter_profile_id.clone()
-            } else {
-                String::new()
-            },
-        })
+        self.item_fits.get(key).cloned().unwrap_or_default()
     }
 
     fn restore_selection_from_request(
@@ -2020,6 +2036,7 @@ impl App {
         let mut new_attach_targets = HashMap::new();
 
         if let Some(arr) = row["items"].as_array() {
+            let has_per_item_fit = arr.iter().any(|it| it["fit_mode"].as_str().is_some_and(|s| !s.trim().is_empty()));
             for item in arr {
                 let key = item["product_key"].as_str().ok_or("Missing product key")?.to_owned();
                 if !self.catalog.products.iter().any(|p| p.product_key == key && p.can_item())
@@ -2031,18 +2048,14 @@ impl App {
                     key.clone(),
                     parse_binding(&item["prefab_guid"], &item["package"], false)?,
                 );
-                let item_fit_str = item["fit_mode"].as_str().filter(|s| !s.is_empty()).unwrap_or(req_fit);
-                let is_item_mf = item_fit_str.eq_ignore_ascii_case("mochifitter");
-                let item_fit = if is_item_mf {
-                    ItemFitDraft {
-                        fit_mode: FitMode::MochiFitter,
-                        source_character: item["source_character"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_src).to_owned(),
-                        target_character: item["target_character"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_dst).to_owned(),
-                        profile_id: item["profile_id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_prof).to_owned(),
-                    }
-                } else {
-                    ItemFitDraft::default()
-                };
+                let item_fit = resolve_restored_item_fit(
+                    item,
+                    has_per_item_fit,
+                    req_fit,
+                    &req_src,
+                    &req_dst,
+                    &req_prof,
+                );
                 new_item_fits.insert(key.clone(), item_fit);
                 if let Some(att) = item["attach_target"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     new_attach_targets.insert(key.clone(), att.to_owned());
@@ -2156,12 +2169,10 @@ impl App {
                 }
             }
         }
-        let any_mf = req_fit.eq_ignore_ascii_case("mochifitter")
-            || self.item_fits.values().any(|f| f.fit_mode == FitMode::MochiFitter);
-        self.fit_mode = if any_mf { FitMode::MochiFitter } else { FitMode::Native };
-        self.mochifitter_source = req_src;
-        self.mochifitter_target = req_dst;
-        self.mochifitter_profile_id = req_prof;
+        self.fit_mode = FitMode::Native;
+        self.mochifitter_source.clear();
+        self.mochifitter_target.clear();
+        self.mochifitter_profile_id.clear();
 
         if preserve_proposal_meta {
             self.active_proposal_id = row["selection_id"].as_str().map(str::to_owned);
@@ -2387,7 +2398,6 @@ impl App {
         let id = uuid::Uuid::new_v4().to_string();
         let mut items: Vec<Value> = Vec::with_capacity(self.items.len());
         let mut any_mf = false;
-        let mut first_mf: Option<(String, String, String)> = None;
         for key in &self.items {
             let item_rem = self
                 .item_removals
@@ -2417,9 +2427,6 @@ impl App {
                 item_obj["target_character"] = json!(t_char);
                 if !prof.is_empty() {
                     item_obj["profile_id"] = json!(prof);
-                }
-                if first_mf.is_none() {
-                    first_mf = Some((s_char, t_char, prof));
                 }
             }
             if let Some(att) = item_attach {
@@ -2459,13 +2466,6 @@ impl App {
         });
         if let Some(pk) = &self.active_proposal_key {
             request["proposal_key"] = json!(pk);
-        }
-        if let Some((mf_src, mf_dst, mf_prof)) = first_mf {
-            request["source_character"] = json!(mf_src);
-            request["target_character"] = json!(mf_dst);
-            if !mf_prof.is_empty() {
-                request["profile_id"] = json!(mf_prof);
-            }
         }
         let mut mb_rem: Vec<&str> = self.mod_base_strip_paths.iter().map(String::as_str).collect();
         mb_rem.sort();
@@ -3247,6 +3247,13 @@ impl eframe::App for App {
                                                         .clicked()
                                                     {
                                                         fit.profile_id = update_profile_pair(&fit.profile_id, is_source, pid);
+                                                        if let Some(ck) = mp["avatar_name_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                                            if is_source {
+                                                                fit.source_character = ck.to_owned();
+                                                            } else {
+                                                                fit.target_character = ck.to_owned();
+                                                            }
+                                                        }
                                                         fit_changed = true;
                                                         self.compatible = false;
                                                     }
@@ -4327,6 +4334,9 @@ impl eframe::App for App {
                         if self.items.contains(&p.product_key) {
                             self.items.retain(|k| k != &p.product_key);
                             self.selections.remove(&p.product_key);
+                            self.item_fits.remove(&p.product_key);
+                            self.item_removals.remove(&p.product_key);
+                            self.item_attach_targets.remove(&p.product_key);
                         } else {
                             self.items.push(p.product_key.clone());
                             if let Some(previous) = p.previous_item.as_ref().or(p.single_prefab.as_ref()) {
@@ -4963,5 +4973,34 @@ mod tests {
         assert!(serialize_modifications("../escape", false, 0.0, &[]).is_err());
         assert!(serialize_modifications("", true, 5.0, &[]).is_err());
         assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
+    }
+
+    #[test]
+    fn mixed_mochifitter_restore_does_not_bleed_profile_id_across_items() {
+        let item_mf_with_pid = json!({
+            "fit_mode": "mochifitter",
+            "source_character": "shinano",
+            "target_character": "inaba",
+            "profile_id": "520->195"
+        });
+        let item_mf_no_pid = json!({
+            "fit_mode": "mochifitter",
+            "source_character": "manuka",
+            "target_character": "inaba",
+            "profile_id": ""
+        });
+        let item_native = json!({"fit_mode": "native"});
+        let fit0 = resolve_restored_item_fit(&item_mf_with_pid, true, "mochifitter", "shinano", "inaba", "520->195");
+        let fit1 = resolve_restored_item_fit(&item_mf_no_pid, true, "mochifitter", "shinano", "inaba", "520->195");
+        let fit2 = resolve_restored_item_fit(&item_native, true, "mochifitter", "shinano", "inaba", "520->195");
+        assert_eq!(fit0.profile_id, "520->195");
+        assert_eq!(fit1.profile_id, "");
+        assert_eq!(fit1.source_character, "manuka");
+        assert_eq!(fit2, ItemFitDraft::default());
+
+        let legacy_item = json!({"product_key": "local:b201"});
+        let legacy_fit = resolve_restored_item_fit(&legacy_item, false, "mochifitter", "shinano", "milltina", "520->911");
+        assert_eq!(legacy_fit.fit_mode, FitMode::MochiFitter);
+        assert_eq!(legacy_fit.profile_id, "520->911");
     }
 }
