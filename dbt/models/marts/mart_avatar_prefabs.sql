@@ -50,7 +50,13 @@ package_prefabs as (
         coalesce(insp.nested_prefabs, []) as nested_prefabs,
         coalesce(insp.blendshapes, []) as blendshapes,
         coalesce(insp.materials, []) as materials,
-        coalesce(insp.attachable_paths, []) as attachable_paths
+        coalesce(insp.attachable_paths, []) as attachable_paths,
+        coalesce(insp.renderer_nodes, cast([] as struct(
+            path varchar, name varchar, renderer_type varchar, active boolean,
+            material_names varchar[], shader_names varchar[],
+            vertex_count bigint, bone_count bigint, null_bone_count bigint,
+            missing_material_slots bigint, bounds_center double[], bounds_size double[]
+        )[])) as renderer_nodes
     from {{ ref('stg_booth__products') }} p
     cross join unnest(coalesce(p.packages, [])) as t_pkg(pkg)
     cross join unnest(coalesce(pkg.prefabs, [])) as t_pf(pf)
@@ -96,7 +102,13 @@ asset_prefabs as (
         coalesce(insp.nested_prefabs, []) as nested_prefabs,
         coalesce(insp.blendshapes, []) as blendshapes,
         coalesce(insp.materials, []) as materials,
-        coalesce(insp.attachable_paths, []) as attachable_paths
+        coalesce(insp.attachable_paths, []) as attachable_paths,
+        coalesce(insp.renderer_nodes, cast([] as struct(
+            path varchar, name varchar, renderer_type varchar, active boolean,
+            material_names varchar[], shader_names varchar[],
+            vertex_count bigint, bone_count bigint, null_bone_count bigint,
+            missing_material_slots bigint, bounds_center double[], bounds_size double[]
+        )[])) as renderer_nodes
     from {{ ref('stg_local__assets') }} a
     left join inspections insp
       on insp.source_kind = 'asset'
@@ -172,5 +184,7 @@ select
     nested_prefabs,
     blendshapes,
     materials,
-    attachable_paths
+    attachable_paths,
+    renderer_nodes,
+    regexp_matches(lower(coalesce(prefab_path, '')), '(_kisekae|kisekae_prefab|_sotai|sotai\.|_basebody|_modifybase)') as is_mod_base_variant
 from unioned

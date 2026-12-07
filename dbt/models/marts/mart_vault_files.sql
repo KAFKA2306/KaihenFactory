@@ -396,12 +396,20 @@ req_page_docs as (
                 else '未生成または記録なし' end || chr(10) || chr(10)
         else '' end ||
         case when res.selection_id is not null then
-            '## Preview・ビルド検証 (`#7` / `#8`)' || chr(10) || chr(10) ||
+            '## Preview・Visual QA・ビルド検証' || chr(10) || chr(10) ||
             '- プレビュー状態: `' || coalesce(nullif(res.preview_status, ''), '未生成') || '`' ||
             case when coalesce(len(res.preview_paths), 0) > 0
                 then ' (' || array_to_string(res.preview_paths, ', ') || ')'
                 when nullif(trim(coalesce(res.preview_reason, '')), '') is not null
                 then ' (' || {{ vault_table_cell('res.preview_reason') }} || ')'
+                else '' end || chr(10) ||
+            '- 視覚QA状態: `' || coalesce(nullif(trim(res.visual_qa_status), ''), 'unverified (旧版・未検証)') || '`' ||
+            case when nullif(trim(coalesce(res.visual_qa_summary, '')), '') is not null
+                then ' — ' || {{ vault_table_cell('res.visual_qa_summary') }}
+                else '' end || chr(10) ||
+            '- ModBase除去件数: `' || coalesce(len(res.mod_base_applied_removals), 0)::varchar || '件`' ||
+            case when coalesce(len(res.mod_base_remaining_active), 0) > 0
+                then ' (残存衣服: ' || {{ vault_table_cell("array_to_string(res.mod_base_remaining_active, ', ')") }} || ')'
                 else '' end || chr(10) ||
             case when nullif(trim(coalesce(res.scale_compensation, '')), '') is not null
                 then '- スケール補正: `' || res.scale_compensation || '`' || chr(10) else '' end ||
@@ -499,6 +507,7 @@ select
     '| [log](log.md) | Log | ローカル実行イベント・リクエストの時系列履歴 (JST) |' || chr(10) ||
     '| [wiki/knowledge/dependency-closure-and-vpm](wiki/knowledge/dependency-closure-and-vpm.md) | Reference | 依存閉包・VPM/Shader不足時の確定ルール |' || chr(10) ||
     '| [wiki/knowledge/mochifitter-and-free-booth](wiki/knowledge/mochifitter-and-free-booth.md) | Reference | MochiFitterプロファイルと対応探索の仕組み |' || chr(10) ||
+    '| [wiki/knowledge/modbase-and-visual-qa](wiki/knowledge/modbase-and-visual-qa.md) | Reference | 改変用素体 (ModBase) と0トークン視覚QA基準 |' || chr(10) ||
     '| [wiki/knowledge/public-research](wiki/knowledge/public-research.md) | Reference | 公開VRChat/Unity知見・ツール更新候補・未実証対処候補 |' || chr(10) as content
 
 union all
@@ -529,6 +538,7 @@ select
     '| [issues](issues.md) | `ledger` | Open/Resolved Issue一覧と解決根拠 |' || chr(10) ||
     '| [依存閉包・VPMガイド](knowledge/dependency-closure-and-vpm.md) | `reference` | Import前の欠損GUID・VPM判定仕様 |' || chr(10) ||
     '| [MochiFitter・対応探索](knowledge/mochifitter-and-free-booth.md) | `reference` | MochiFitterプロファイルと対応探索の境界 |' || chr(10) ||
+    '| [改変用素体・視覚QA](knowledge/modbase-and-visual-qa.md) | `reference` | 改変用素体 (ModBase) 除去ルールと0トークン完了基準 |' || chr(10) ||
     '| [公開知見・ツール新着](knowledge/public-research.md) | `reference` | 公開知見（未実証候補）・VPM依存更新材料・出典整理 |' || chr(10) || chr(10) ||
     '## リクエスト別詳細 (`requests/`)' || chr(10) || chr(10) ||
     '| Selection | アバター | プラットフォーム | Upload状態 | 未解決Issue |' || chr(10) ||
@@ -693,28 +703,35 @@ select
         left join product_lookup ip on ip.product_key = c.item_product_key
         where c.used_before is not true
     ), '| - | 未活用の対応候補はありません | - | - | - | - | - | - |') || chr(10) || chr(10) ||
-    '## 3. MochiFitter プロファイル対応表' || chr(10) || chr(10) ||
-    '| 対象アバター | 所持 | Profile ID | Ver | Free | Official | 配布リンク | ソース |' || chr(10) ||
-    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    '## 3. MochiFitter プロファイル対応表・未導入無料ターゲット (`mart_mochifitter_free_targets`)' || chr(10) || chr(10) ||
+    '| 対象アバター | 所持 / 導入状態 | Profile ID | Ver | Free | Official | 変換候補 | 配布リンク | ソース |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | ---: | --- | --- |' || chr(10) ||
     coalesce((
         select string_agg(
-            '| ' || {{ vault_table_cell("coalesce(pbi.display_name, mp.avatar_product_id)") }} || ' (`' || coalesce(mp.avatar_product_id, '-') || '`)' ||
+            '| ' || {{ vault_table_cell("coalesce(pbi.display_name, mp.avatar_name, mp.avatar_product_id)") }} || ' (`' || coalesce(mp.avatar_product_id, '-') || '`)' ||
             ' | ' || case when pbi.display_name is not null then '所持' else '未所持' end ||
+            case when ft.installed_locally is true then ' · **Unity導入済**'
+                 when ft.product_saved is true then ' · BOOTH保存済'
+                 else ' · 未導入' end ||
             ' | `' || coalesce(nullif(mp.profile_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(mp.profile_version, ''), '-') || '`' ||
             ' | ' || case when mp.free then '無料' else '有料/要確認' end ||
             ' | ' || case when mp.official then '公式' else '非公式' end ||
+            ' | ' || coalesce(ft.convertible_item_count, 0)::varchar ||
             ' | ' || case
-                when lower(coalesce(mp.download_url, '')) like 'http://%' or lower(coalesce(mp.download_url, '')) like 'https://%'
-                    then '[配布元](' || replace(mp.download_url, ' ', '%20') || ')'
+                when lower(coalesce(mp.download_url, '')) like 'https://%'
+                    then case when coalesce(mp.url_kind, '') = 'booth'
+                              then '[BOOTH](' || replace(mp.download_url, ' ', '%20') || ')'
+                              else '[外部リンク(' || coalesce(nullif(mp.download_host, ''), 'HTTPS') || ')](' || replace(mp.download_url, ' ', '%20') || ')' end
                 else {{ vault_booth_link('mp.download_product_id') }}
             end ||
             ' | ' || {{ vault_table_cell('mp.source') }} || ' |',
-            chr(10) order by (pbi.display_name is not null) desc, coalesce(pbi.display_name, mp.avatar_product_id), mp.profile_id
+            chr(10) order by coalesce(ft.priority_score, 0) desc, (pbi.display_name is not null) desc, coalesce(pbi.display_name, mp.avatar_product_id), mp.profile_id
         )
         from {{ ref('stg_mochifitter__profiles') }} mp
         left join product_by_id pbi on pbi.product_id = mp.avatar_product_id
-    ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | - | - |') || chr(10) || chr(10) ||
+        left join {{ ref('mart_mochifitter_free_targets') }} ft on ft.profile_id = mp.profile_id
+    ), '| - | - | MochiFitterプロファイルは未読込です | - | - | - | 0 | - | - |') || chr(10) || chr(10) ||
     '## 4. 未所持の無料対応 BOOTH 候補 (`boothitemmanager` 上位40件)' || chr(10) || chr(10) ||
     '> [!note] 導入手順' || chr(10) ||
     '> KaihenFactory は自動ダウンロードを行いません。無料アイテムを BOOTH で確認し、公式 BOOTH Library Manager の「無料ダウンロード履歴」から取り込んだあと「カタログ更新」を実行してください。' || chr(10) || chr(10) ||
@@ -823,6 +840,22 @@ select
         from {{ ref('mart_update_targets') }} t
         join request_pages rp on rp.selection_id = t.selection_id
     ), '| - | 更新可能な確認済みアバターはまだありません | - | - | 0 |') || chr(10) || chr(10) ||
+    '## 改変用素体 (ModBase) 定義一覧 (`mart_avatar_mod_bases`)' || chr(10) || chr(10) ||
+    '| アバター | Prefab | Char Key | 素体専用Variant | 自動除去予定 | 保持対象 | 上書き設定 |' || chr(10) ||
+    '| --- | --- | --- | --- | ---: | ---: | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_table_cell('mb.avatar_name') }} ||
+            ' | ' || {{ vault_code_span('mb.prefab_path') }} ||
+            ' | `' || coalesce(nullif(mb.char_key, ''), '-') || '`' ||
+            ' | ' || case when mb.is_mod_base_variant then '専用素体Prefab' else '通常Prefab' end ||
+            ' | ' || coalesce(len(mb.recommended_remove_objects), 0)::varchar ||
+            ' | ' || coalesce(len(mb.recommended_keep_objects), 0)::varchar ||
+            ' | ' || case when mb.has_override then '保存済上書き' else '既定' end || ' |',
+            chr(10) order by mb.avatar_name, mb.is_mod_base_variant desc, mb.prefab_path
+        )
+        from {{ ref('mart_avatar_mod_bases') }} mb
+    ), '| - | 改変用素体データはありません | - | - | 0 | 0 | - |') || chr(10) || chr(10) ||
     '## 所持ベースアバター製品（未選択含む）' || chr(10) || chr(10) ||
     '| 商品キー | 商品名 | パッケージ数 | Prefab数 | BOOTH |' || chr(10) ||
     '| --- | --- | ---: | ---: | --- |' || chr(10) ||
@@ -1085,6 +1118,43 @@ select
         from {{ ref('stg_public__knowledge') }} k
         where k.kind = 'product_compatibility'
     ), '| 商品ID単位の公開対応ノートはありません（VRCatalogue公開データは組み合わせ探索へ集約） | - | - | - | - | - |') || chr(10) as content
+
+union all
+
+-- 9c. wiki/knowledge/modbase-and-visual-qa.md (type: reference)
+select
+    'wiki/knowledge/modbase-and-visual-qa.md' as path,
+    '---' || chr(10) ||
+    'type: ''reference''' || chr(10) ||
+    'title: ''改変用素体 (ModBase) と0トークン視覚QA完了基準''' || chr(10) ||
+    'description: ''アバター別の改変用素体自動除去ルールと、PreviewRenderUtility・構造検査による2段階Visual QAおよびUploadゲート仕様''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - modbase' || chr(10) ||
+    '  - visual-qa' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''mission''' || chr(10) ||
+    '    resource: ''https://github.com/KAFKA2306/KaihenFactory/blob/main/MISSION.md''' || chr(10) ||
+    '  - id: ''mod_bases''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_avatar_mod_bases''' || chr(10) ||
+    '  - id: ''uploads''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/mart_uploads''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# 改変用素体 (ModBase) と0トークン視覚QA完了基準' || chr(10) || chr(10) ||
+    '[トップ](../../index.md) · [Wiki索引](../index.md) · [アバター台帳](../avatars.md) · [組み合わせ探索](../combinations.md)' || chr(10) || chr(10) ||
+    '## 1. 改変用素体 (`mart_avatar_mod_bases`)' || chr(10) || chr(10) ||
+    '- **保持対象 (Keep)**: 素体ボディ (`body` / `skin`)、顔・目・表情 (`face` / `eye` / `mouth`)、髪 (`hair`)、ケモ耳・角・尻尾 (`kemono` / `ear` / `tail`)、および非描画ヘルパー。' || chr(10) ||
+    '- **自動除去対象 (Strip on Clothing)**: 胴体・衣装装着時に元アバターの標準服・下着 (`bra` / `panties`)・靴・靴下・帽子・リボン（髪/尻尾リボン含む）・装飾小物 (`necklace` / `choker` 等) をビルド時非破壊で `SetActive(false)` します。' || chr(10) ||
+    '- **素体Prefab優先選択**: `_kisekae` / `_sotai` / `_basebody` / `_modifybase` の着せ替え用素体Prefabが同梱されている場合は優先選択し、存在しないアバターでは通常Prefabをベースに Renderer ノード単位で自動除去します（UIからオブジェクト単位で個別上書き保存が可能）。' || chr(10) ||
+    '- **非衣装アクセサリ保護**: 衣装を含まない小物・ツール単独装着時や素体のみビルド時は、標準衣装を自動剥離しません。' || chr(10) || chr(10) ||
+    '## 2. 0トークン 2段階Visual QA と Upload ゲート (`mart_uploads`)' || chr(10) || chr(10) ||
+    '- **Critical Fail (`visual_qa_status = ''failed''`)**: 元衣装・下着の有効残存、未バインド/Nullボーン、Missingマテリアル / `Hidden/InternalErrorShader` (マゼンタ検出)、4アングル描画欠損・空白、異常なバウンディングサイズ・接地ズレ・MochiFitter極端偏差 (`>0.35m` / `>45°`) はCAU登録を自動停止しアセットをロールバックします。' || chr(10) ||
+    '- **Minor Suspect Hold (`visual_qa_status = ''review_required''`)**: MochiFitter中等度偏差 (`>0.10m` / `>15°`)、胴体衣装に対する有効拡大胸囲シェイプの未調整、素体との見た目差分過小、描画はみ出し等の軽微疑義は Prefab + 4アングルプレビューを保存した上で状態を `外観要確認` (`upload_review_required`) に留め、GUIで4アングル画像を確認して **外観OK（確認済み）** を押すまでCAU一括選択から除外します。' || chr(10) ||
+    '- **Pass (`visual_qa_status = ''passed''`)**: 全構造チェックおよび4アングル描画 (`front` / `diagonal` / `back` / `feet`) を満たしたものだけが `アップロード待ち` (`cau_registered`) に進みます。プレビュー未生成または `visual_qa_status` 未付与の旧版成果物はファイルを残したまま非破壊で `外観要確認` (`upload_review_required`) に降格し、再改変または除外を促します。' || chr(10) as content
 
 union all
 

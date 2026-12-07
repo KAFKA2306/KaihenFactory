@@ -25,6 +25,7 @@ from read_ndjson(
         nested_prefabs: 'varchar[]',
         blendshapes: 'varchar[]',
         materials: 'varchar[]',
-        attachable_paths: 'varchar[]'
+        attachable_paths: 'varchar[]',
+        renderer_nodes: 'struct(path varchar, name varchar, renderer_type varchar, active boolean, material_names varchar[], shader_names varchar[], vertex_count bigint, bone_count bigint, null_bone_count bigint, missing_material_slots bigint, bounds_center double[], bounds_size double[])[]'
     }
 )

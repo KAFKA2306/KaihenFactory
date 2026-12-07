@@ -40,6 +40,10 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-
 description = "生成済み・確認対象のアバターをUpload対象から外す（資産・Blueprint ID・履歴は保持）"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} dismiss-avatar-upload"
 
+[tasks.approve-avatar-visual]
+description = "4アングル外観QAレビュー済みアバターのアップロード対象入りを承認する"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} approve-avatar-visual"
+
 [tasks.check-setup]
 description = "Unity・VPM・MochiFitter・Build Supportの環境状態を確認する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} check-setup"

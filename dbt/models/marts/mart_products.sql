@@ -56,7 +56,14 @@ prefab_enriched_by_pkg as (
                 nested_prefabs := coalesce(ap.nested_prefabs, []),
                 blendshapes := coalesce(ap.blendshapes, []),
                 materials := coalesce(ap.materials, []),
-                attachable_paths := coalesce(ap.attachable_paths, [])
+                attachable_paths := coalesce(ap.attachable_paths, []),
+                renderer_nodes := coalesce(ap.renderer_nodes, cast([] as struct(
+                    path varchar, name varchar, renderer_type varchar, active boolean,
+                    material_names varchar[], shader_names varchar[],
+                    vertex_count bigint, bone_count bigint, null_bone_count bigint,
+                    missing_material_slots bigint, bounds_center double[], bounds_size double[]
+                )[])),
+                is_mod_base_variant := coalesce(ap.is_mod_base_variant, regexp_matches(lower(coalesce(pf.path, '')), '(_kisekae|kisekae_prefab|_sotai|sotai\.|_basebody|_modifybase)'))
             )
             order by pf.path, pf.guid
         ) as prefabs

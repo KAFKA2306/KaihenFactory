@@ -13,6 +13,17 @@ using UnityEngine;
 using Anatawa12.ContinuousAvatarUploader.Editor;
 
 namespace KaihenFactory {
+    internal sealed class KaihenInspectModelPostprocessor : AssetPostprocessor {
+        void OnPreprocessModel() {
+            if (Batch.IsRunningBatchInspect && Application.isBatchMode &&
+                assetPath != null && assetPath.StartsWith("Assets/__KaihenInspect__/", StringComparison.Ordinal) &&
+                assetImporter is ModelImporter mi) {
+                mi.materialLocation = ModelImporterMaterialLocation.InPrefab;
+                mi.materialImportMode = ModelImporterMaterialImportMode.None;
+            }
+        }
+    }
+
     public static class Batch {
         const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
         const string MaterialDirectory = "Assets/KaihenFactory/Materials";
@@ -38,12 +49,23 @@ namespace KaihenFactory {
             public int item_index;
             public string fit_mode, source_character, target_character, profile_id;
         }
+        [Serializable] public class RendererNode {
+            public string path, name, renderer_type;
+            public bool active;
+            public string[] material_names, shader_names;
+            public int vertex_count, bone_count, null_bone_count, missing_material_slots;
+            public float[] bounds_center, bounds_size;
+        }
+        [Serializable] public class VisualQaCheck {
+            public string code, severity, summary, metric;
+        }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
             public string fit_mode, source_character, target_character, profile_id;
             public string visibility;
             public bool public_confirmed;
-            public string[] item_guids, platforms, remove_objects, item_attach_targets;
+            public bool strip_base_clothing;
+            public string[] item_guids, platforms, remove_objects, mod_base_remove_objects, mod_base_keep_objects, item_attach_targets;
             public ItemRemoval[] item_removals;
             public ItemFitSpec[] item_fits;
             public OverrideSpec[] overrides;
@@ -63,6 +85,9 @@ namespace KaihenFactory {
             public bool sdk_autofix_applied;
             public string preview_status, preview_reason;
             public string[] preview_paths;
+            public string visual_qa_status, visual_qa_summary;
+            public VisualQaCheck[] visual_qa_checks;
+            public string[] mod_base_applied_removals, mod_base_remaining_active;
             public string[] validation_warnings, validation_errors;
             public DependencyFile[] dependencies;
         }
@@ -80,6 +105,7 @@ namespace KaihenFactory {
             public int missing_scripts;
             public string preview_source, preview_reason, error;
             public string[] source_prefab_chain, nested_prefabs, blendshapes, materials, attachable_paths;
+            public RendererNode[] renderer_nodes;
         }
         [Serializable] sealed class InspectResult {
             public InspectItemResult[] items;
@@ -203,6 +229,7 @@ namespace KaihenFactory {
             var result = JsonUtility.FromJson<Result>(File.ReadAllText(resultPath));
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             if (result == null || prefab == null || result.selection_id != id || result.state != "cau_registered" ||
+                string.Equals(result.visual_qa_status, "failed", StringComparison.Ordinal) ||
                 result.upload_setting_id != settingPath || result.output_prefab_path != path ||
                 result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path) ||
                 setting.avatarDescriptor == null ||
@@ -548,23 +575,36 @@ namespace KaihenFactory {
             RootDefault(root, lac);
         }
 
-        static Transform ResolveUniqueChild(GameObject scope, string targetPath, bool allowSelf) {
-            if (string.IsNullOrWhiteSpace(targetPath))
-                throw new InvalidOperationException("Empty modification target path");
+        static bool TryResolveUniqueChild(GameObject scope, string targetPath, bool allowSelf, out Transform resolved) {
+            resolved = null;
+            if (scope == null || string.IsNullOrWhiteSpace(targetPath)) return false;
             var normalized = targetPath.Replace('\\', '/').Trim('/');
-            if (allowSelf && (normalized == "." || string.Equals(normalized, scope.name, StringComparison.Ordinal)))
-                return scope.transform;
+            if (allowSelf && (normalized == "." || string.Equals(normalized, scope.name, StringComparison.Ordinal))) {
+                resolved = scope.transform;
+                return true;
+            }
             var direct = scope.transform.Find(normalized);
-            if (direct != null && (allowSelf || direct != scope.transform))
-                return direct;
+            if (direct != null && (allowSelf || direct != scope.transform)) {
+                resolved = direct;
+                return true;
+            }
             var matches = scope.GetComponentsInChildren<Transform>(true)
                 .Where(t => (allowSelf || t != scope.transform) && string.Equals(t.name, normalized, StringComparison.Ordinal))
                 .ToArray();
-            if (matches.Length == 0)
-                throw new InvalidOperationException($"Modification target not found under '{scope.name}': {targetPath}");
+            if (matches.Length == 1) {
+                resolved = matches[0];
+                return true;
+            }
             if (matches.Length > 1)
                 throw new InvalidOperationException($"Modification target is ambiguous under '{scope.name}'; specify relative path: {targetPath}");
-            return matches[0];
+            return false;
+        }
+
+        static Transform ResolveUniqueChild(GameObject scope, string targetPath, bool allowSelf) {
+            if (string.IsNullOrWhiteSpace(targetPath))
+                throw new InvalidOperationException("Empty modification target path");
+            if (TryResolveUniqueChild(scope, targetPath, allowSelf, out var tr)) return tr;
+            throw new InvalidOperationException($"Modification target not found under '{scope.name}': {targetPath}");
         }
 
         static Transform ResolveAttachParent(GameObject root, string target) {
@@ -588,6 +628,20 @@ namespace KaihenFactory {
                 var tr = ResolveUniqueChild(scope, raw, allowSelf: false);
                 tr.gameObject.SetActive(false);
                 EditorUtility.SetDirty(tr.gameObject);
+            }
+        }
+
+        static void ApplyModBaseRemoveObjects(GameObject scope, IEnumerable<string> targets, List<string> appliedPaths) {
+            if (targets == null) return;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var raw in targets) {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                if (!TryResolveUniqueChild(scope, raw, allowSelf: false, out var tr)) continue;
+                tr.gameObject.SetActive(false);
+                EditorUtility.SetDirty(tr.gameObject);
+                var rel = AnimationUtility.CalculateTransformPath(tr, scope.transform);
+                var key = string.IsNullOrEmpty(rel) ? tr.gameObject.name : rel;
+                if (seen.Add(key)) appliedPaths.Add(key);
             }
         }
 
@@ -955,15 +1009,19 @@ namespace KaihenFactory {
             List<string> warnings, List<string> errors, out float maxPosDelta, out float maxRotDelta) {
             maxPosDelta = 0f;
             maxRotDelta = 0f;
-            if (string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase) && attachedItems.Length > 0) {
+            var hasAnyMochi = attachedItems.Where((it, idx) =>
+                it != null && string.Equals(FitSpecForItem(job, idx).fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)).Any();
+            if (hasAnyMochi) {
                 var baseBones = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
                 foreach (var tr in root.GetComponentsInChildren<Transform>(true)) {
                     if (tr == null || attachedItems.Any(it => it != null && tr.IsChildOf(it.transform))) continue;
                     var n = Regex.Replace(tr.name ?? "", @"[\s._-]+", "").ToLowerInvariant();
                     if (!string.IsNullOrEmpty(n) && !baseBones.ContainsKey(n)) baseBones[n] = tr;
                 }
-                foreach (var it in attachedItems) {
+                for (var idx = 0; idx < attachedItems.Length; idx++) {
+                    var it = attachedItems[idx];
                     if (it == null) continue;
+                    if (!string.Equals(FitSpecForItem(job, idx).fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) continue;
                     foreach (var smr in it.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
                         if (smr == null || smr.bones == null) continue;
                         foreach (var b in smr.bones) {
@@ -1171,8 +1229,186 @@ namespace KaihenFactory {
             return false;
         }
 
+        struct RenderPixelMetrics {
+            public bool ok;
+            public float foreground_ratio;
+            public float magenta_ratio;
+            public float border_clip_ratio;
+            public byte[] signature;
+        }
+
+        struct PreviewQaMetrics {
+            public bool has_data;
+            public float min_foreground_ratio;
+            public float max_magenta_ratio;
+            public float max_border_clip_ratio;
+            public float modbase_diff_ratio;
+        }
+
+        static bool IsFiniteVector(Vector3 v) =>
+            !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z) &&
+            !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && !float.IsInfinity(v.z);
+
+        static bool IsActiveInHierarchy(Transform tr, Transform root) {
+            for (var cur = tr; cur != null; cur = cur.parent) {
+                if (!cur.gameObject.activeSelf) return false;
+                if (cur == root) return true;
+            }
+            return tr != null && tr.gameObject.activeInHierarchy;
+        }
+
+        static bool IsRenderableMesh(Renderer r, bool requireActive) {
+            if (r == null) return false;
+            if (requireActive && (!r.gameObject.activeInHierarchy || !r.enabled)) return false;
+            if (r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer) return false;
+            if (IsHelperRenderer(r)) return false;
+            if (r is SkinnedMeshRenderer smr) return smr.sharedMesh != null;
+            if (r is MeshRenderer) return r.GetComponent<MeshFilter>()?.sharedMesh != null;
+            return false;
+        }
+
+        static bool TryGetRendererWorldBounds(Renderer r, out Bounds b) {
+            b = default;
+            if (r == null) return false;
+            if (r is SkinnedMeshRenderer smr && smr.sharedMesh != null && smr.sharedMesh.vertexCount > 0) {
+                var baked = new Mesh();
+                try {
+                    smr.BakeMesh(baked, false);
+                    var verts = baked.vertices;
+                    if (verts != null && verts.Length > 0) {
+                        // BakeMesh(..., false) ignores smr.transform.lossyScale (important for 0.01-scaled FBX meshes).
+                        var l2w = Matrix4x4.TRS(smr.transform.position, smr.transform.rotation, Vector3.one);
+                        var first = l2w.MultiplyPoint3x4(verts[0]);
+                        var min = first;
+                        var max = first;
+                        for (var i = 1; i < verts.Length; i++) {
+                            var p = l2w.MultiplyPoint3x4(verts[i]);
+                            if (p.x < min.x) min.x = p.x;
+                            if (p.y < min.y) min.y = p.y;
+                            if (p.z < min.z) min.z = p.z;
+                            if (p.x > max.x) max.x = p.x;
+                            if (p.y > max.y) max.y = p.y;
+                            if (p.z > max.z) max.z = p.z;
+                        }
+                        if (IsFiniteVector(min) && IsFiniteVector(max)) {
+                            b = new Bounds((min + max) * 0.5f, max - min);
+                            if (b.size.sqrMagnitude > 1e-6f) return true;
+                        }
+                    }
+                } catch {
+                    // Fall back to Renderer.bounds when BakeMesh fails in batchmode.
+                } finally {
+                    UnityEngine.Object.DestroyImmediate(baked);
+                }
+            }
+            var rb = r.bounds;
+            if (IsFiniteVector(rb.center) && IsFiniteVector(rb.extents) && rb.size.sqrMagnitude > 1e-6f) {
+                b = rb;
+                return true;
+            }
+            if (r is SkinnedMeshRenderer smrFallback && smrFallback.sharedMesh != null) {
+                var lb = smrFallback.localBounds;
+                if (lb.size.sqrMagnitude <= 1e-6f) lb = smrFallback.sharedMesh.bounds;
+                if (IsFiniteVector(lb.center) && IsFiniteVector(lb.extents) && lb.size.sqrMagnitude > 1e-6f) {
+                    b = new Bounds(r.transform.TransformPoint(lb.center),
+                        Vector3.Scale(lb.size, new Vector3(
+                            Mathf.Abs(r.transform.lossyScale.x),
+                            Mathf.Abs(r.transform.lossyScale.y),
+                            Mathf.Abs(r.transform.lossyScale.z))));
+                    return b.size.sqrMagnitude > 1e-6f;
+                }
+            }
+            return false;
+        }
+
+        static bool ComputeVisibleAvatarBounds(
+            GameObject root, bool requireActive, Func<Renderer, bool> predicate, out Bounds bounds) {
+            bounds = new Bounds(root != null ? root.transform.position : Vector3.zero, Vector3.zero);
+            if (root == null) return false;
+            var hasBounds = false;
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true)) {
+                if (!IsRenderableMesh(r, requireActive)) continue;
+                if (predicate != null && !predicate(r)) continue;
+                if (!TryGetRendererWorldBounds(r, out var rb)) continue;
+                if (!hasBounds) { bounds = rb; hasBounds = true; } else bounds.Encapsulate(rb);
+            }
+            return hasBounds;
+        }
+
+        static RenderPixelMetrics AnalyzeRenderTexture(Texture2D tex, int sigSize = 64) {
+            var metrics = new RenderPixelMetrics();
+            if (tex == null || tex.width <= 0 || tex.height <= 0) return metrics;
+            var pixels = tex.GetPixels32();
+            var w = tex.width;
+            var h = tex.height;
+            if (pixels == null || pixels.Length != w * h) return metrics;
+            var bg = pixels[0];
+            var fg = 0;
+            var magenta = 0;
+            var borderTotal = 0;
+            var borderFg = 0;
+            for (var y = 0; y < h; y++) {
+                var isBorderY = y < 2 || y >= h - 2;
+                var row = y * w;
+                for (var x = 0; x < w; x++) {
+                    var p = pixels[row + x];
+                    var isFg = p.a > 8 && (Math.Abs(p.r - bg.r) > 8 || Math.Abs(p.g - bg.g) > 8 || Math.Abs(p.b - bg.b) > 8);
+                    var isBorder = isBorderY || x < 2 || x >= w - 2;
+                    if (isBorder) borderTotal++;
+                    if (!isFg) continue;
+                    fg++;
+                    if (isBorder) borderFg++;
+                    if (p.r >= 210 && p.g <= 45 && p.b >= 210) magenta++;
+                }
+            }
+            metrics.ok = fg > Math.Max(8, (w * h) / 2000);
+            metrics.foreground_ratio = fg / (float)(w * h);
+            metrics.magenta_ratio = fg > 0 ? magenta / (float)fg : 0f;
+            metrics.border_clip_ratio = borderTotal > 0 ? borderFg / (float)borderTotal : 0f;
+            if (sigSize > 0) {
+                var sig = new byte[sigSize * sigSize * 4];
+                for (var sy = 0; sy < sigSize; sy++) {
+                    var y = (int)(((sy + 0.5f) / sigSize) * h);
+                    if (y >= h) y = h - 1;
+                    for (var sx = 0; sx < sigSize; sx++) {
+                        var x = (int)(((sx + 0.5f) / sigSize) * w);
+                        if (x >= w) x = w - 1;
+                        var p = pixels[y * w + x];
+                        var isFg = p.a > 8 && (Math.Abs(p.r - bg.r) > 8 || Math.Abs(p.g - bg.g) > 8 || Math.Abs(p.b - bg.b) > 8);
+                        var o = (sy * sigSize + sx) * 4;
+                        sig[o] = p.r;
+                        sig[o + 1] = p.g;
+                        sig[o + 2] = p.b;
+                        sig[o + 3] = isFg ? (byte)255 : (byte)0;
+                    }
+                }
+                metrics.signature = sig;
+            }
+            return metrics;
+        }
+
+        static float CompareSignatureDiff(byte[] a, byte[] b) {
+            if (a == null || b == null || a.Length != b.Length || a.Length == 0) return -1f;
+            var unionFg = 0;
+            var diffPx = 0;
+            for (var i = 0; i < a.Length; i += 4) {
+                var fa = a[i + 3] > 0;
+                var fb = b[i + 3] > 0;
+                if (!fa && !fb) continue;
+                unionFg++;
+                if (fa != fb ||
+                    Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]) > 42) {
+                    diffPx++;
+                }
+            }
+            return unionFg > 0 ? diffPx / (float)unionFg : 0f;
+        }
+
         static bool RenderUtilitySnapshot(
-            GameObject prefab, string outPath, int size, Vector3 viewDir, float distanceScale, bool focusLowerFeet) {
+            GameObject prefab, string outPath, int size, Vector3 viewDir, float distanceScale,
+            bool focusLowerFeet, bool strictActiveOnly = true, string[] hidePaths = null,
+            Bounds? overrideBounds = null, Action<RenderPixelMetrics> onMetrics = null,
+            Action<Bounds> onBounds = null) {
             PreviewRenderUtility util = null;
             GameObject clone = null;
             try {
@@ -1188,24 +1424,42 @@ namespace KaihenFactory {
                 util.lights[1].transform.rotation = Quaternion.Euler(340f, 35f, 0f);
                 clone = util.InstantiatePrefabInScene(prefab);
                 if (clone == null) return false;
-                var bounds = new Bounds(clone.transform.position, Vector3.zero);
-                var hasBounds = false;
-                foreach (var r in clone.GetComponentsInChildren<Renderer>(true)) {
-                    if (r == null) continue;
-                    var rb = r.bounds;
-                    if (rb.size.sqrMagnitude <= 1e-6f) continue;
-                    if (!hasBounds) { bounds = rb; hasBounds = true; } else bounds.Encapsulate(rb);
+                if (hidePaths != null) {
+                    foreach (var hp in hidePaths) {
+                        if (string.IsNullOrEmpty(hp)) continue;
+                        var tr = clone.transform.Find(hp);
+                        if (tr != null) tr.gameObject.SetActive(false);
+                    }
                 }
-                if (!hasBounds) bounds = new Bounds(clone.transform.position, Vector3.one * 0.5f);
+                foreach (var smr in clone.GetComponentsInChildren<SkinnedMeshRenderer>(false)) {
+                    if (smr != null) smr.updateWhenOffscreen = true;
+                }
+                Bounds bounds;
+                if (overrideBounds.HasValue) {
+                    bounds = overrideBounds.Value;
+                } else if (!ComputeVisibleAvatarBounds(clone, requireActive: strictActiveOnly, predicate: null, out bounds) &&
+                           !(!strictActiveOnly || ComputeVisibleAvatarBounds(clone, requireActive: false, predicate: null, out bounds))) {
+                    bounds = new Bounds(clone.transform.position, Vector3.one * 0.5f);
+                }
+                onBounds?.Invoke(bounds);
+                var tanHalfFov = Mathf.Tan(util.cameraFieldOfView * 0.5f * Mathf.Deg2Rad);
+                var vdirNorm = viewDir.normalized;
+                var right = Vector3.Cross(Vector3.up, vdirNorm);
+                if (right.sqrMagnitude < 1e-5f) right = Vector3.right;
+                right.Normalize();
                 var focusPoint = bounds.center;
-                var extent = Math.Max(bounds.extents.magnitude, 0.1f);
+                float reqHalf;
                 if (focusLowerFeet) {
-                    var footY = bounds.min.y + Math.Min(bounds.size.y * 0.18f, 0.28f);
-                    focusPoint = new Vector3(bounds.center.x, footY, bounds.center.z);
-                    extent = Math.Max(bounds.extents.x, Math.Max(bounds.extents.z, Math.Min(bounds.size.y * 0.24f, 0.35f)));
+                    var footH = Math.Min(bounds.size.y * 0.20f, 0.30f);
+                    focusPoint = new Vector3(bounds.center.x, bounds.min.y + footH * 0.5f, bounds.center.z);
+                    reqHalf = Math.Max(Math.Max(bounds.extents.x, bounds.extents.z), Math.Max(footH * 0.55f, 0.14f));
+                } else {
+                    var halfH = Mathf.Max(bounds.extents.y, 0.12f);
+                    var halfW = Mathf.Abs(right.x) * bounds.extents.x + Mathf.Abs(right.z) * bounds.extents.z;
+                    reqHalf = Mathf.Max(halfH, halfW / Mathf.Max(util.camera.aspect, 0.5f));
                 }
-                var dist = extent / Mathf.Sin(util.cameraFieldOfView * 0.5f * Mathf.Deg2Rad) * distanceScale;
-                util.camera.transform.position = focusPoint + viewDir.normalized * dist;
+                var dist = (reqHalf / Math.Max(tanHalfFov, 0.05f)) * distanceScale;
+                util.camera.transform.position = focusPoint + vdirNorm * dist;
                 util.camera.transform.LookAt(focusPoint);
                 util.BeginStaticPreview(new Rect(0, 0, size, size));
                 util.camera.Render();
@@ -1216,10 +1470,14 @@ namespace KaihenFactory {
                 if (readable == null) return false;
                 try {
                     if (!TextureHasVisibleContent(readable)) return false;
-                    Directory.CreateDirectory(Path.GetDirectoryName(outPath));
-                    File.WriteAllBytes(outPath + ".tmp", readable.EncodeToPNG());
-                    if (File.Exists(outPath)) File.Delete(outPath);
-                    File.Move(outPath + ".tmp", outPath);
+                    var metrics = AnalyzeRenderTexture(readable);
+                    onMetrics?.Invoke(metrics);
+                    if (!string.IsNullOrEmpty(outPath)) {
+                        Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                        File.WriteAllBytes(outPath + ".tmp", readable.EncodeToPNG());
+                        if (File.Exists(outPath)) File.Delete(outPath);
+                        File.Move(outPath + ".tmp", outPath);
+                    }
                     return true;
                 } finally {
                     UnityEngine.Object.DestroyImmediate(readable);
@@ -1233,11 +1491,20 @@ namespace KaihenFactory {
         }
 
         static bool TryRenderPreviewUtility(GameObject prefab, string outPath) =>
-            RenderUtilitySnapshot(prefab, outPath, 256, new Vector3(0.32f, 0.22f, 1.0f), 1.15f, focusLowerFeet: false);
+            RenderUtilitySnapshot(
+                prefab, outPath, 256, new Vector3(0.32f, 0.22f, 1.0f), 1.14f,
+                focusLowerFeet: false, strictActiveOnly: false);
 
         static void RenderMultiAnglePreviews(
-            GameObject prefab, string selectionId, string projectRoot,
-            out string[] relPaths, out string status, out string reason) {
+            GameObject prefab, string selectionId, string projectRoot, string[] attachedRelativePaths,
+            out string[] relPaths, out string status, out string reason, out PreviewQaMetrics qaMetrics) {
+            qaMetrics = new PreviewQaMetrics {
+                has_data = false,
+                min_foreground_ratio = 0f,
+                max_magenta_ratio = 0f,
+                max_border_clip_ratio = 0f,
+                modbase_diff_ratio = -1f,
+            };
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) {
                 relPaths = Array.Empty<string>();
                 status = "skipped";
@@ -1245,18 +1512,57 @@ namespace KaihenFactory {
                 return;
             }
             var angles = new[] {
-                ("front.png", new Vector3(0.0f, 0.08f, 1.0f), 1.12f, false),
-                ("diagonal.png", new Vector3(0.55f, 0.14f, 0.85f), 1.12f, false),
-                ("back.png", new Vector3(0.0f, 0.10f, -1.0f), 1.12f, false),
-                ("feet.png", new Vector3(0.42f, 0.18f, 0.92f), 1.35f, true),
+                ("front.png", new Vector3(0.0f, 0.06f, 1.0f), 1.10f, false),
+                ("diagonal.png", new Vector3(0.55f, 0.12f, 0.85f), 1.10f, false),
+                ("back.png", new Vector3(0.0f, 0.08f, -1.0f), 1.10f, false),
+                ("feet.png", new Vector3(0.42f, 0.16f, 0.92f), 1.18f, true),
             };
             var rendered = new List<string>(angles.Length);
+            var sigByFile = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var minFg = 1f;
+            var maxMag = 0f;
+            var maxBorder = 0f;
+            Bounds? sharedBounds = null;
             var previewDirRel = ".kaihenfactory/previews/" + selectionId;
             foreach (var (fileName, dir, distScale, feet) in angles) {
                 var rel = previewDirRel + "/" + fileName;
                 var abs = Path.Combine(projectRoot, rel);
-                if (RenderUtilitySnapshot(prefab, abs, 512, dir, distScale, feet))
+                RenderPixelMetrics capturedMetrics = default;
+                var hasMetrics = false;
+                if (RenderUtilitySnapshot(
+                    prefab, abs, 512, dir, distScale, feet, strictActiveOnly: true,
+                    hidePaths: null, overrideBounds: null,
+                    onMetrics: m => { capturedMetrics = m; hasMetrics = true; },
+                    onBounds: b => { if (!sharedBounds.HasValue) sharedBounds = b; })) {
                     rendered.Add(rel);
+                    if (hasMetrics) {
+                        qaMetrics.has_data = true;
+                        if (capturedMetrics.foreground_ratio < minFg) minFg = capturedMetrics.foreground_ratio;
+                        if (capturedMetrics.magenta_ratio > maxMag) maxMag = capturedMetrics.magenta_ratio;
+                        if (!feet && capturedMetrics.border_clip_ratio > maxBorder) maxBorder = capturedMetrics.border_clip_ratio;
+                        if (capturedMetrics.signature != null) sigByFile[fileName] = capturedMetrics.signature;
+                    }
+                }
+            }
+            if (qaMetrics.has_data) {
+                qaMetrics.min_foreground_ratio = minFg;
+                qaMetrics.max_magenta_ratio = maxMag;
+                qaMetrics.max_border_clip_ratio = maxBorder;
+            }
+            if (attachedRelativePaths != null && attachedRelativePaths.Length > 0 && sharedBounds.HasValue) {
+                var diffs = new List<float>();
+                foreach (var (fileName, dir, distScale, _) in angles.Take(2)) {
+                    if (!sigByFile.TryGetValue(fileName, out var variantSig)) continue;
+                    RenderPixelMetrics baseMetrics = default;
+                    if (RenderUtilitySnapshot(
+                        prefab, null, 256, dir, distScale, focusLowerFeet: false, strictActiveOnly: true,
+                        hidePaths: attachedRelativePaths, overrideBounds: sharedBounds,
+                        onMetrics: m => baseMetrics = m) && baseMetrics.signature != null) {
+                        var diff = CompareSignatureDiff(baseMetrics.signature, variantSig);
+                        if (diff >= 0f) diffs.Add(diff);
+                    }
+                }
+                if (diffs.Count > 0) qaMetrics.modbase_diff_ratio = diffs.Average();
             }
             relPaths = rendered.ToArray();
             if (rendered.Count == angles.Length) {
@@ -1321,13 +1627,33 @@ namespace KaihenFactory {
             reason = "Unity AssetPreviewでサムネイルを生成できませんでした（非対応シェーダまたは空メッシュ）";
         }
 
+        static bool IsLikelyArmaturePath(string relPath) {
+            if (string.IsNullOrEmpty(relPath)) return false;
+            return relPath.Equals("Armature", StringComparison.OrdinalIgnoreCase) ||
+                   relPath.StartsWith("Armature/", StringComparison.OrdinalIgnoreCase) ||
+                   relPath.IndexOf("/Armature/", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static float[] SafeVec3Array(Vector3 v) => new[] {
+            (float.IsNaN(v.x) || float.IsInfinity(v.x)) ? 0f : v.x,
+            (float.IsNaN(v.y) || float.IsInfinity(v.y)) ? 0f : v.y,
+            (float.IsNaN(v.z) || float.IsInfinity(v.z)) ? 0f : v.z,
+        };
+
+        internal static bool IsRunningBatchInspect;
+
         public static void InspectPrefabs() {
             var data = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Library/KaihenFactory");
             var reqPath = Path.Combine(data, "inspect-request.json");
             var req = JsonUtility.FromJson<InspectRequest>(File.ReadAllText(reqPath));
             var targets = req?.targets ?? Array.Empty<InspectTarget>();
             if (targets.Any(t => AssetDatabase.LoadAssetAtPath<GameObject>(t.asset_path) == null)) {
-                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                try {
+                    IsRunningBatchInspect = true;
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                } finally {
+                    IsRunningBatchInspect = false;
+                }
             }
             var results = new List<InspectItemResult>(targets.Length);
             foreach (var t in targets) {
@@ -1345,6 +1671,7 @@ namespace KaihenFactory {
                     blendshapes = Array.Empty<string>(),
                     materials = Array.Empty<string>(),
                     attachable_paths = Array.Empty<string>(),
+                    renderer_nodes = Array.Empty<RendererNode>(),
                 };
                 try {
                     var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(t.asset_path);
@@ -1384,7 +1711,8 @@ namespace KaihenFactory {
                     item.source_prefab_chain = chain.ToArray();
 
                     var nested = new SortedSet<string>(StringComparer.Ordinal);
-                    var attachables = new List<string>();
+                    var nonArmatureAttachables = new List<string>();
+                    var armatureAttachables = new List<string>();
                     var seenAttach = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var tr in prefab.GetComponentsInChildren<Transform>(true)) {
                         if (tr.gameObject != prefab) {
@@ -1393,14 +1721,23 @@ namespace KaihenFactory {
                                 var sp = src != null ? AssetDatabase.GetAssetPath(src) : "";
                                 if (!string.IsNullOrEmpty(sp)) nested.Add(NormalizeInspectPath(sp, t.source_kind));
                             }
-                            if (seenAttach.Count < 120) {
-                                var rel = AnimationUtility.CalculateTransformPath(tr, prefab.transform);
-                                if (!string.IsNullOrEmpty(rel) && seenAttach.Add(rel)) attachables.Add(rel);
+                            var rel = AnimationUtility.CalculateTransformPath(tr, prefab.transform);
+                            if (!string.IsNullOrEmpty(rel) && seenAttach.Add(rel)) {
+                                if (IsLikelyArmaturePath(rel)) {
+                                    if (armatureAttachables.Count < 160) armatureAttachables.Add(rel);
+                                } else {
+                                    if (nonArmatureAttachables.Count < 160) nonArmatureAttachables.Add(rel);
+                                }
                             }
                         }
                     }
+                    var combinedAttachables = new List<string>(160);
+                    combinedAttachables.AddRange(nonArmatureAttachables.Take(160));
+                    if (combinedAttachables.Count < 160) {
+                        combinedAttachables.AddRange(armatureAttachables.Take(160 - combinedAttachables.Count));
+                    }
                     item.nested_prefabs = nested.ToArray();
-                    item.attachable_paths = attachables.ToArray();
+                    item.attachable_paths = combinedAttachables.ToArray();
 
                     var bshapes = new List<string>();
                     var seenShapes = new HashSet<string>(StringComparer.Ordinal);
@@ -1416,14 +1753,60 @@ namespace KaihenFactory {
 
                     var mats = new List<string>();
                     var seenMats = new HashSet<string>(StringComparer.Ordinal);
+                    var rendererNodes = new List<RendererNode>();
                     foreach (var r in prefab.GetComponentsInChildren<Renderer>(true)) {
-                        if (r == null || r.sharedMaterials == null) continue;
-                        foreach (var m in r.sharedMaterials) {
-                            if (m != null && !string.IsNullOrEmpty(m.name) && seenMats.Add(m.name) && mats.Count < 100)
-                                mats.Add(m.name);
+                        if (r == null) continue;
+                        var matNames = new List<string>();
+                        var shaderNames = new List<string>();
+                        var missingMatSlots = 0;
+                        if (r.sharedMaterials != null) {
+                            foreach (var m in r.sharedMaterials) {
+                                if (m == null) {
+                                    missingMatSlots++;
+                                    continue;
+                                }
+                                if (!string.IsNullOrEmpty(m.name)) {
+                                    matNames.Add(m.name);
+                                    if (seenMats.Add(m.name) && mats.Count < 100) mats.Add(m.name);
+                                }
+                                if (m.shader != null && !string.IsNullOrEmpty(m.shader.name)) {
+                                    shaderNames.Add(m.shader.name);
+                                }
+                            }
                         }
+                        var relPath = AnimationUtility.CalculateTransformPath(r.transform, prefab.transform);
+                        var nodePath = string.IsNullOrEmpty(relPath) ? r.gameObject.name : relPath;
+                        var vtxCount = 0;
+                        var boneCount = 0;
+                        var nullBoneCount = 0;
+                        if (r is SkinnedMeshRenderer rSmr) {
+                            if (rSmr.sharedMesh != null) vtxCount = rSmr.sharedMesh.vertexCount;
+                            if (rSmr.bones != null) {
+                                boneCount = rSmr.bones.Length;
+                                nullBoneCount = rSmr.bones.Count(b => b == null);
+                            }
+                        } else if (r is MeshRenderer) {
+                            var mf = r.GetComponent<MeshFilter>();
+                            if (mf != null && mf.sharedMesh != null) vtxCount = mf.sharedMesh.vertexCount;
+                        }
+                        TryGetRendererWorldBounds(r, out var rb);
+                        rendererNodes.Add(new RendererNode {
+                            path = nodePath,
+                            name = r.gameObject.name,
+                            renderer_type = r.GetType().Name,
+                            active = IsActiveInHierarchy(r.transform, prefab.transform) && r.enabled,
+                            material_names = matNames.ToArray(),
+                            shader_names = shaderNames.Distinct(StringComparer.Ordinal).ToArray(),
+                            vertex_count = vtxCount,
+                            bone_count = boneCount,
+                            null_bone_count = nullBoneCount,
+                            missing_material_slots = missingMatSlots,
+                            bounds_center = SafeVec3Array(rb.center),
+                            bounds_size = SafeVec3Array(rb.size),
+                        });
                     }
                     item.materials = mats.ToArray();
+                    item.renderer_nodes = rendererNodes.ToArray();
 
                     if (t.need_preview && !string.IsNullOrEmpty(t.preview_output_path)) {
                         RenderPrefabPreview(prefab, t.asset_path, t.preview_output_path, out var ok, out var src, out var reason);
@@ -1489,6 +1872,347 @@ namespace KaihenFactory {
             return null;
         }
 
+        static readonly Regex ModBaseClothPattern = new Regex(
+            @"(^|[^a-z0-9])(cloth|clothes|clothing|costume|dress|wear|outerwear|underwear|inner|bra|brassiere|panties|panty|under|bikini|swimsuit|swimwear|shirt|blouse|top|tops|skirt|pants|buggypants|hakama|trousers|shorts|shoe|shoes|boot|boots|sneakers|sandal|sandals|heel|heels|sock|socks|sox|stocking|stockings|tights|garter|glove|gloves|globes|armwarmer|legwarmer|jacket|coat|hoodie|parka|cardigan|bolero|sweater|apron|onepiece|pajama|pajamas|lingerie|uniform|sailor|blazer|vest|collar|tie|necktie|bowtie|choker|ribbon|bow|hat|cap|beret|crown|hairpin|hairband|headband|headwear|clip|earring|flowerring|glasses|goggle|goggles|bag|pouch|belt|strap|frill|lace|cape|cloak|scarf|muffler|petticoat|camisole|acc|acce|accessory|kamikazari|kazari|fukukazari|furappe|frappe|corset|overalls|kimono|yukata|maid)([^a-z0-9]|$)|buggypants|outerwear|brassiere|sneakers|kamikazari|fukukazari|衣装|服|下着|ブラ|パンツ|スカート|シャツ|靴下|靴|ブーツ|帽子|リボン|装飾|アクセ|チョーカー|袴|髪飾り",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static readonly Regex ModBaseCorePattern = new Regex(
+            @"(^|[^a-z0-9])(body|bodyall|skin|face|head|eye|eyes|lash|lashes|brow|brows|mouth|tongue|tooth|teeth|lip|lips|cheek|tear|sweat|blush|hair|hairs|ahoge|bang|bangs|kemomimi|mimi|ear|ears|humanear|horn|tail|sippo|shippo|wing|wings|halo|nail|fang)([^a-z0-9]|$)|素体|体|顔|目|髪|耳|尻尾|しっぽ",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static bool IsUnderAnyAttached(Transform tr, GameObject[] attachedItems) =>
+            attachedItems != null && attachedItems.Any(it => it != null && tr.IsChildOf(it.transform));
+
+        static string NormalizeNodePath(Transform tr, Transform root) {
+            var rel = AnimationUtility.CalculateTransformPath(tr, root);
+            return string.IsNullOrEmpty(rel) ? tr.gameObject.name : rel.Replace('\\', '/');
+        }
+
+        static string[] SplitCamelAndTokens(string value) {
+            var spaced = Regex.Replace(value ?? "", @"([a-z])([A-Z])", "$1 $2");
+            return new[] { value ?? "", spaced };
+        }
+
+        static bool IsLikelyClothingRenderer(string relPath, string leafName) {
+            foreach (var s in SplitCamelAndTokens(relPath + " " + leafName)) {
+                if (ModBaseClothPattern.IsMatch(s)) return true;
+            }
+            return false;
+        }
+
+        static bool IsLikelyCoreBodyRenderer(string relPath, string leafName) {
+            if (IsLikelyClothingRenderer(relPath, leafName)) return false;
+            foreach (var s in SplitCamelAndTokens(relPath + " " + leafName)) {
+                if (ModBaseCorePattern.IsMatch(s)) return true;
+            }
+            return false;
+        }
+
+        static bool HasBrokenSkinBones(SkinnedMeshRenderer smr) {
+            if (smr == null || smr.sharedMesh == null) return true;
+            var mesh = smr.sharedMesh;
+            if (mesh.vertexCount <= 0) return false;
+            var weights = mesh.boneWeights;
+            if (weights == null || weights.Length == 0) return false;
+            var bones = smr.bones;
+            if (bones == null || bones.Length == 0) return true;
+            var isNull = new bool[bones.Length];
+            var anyNull = false;
+            for (var i = 0; i < bones.Length; i++) {
+                if (bones[i] == null) {
+                    isNull[i] = true;
+                    anyNull = true;
+                }
+            }
+            if (!anyNull) return false;
+            // Official ModBase prefabs and MochiFitter outputs can keep unused null slots in smr.bones;
+            // only flag null/out-of-range bones that actually carry non-zero vertex skin weight.
+            const float minWeight = 0.001f;
+            for (var v = 0; v < weights.Length; v++) {
+                var bw = weights[v];
+                if (bw.weight0 > minWeight && (bw.boneIndex0 < 0 || bw.boneIndex0 >= isNull.Length || isNull[bw.boneIndex0])) return true;
+                if (bw.weight1 > minWeight && (bw.boneIndex1 < 0 || bw.boneIndex1 >= isNull.Length || isNull[bw.boneIndex1])) return true;
+                if (bw.weight2 > minWeight && (bw.boneIndex2 < 0 || bw.boneIndex2 >= isNull.Length || isNull[bw.boneIndex2])) return true;
+                if (bw.weight3 > minWeight && (bw.boneIndex3 < 0 || bw.boneIndex3 >= isNull.Length || isNull[bw.boneIndex3])) return true;
+            }
+            return false;
+        }
+
+        static void EvaluateVisualQuality(
+            GameObject instance, Job job, GameObject[] attachedItems, bool[] sourceItemHasMesh,
+            string[] modBaseAppliedRemovals, PreviewQaMetrics qaMetrics,
+            string previewStatus, string[] previewPaths, float maxPosDelta, float maxRotDelta,
+            List<string> warnings, List<string> validationErrors,
+            out string qaStatus, out string qaSummary, out VisualQaCheck[] qaChecks,
+            out string[] modBaseRemainingActive) {
+            var checks = new List<VisualQaCheck>();
+            var remainingBaseList = new List<string>();
+            var hasCritical = validationErrors.Count > 0;
+            var hasWarning = false;
+
+            void AddCheck(string code, string severity, string summary, string metric = "") {
+                checks.Add(new VisualQaCheck { code = code, severity = severity, summary = summary, metric = metric });
+                if (severity == "critical") hasCritical = true;
+                else if (severity == "warning") hasWarning = true;
+            }
+
+            var explicitKeepSet = new HashSet<string>(StringComparer.Ordinal);
+            if (job.mod_base_keep_objects != null) {
+                foreach (var k in job.mod_base_keep_objects) {
+                    if (!string.IsNullOrWhiteSpace(k)) explicitKeepSet.Add(k.Replace('\\', '/').Trim('/'));
+                }
+            }
+            if (job.overrides != null) {
+                foreach (var ov in job.overrides) {
+                    if (ov != null && ov.kind == "toggle" && ov.enabled && !string.IsNullOrWhiteSpace(ov.target_path)) {
+                        explicitKeepSet.Add(ov.target_path.Replace('\\', '/').Trim('/'));
+                    }
+                }
+            }
+            var intendedRemovedSet = new HashSet<string>(StringComparer.Ordinal);
+            if (job.mod_base_remove_objects != null) {
+                foreach (var r in job.mod_base_remove_objects) {
+                    if (!string.IsNullOrWhiteSpace(r)) intendedRemovedSet.Add(r.Replace('\\', '/').Trim('/'));
+                }
+            }
+
+            if (job.strip_base_clothing && attachedItems.Length > 0) {
+                foreach (var r in instance.GetComponentsInChildren<Renderer>(true)) {
+                    if (!IsRenderableMesh(r, requireActive: true) || IsUnderAnyAttached(r.transform, attachedItems)) continue;
+                    var rel = NormalizeNodePath(r.transform, instance.transform);
+                    var leaf = r.gameObject.name;
+                    var isExplicitKeep = explicitKeepSet.Contains(rel) || explicitKeepSet.Contains(leaf);
+                    if (isExplicitKeep) continue;
+                    var shouldStrip = intendedRemovedSet.Contains(rel) || intendedRemovedSet.Contains(leaf) ||
+                        ((job.mod_base_keep_objects == null || job.mod_base_keep_objects.Length == 0) &&
+                         IsLikelyClothingRenderer(rel, leaf));
+                    if (shouldStrip) remainingBaseList.Add(rel);
+                }
+                if (remainingBaseList.Count > 0) {
+                    AddCheck("mod_base_clothing_remaining", "critical",
+                        "着せ替え元の既定衣装・下着が有効のまま残っています: " + string.Join(", ", remainingBaseList.Take(6)),
+                        $"count={remainingBaseList.Count}");
+                }
+            }
+
+            var errorShaders = new List<string>();
+            var nullBoneRenderers = new List<string>();
+            var activeRenderers = instance.GetComponentsInChildren<Renderer>(true)
+                .Where(r => IsRenderableMesh(r, requireActive: true)).ToArray();
+            foreach (var r in activeRenderers) {
+                var rel = NormalizeNodePath(r.transform, instance.transform);
+                var mats = r.sharedMaterials;
+                if (mats == null || mats.Length == 0 || mats.Any(m => m == null || m.shader == null ||
+                    m.shader.name == "Hidden/InternalErrorShader")) {
+                    errorShaders.Add(rel);
+                }
+                if (r is SkinnedMeshRenderer smr && HasBrokenSkinBones(smr)) {
+                    nullBoneRenderers.Add(rel);
+                }
+            }
+            var anim = instance.GetComponent<Animator>();
+            if (anim == null || !anim.enabled || !anim.isHuman) {
+                nullBoneRenderers.Add("Animator(missing_or_non_humanoid)");
+            }
+            if (errorShaders.Count > 0 || (qaMetrics.has_data && qaMetrics.max_magenta_ratio > 0.002f)) {
+                AddCheck("error_shader_or_missing_material", "critical",
+                    "MissingマテリアルまたはError Shaderが検出されました: " +
+                    (errorShaders.Count > 0 ? string.Join(", ", errorShaders.Take(5)) : $"magenta={qaMetrics.max_magenta_ratio:P1}"),
+                    $"renderers={errorShaders.Count};magenta={qaMetrics.max_magenta_ratio:F4}");
+            }
+            if (nullBoneRenderers.Count > 0) {
+                AddCheck("unbound_or_missing_bones", "critical",
+                    "未バインドボーンまたは壊れたSkinnedMeshRendererを検出しました: " + string.Join(", ", nullBoneRenderers.Take(5)),
+                    $"count={nullBoneRenderers.Count}");
+            }
+
+            var missingOutfits = new List<string>();
+            for (var i = 0; i < attachedItems.Length; i++) {
+                if (sourceItemHasMesh != null && i < sourceItemHasMesh.Length && !sourceItemHasMesh[i]) continue;
+                var it = attachedItems[i];
+                if (it == null || !it.GetComponentsInChildren<Renderer>(true).Any(r => IsRenderableMesh(r, requireActive: true))) {
+                    missingOutfits.Add(it != null ? it.name : $"item#{i + 1}");
+                }
+            }
+            if (missingOutfits.Count > 0) {
+                AddCheck("missing_or_empty_outfit", "critical",
+                    "装着アイテムの有効メッシュが存在しません: " + string.Join(", ", missingOutfits),
+                    $"count={missingOutfits.Count}");
+            }
+
+            if (!ComputeVisibleAvatarBounds(instance, requireActive: true, null, out var totalBounds) ||
+                totalBounds.size.y < 0.45f || totalBounds.size.y > 3.20f ||
+                totalBounds.size.x > 2.60f || totalBounds.size.z > 2.60f) {
+                AddCheck("bounds_out_of_range", "critical",
+                    $"最終バウンディングサイズが異常です (W={totalBounds.size.x:F2}m, H={totalBounds.size.y:F2}m, D={totalBounds.size.z:F2}m)",
+                    $"size={totalBounds.size.x:F2}x{totalBounds.size.y:F2}x{totalBounds.size.z:F2}");
+            } else {
+                var floorGap = Mathf.Abs(totalBounds.min.y - instance.transform.position.y);
+                if (floorGap > 0.30f) {
+                    AddCheck("avatar_floating_or_sunken", "critical",
+                        $"アバターの接地高さに大きなズレがあります (gap={floorGap:F2}m)",
+                        $"floorGap={floorGap:F3}");
+                }
+            }
+
+            var hasBodyBounds = ComputeVisibleAvatarBounds(
+                instance, requireActive: true, r => !IsUnderAnyAttached(r.transform, attachedItems), out var bodyBounds);
+            var maxOutfitHeight = 0f;
+            var hasCombinedOutfitBounds = false;
+            var combinedOutfitBounds = new Bounds();
+            if (hasBodyBounds) {
+                for (var i = 0; i < attachedItems.Length; i++) {
+                    var it = attachedItems[i];
+                    if (it == null) continue;
+                    if (!ComputeVisibleAvatarBounds(
+                        instance, requireActive: true, r => r.transform.IsChildOf(it.transform), out var ob)) continue;
+                    maxOutfitHeight = Mathf.Max(maxOutfitHeight, ob.size.y);
+                    if (!hasCombinedOutfitBounds) {
+                        combinedOutfitBounds = ob;
+                        hasCombinedOutfitBounds = true;
+                    } else {
+                        combinedOutfitBounds.Encapsulate(ob);
+                    }
+                    var expanded = new Bounds(bodyBounds.center, bodyBounds.size + Vector3.one * 0.50f);
+                    var distToBody = Mathf.Sqrt(bodyBounds.SqrDistance(ob.center));
+                    if (!expanded.Intersects(ob) && distToBody > 0.65f) {
+                        AddCheck("outfit_detached_bounds", "critical",
+                            $"装着アイテム '{it.name}' が本体から大きく離れています ({distToBody:F2}m)",
+                            $"dist={distToBody:F3}");
+                    } else if (!bodyBounds.Intersects(ob) && distToBody > 0.32f) {
+                        AddCheck("outfit_offset_suspect", "warning",
+                            $"装着位置が本体からやや離れています ({it.name}: {distToBody:F2}m)",
+                            $"dist={distToBody:F3}");
+                    }
+                }
+            }
+
+            if (maxPosDelta > 0.35f || maxRotDelta > 45.0f) {
+                AddCheck("retarget_bone_delta_critical", "critical",
+                    $"MochiFitterボーン偏差が許容限界を超過しました (pos={maxPosDelta:F3}m, rot={maxRotDelta:F1}deg)",
+                    $"maxPos={maxPosDelta:F3};maxRot={maxRotDelta:F1}");
+            } else if (maxPosDelta > 0.10f || maxRotDelta > 15.0f) {
+                AddCheck("retarget_bone_delta_suspect", "warning",
+                    $"MochiFitterボーン偏差がやや大きいため外観確認が必要です (pos={maxPosDelta:F3}m, rot={maxRotDelta:F1}deg)",
+                    $"maxPos={maxPosDelta:F3};maxRot={maxRotDelta:F1}");
+            }
+
+            if (previewStatus != "rendered" || (previewPaths?.Length ?? 0) < 4 ||
+                (qaMetrics.has_data && qaMetrics.min_foreground_ratio < 0.015f)) {
+                AddCheck("preview_render_incomplete", "critical",
+                    $"4アングルプレビューの描画が未完了または空白です (status={previewStatus}, count={previewPaths?.Length ?? 0})",
+                    $"fgMin={qaMetrics.min_foreground_ratio:F3}");
+            } else if (qaMetrics.has_data && (qaMetrics.min_foreground_ratio < 0.06f || qaMetrics.max_border_clip_ratio > 0.03f)) {
+                AddCheck("preview_framing_warning", "warning",
+                    "プレビュー画像で被写体が小さすぎるか端で見切れている可能性があります",
+                    $"fgMin={qaMetrics.min_foreground_ratio:F3};clip={qaMetrics.max_border_clip_ratio:F3}");
+            }
+
+            if (job.strip_base_clothing && attachedItems.Length > 0) {
+                if (hasCombinedOutfitBounds && modBaseAppliedRemovals != null && modBaseAppliedRemovals.Length > 0 &&
+                    anim != null && anim.isHuman) {
+                    var hipsTr = anim.GetBoneTransform(HumanBodyBones.Hips);
+                    var chestTr = anim.GetBoneTransform(HumanBodyBones.UpperChest) ?? anim.GetBoneTransform(HumanBodyBones.Chest);
+                    if (hipsTr != null && chestTr != null) {
+                        var torsoSpan = chestTr.position.y - hipsTr.position.y;
+                        if (torsoSpan > 0.05f &&
+                            (combinedOutfitBounds.min.y > hipsTr.position.y + torsoSpan * 0.35f ||
+                             combinedOutfitBounds.max.y < chestTr.position.y)) {
+                            AddCheck("partial_outfit_coverage_suspect", "warning",
+                                "素体衣装を除去しましたが装着衣装が胴体または腰回りを十分に覆っていません（重ね着・外観確認推奨）",
+                                $"minY={combinedOutfitBounds.min.y:F2};maxY={combinedOutfitBounds.max.y:F2};hipsY={hipsTr.position.y:F2};chestY={chestTr.position.y:F2}");
+                        }
+                    }
+                }
+                if (qaMetrics.modbase_diff_ratio >= 0f && qaMetrics.modbase_diff_ratio < 0.045f && maxOutfitHeight >= 0.25f) {
+                    AddCheck("outfit_silhouette_minimal", "warning",
+                        $"素体との見た目差分が極端に小さいため衣装の埋まり・非表示が疑われます (diff={qaMetrics.modbase_diff_ratio:P1})",
+                        $"diff={qaMetrics.modbase_diff_ratio:F4}");
+                }
+
+                // Flag suspected chest/hip enlargement or unconfigured shrink when torso-covering outfit lacks any shrink/cutter handling.
+                var hasEnlargedChestOnBody = false;
+                var torsoShrinkNames = new List<string>();
+                var anyTorsoShrinkActive = false;
+                foreach (var r in activeRenderers) {
+                    if (IsUnderAnyAttached(r.transform, attachedItems) || !(r is SkinnedMeshRenderer bSmr) || bSmr.sharedMesh == null) continue;
+                    var mesh = bSmr.sharedMesh;
+                    for (var bi = 0; bi < mesh.blendShapeCount; bi++) {
+                        var bname = mesh.GetBlendShapeName(bi) ?? "";
+                        var weight = bSmr.GetBlendShapeWeight(bi);
+                        if ((bname.IndexOf("Breasts_Big", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Breasts_Cow", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                            weight > 5f) {
+                            hasEnlargedChestOnBody = true;
+                        }
+                        if (bname.IndexOf("Shrink_", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            (bname.IndexOf("Cloth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Body", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Torso", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Bust", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Breast", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Upper", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             bname.IndexOf("Top", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                            torsoShrinkNames.Add(bname);
+                            if (weight > 5f) anyTorsoShrinkActive = true;
+                        }
+                    }
+                }
+                var anyMochiTorso = false;
+                for (var i = 0; i < attachedItems.Length; i++) {
+                    var it = attachedItems[i];
+                    if (it == null) continue;
+                    var mode = FitSpecForItem(job, i).fit_mode;
+                    if (!string.Equals(mode, "mochifitter", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (ComputeVisibleAvatarBounds(instance, requireActive: true, r => r.transform.IsChildOf(it.transform), out var mOb) &&
+                        mOb.size.y >= 0.35f) {
+                        anyMochiTorso = true;
+                        break;
+                    }
+                }
+                if ((hasEnlargedChestOnBody && maxOutfitHeight >= 0.25f) ||
+                    (anyMochiTorso && torsoShrinkNames.Count > 0 && !anyTorsoShrinkActive)) {
+                    var hasOutfitBigOrShrink = attachedItems.Any(it => it != null && it.GetComponentsInChildren<MonoBehaviour>(true).Any(c =>
+                        c != null && (c.GetType().Name == "ModularAvatarShapeChanger" || c.GetType().Name == "ModularAvatarMeshCutter" ||
+                                      c.GetType().Name == "ModularAvatarBlendshapeSync")));
+                    if (!hasOutfitBigOrShrink) {
+                        var summary = hasEnlargedChestOnBody
+                            ? "素体の胸囲シェイプキーが有効のまま胴体衣装にShrink/MeshCutter設定がなく貫通の恐れがあります"
+                            : $"MochiFitter変換衣装に対して素体のShrink系シェイプキー({torsoShrinkNames[0]})が未設定のため貫通の恐れがあります（外観要確認）";
+                        var metric = hasEnlargedChestOnBody
+                            ? "breastsBigActive=true"
+                            : $"unconfiguredShrink={torsoShrinkNames[0]}";
+                        AddCheck("shrink_shape_unconfigured_suspect", "warning", summary, metric);
+                    }
+                }
+            }
+
+            foreach (var err in validationErrors) {
+                if (!checks.Any(c => c.severity == "critical" && c.summary == err)) {
+                    checks.Add(new VisualQaCheck { code = "validation_error", severity = "critical", summary = err, metric = "" });
+                }
+            }
+
+            modBaseRemainingActive = remainingBaseList.ToArray();
+            qaChecks = checks.ToArray();
+            if (hasCritical) {
+                qaStatus = "failed";
+                qaSummary = checks.First(c => c.severity == "critical").summary;
+            } else if (hasWarning) {
+                qaStatus = "review_required";
+                qaSummary = checks.First(c => c.severity == "warning").summary;
+            } else {
+                qaStatus = "passed";
+                qaSummary = qaMetrics.modbase_diff_ratio >= 0f
+                    ? $"0-token視覚QA合格 (4アングル描画完了・素体衣服除去{modBaseAppliedRemovals.Length}件・差分{qaMetrics.modbase_diff_ratio:P0})"
+                    : $"0-token視覚QA合格 (4アングル描画完了・素体除去{modBaseAppliedRemovals.Length}件)";
+                checks.Add(new VisualQaCheck { code = "visual_qa_passed", severity = "info", summary = qaSummary, metric = $"fgMin={qaMetrics.min_foreground_ratio:F3}" });
+                qaChecks = checks.ToArray();
+            }
+        }
+
         static void FinalizeAvatarVariant(
             Job job, string data, GameObject avatar, GameObject[] items, List<string> createdAssets,
             string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids) {
@@ -1501,6 +2225,7 @@ namespace KaihenFactory {
             var warnings = new List<string>();
             var validationErrors = new List<string>();
             var cowMaterials = new Dictionary<Material, Material>();
+            var modBaseAppliedRemovals = new List<string>();
             try {
                 instance.name = job.avatar_name;
                 var manager = Components(instance, PipelineType).Single();
@@ -1510,10 +2235,26 @@ namespace KaihenFactory {
                 blueprint.stringValue = job.blueprint_id ?? "";
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 PrefabUtility.RecordPrefabInstancePropertyModifications(manager);
+                ApplyModBaseRemoveObjects(instance, job.mod_base_remove_objects, modBaseAppliedRemovals);
+                if (job.strip_base_clothing && items.Length > 0 &&
+                    (job.mod_base_remove_objects == null || job.mod_base_remove_objects.Length == 0) &&
+                    (job.mod_base_keep_objects == null || job.mod_base_keep_objects.Length == 0)) {
+                    var fallbackCloth = instance.GetComponentsInChildren<Renderer>(true)
+                        .Where(r => IsRenderableMesh(r, requireActive: true))
+                        .Select(r => NormalizeNodePath(r.transform, instance.transform))
+                        .Where(p => IsLikelyClothingRenderer(p, p.Split('/').LastOrDefault() ?? p))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    ApplyModBaseRemoveObjects(instance, fallbackCloth, modBaseAppliedRemovals);
+                }
                 ApplyRemoveObjects(instance, job.remove_objects);
                 var attachedOutfits = new List<GameObject>(items.Length);
+                var attachedRelPaths = new List<string>(items.Length);
+                var sourceItemHasMesh = new bool[items.Length];
                 for (var itemIdx = 0; itemIdx < items.Length; itemIdx++) {
                     var item = items[itemIdx];
+                    sourceItemHasMesh[itemIdx] = item != null &&
+                        item.GetComponentsInChildren<Renderer>(true).Any(r => IsRenderableMesh(r, requireActive: false));
                     var attachTarget = (job.item_attach_targets != null && itemIdx < job.item_attach_targets.Length)
                         ? job.item_attach_targets[itemIdx] : null;
                     var parentTr = ResolveAttachParent(instance, attachTarget);
@@ -1527,6 +2268,8 @@ namespace KaihenFactory {
                     }
                     ApplyOutfit(instance, outfit);
                     attachedOutfits.Add(outfit);
+                    var rel = AnimationUtility.CalculateTransformPath(outfit.transform, instance.transform);
+                    if (!string.IsNullOrEmpty(rel)) attachedRelPaths.Add(rel);
                 }
                 var scaleSummary = ApplyScaleCompensation(instance, attachedOutfits, warnings);
                 for (var i = 0; i < attachedOutfits.Count; i++) {
@@ -1549,6 +2292,62 @@ namespace KaihenFactory {
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
+                createdAssets.Add(output);
+                AssetDatabase.SaveAssets();
+
+                RenderMultiAnglePreviews(
+                    saved, job.selection_id, projectRoot, attachedRelPaths.ToArray(),
+                    out var previewPaths, out var previewStatus, out var previewReason, out var qaMetrics);
+
+                EvaluateVisualQuality(
+                    instance, job, attachedOutfits.ToArray(), sourceItemHasMesh,
+                    modBaseAppliedRemovals.ToArray(), qaMetrics, previewStatus, previewPaths,
+                    maxPosDelta, maxRotDelta, warnings, validationErrors,
+                    out var qaStatus, out var qaSummary, out var qaChecks, out var modBaseRemaining);
+
+                var requestedVis = string.IsNullOrWhiteSpace(job.visibility)
+                    ? (string.IsNullOrEmpty(job.blueprint_id) ? "private" : "preserve")
+                    : job.visibility.Trim().ToLowerInvariant();
+                var visNote = requestedVis == "public"
+                    ? "Public upload requested (CAU 0.3.12 defaults new uploads to Private; confirm visibility in VRCSDK Control Panel/VRChat after upload)."
+                    : (requestedVis == "preserve"
+                        ? "Preserve existing avatar visibility on VRChat during update."
+                        : "Private upload setting requested.");
+
+                if (qaStatus == "failed") {
+                    var failResult = new Result {
+                        selection_id = job.selection_id, request_hash = job.request_hash,
+                        attempt_id = job.attempt_id,
+                        output_prefab_guid = "", output_prefab_path = "",
+                        requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
+                        requested_visibility = requestedVis, visibility_note = visNote,
+                        upload_setting_id = "", state = "visual_qa_failed",
+                        fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
+                        source_character = job.source_character, target_character = job.target_character,
+                        profile_id = job.profile_id,
+                        mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
+                        converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
+                        converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
+                        scale_compensation = scaleSummary,
+                        retarget_max_pos_delta = maxPosDelta,
+                        retarget_max_rot_delta = maxRotDelta,
+                        sdk_autofix_applied = sdkAutofix,
+                        preview_status = previewStatus,
+                        preview_reason = previewReason,
+                        preview_paths = previewPaths,
+                        visual_qa_status = qaStatus,
+                        visual_qa_summary = qaSummary,
+                        visual_qa_checks = qaChecks,
+                        mod_base_applied_removals = modBaseAppliedRemovals.ToArray(),
+                        mod_base_remaining_active = modBaseRemaining,
+                        validation_warnings = warnings.ToArray(),
+                        validation_errors = validationErrors.Concat(new[] { qaSummary }).Distinct().ToArray(),
+                        dependencies = Array.Empty<DependencyFile>(),
+                    };
+                    WriteReceipt(Path.Combine(data, "batch-result.json"), failResult);
+                    throw new InvalidOperationException("Visual QA failed: " + qaSummary);
+                }
+
                 var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
                 setting.avatarName = job.avatar_name;
                 setting.avatarDescriptor = new MaySceneReference(Components(saved, DescriptorType).Single());
@@ -1570,19 +2369,6 @@ namespace KaihenFactory {
                     warnings.Add("Build dependency snapshot skipped: " + depEx.GetType().Name + ": " + depEx.Message);
                 }
 
-                RenderMultiAnglePreviews(
-                    saved, job.selection_id, projectRoot,
-                    out var previewPaths, out var previewStatus, out var previewReason);
-
-                var requestedVis = string.IsNullOrWhiteSpace(job.visibility)
-                    ? (string.IsNullOrEmpty(job.blueprint_id) ? "private" : "preserve")
-                    : job.visibility.Trim().ToLowerInvariant();
-                var visNote = requestedVis == "public"
-                    ? "Public upload requested (CAU 0.3.12 defaults new uploads to Private; confirm visibility in VRCSDK Control Panel/VRChat after upload)."
-                    : (requestedVis == "preserve"
-                        ? "Preserve existing avatar visibility on VRChat during update."
-                        : "Private upload setting requested.");
-
                 var result = new Result {
                     selection_id = job.selection_id, request_hash = job.request_hash,
                     attempt_id = job.attempt_id,
@@ -1603,6 +2389,11 @@ namespace KaihenFactory {
                     preview_status = previewStatus,
                     preview_reason = previewReason,
                     preview_paths = previewPaths,
+                    visual_qa_status = qaStatus,
+                    visual_qa_summary = qaSummary,
+                    visual_qa_checks = qaChecks,
+                    mod_base_applied_removals = modBaseAppliedRemovals.ToArray(),
+                    mod_base_remaining_active = modBaseRemaining,
                     validation_warnings = warnings.ToArray(),
                     validation_errors = validationErrors.ToArray(),
                     dependencies = depSnapshot,
@@ -1874,7 +2665,16 @@ namespace KaihenFactory {
                     throw;
                 }
             }
-            FinalizeAvatarVariant(job, data, avatar, items, createdAssets, "", "", Array.Empty<string>(), Array.Empty<string>());
+            try {
+                FinalizeAvatarVariant(job, data, avatar, items, createdAssets, "", "", Array.Empty<string>(), Array.Empty<string>());
+            } catch (Exception ex) {
+                Debug.LogException(ex);
+                if (Application.isBatchMode) {
+                    EditorApplication.Exit(1);
+                    return;
+                }
+                throw;
+            }
         }
     }
 }

@@ -33,6 +33,14 @@ local_asset_files as (
     where source_scope = 'assets'
       and starts_with(lower(asset_path), 'assets/outfitretargetingsystem/editor/')
 ),
+local_configs as (
+    select
+        lower(config_kind) as config_kind,
+        source_char_key,
+        target_char_key
+    from {{ ref('stg_local__mochifitter_configs') }}
+    where is_temp is not true
+),
 avatar_names as (
     select
         product_id,
@@ -47,29 +55,79 @@ profile_best as (
         mp.*,
         (mp.download_product_id is not null and op.product_id is not null) as is_owned_profile,
         coalesce(
+            nullif(
+                case
+                    when mp.avatar_name like '%椎名%' then 'shiina'
+                    when mp.avatar_name like '%狐雨%' then 'kosame'
+                    when mp.avatar_name like '%しなの%' then 'shinano'
+                    when mp.avatar_name like '%桔梗%' then 'kikyo'
+                    when mp.avatar_name like '%マヌカ%' then 'manuka'
+                    when mp.avatar_name like '%ミルティナ%' then 'milltina'
+                    when mp.avatar_name like '%セレスティア%' then 'selestia'
+                    when mp.avatar_name like '%イナバ%' then 'inaba'
+                    when mp.avatar_name like '%セレナート%' then 'cereate'
+                    when mp.avatar_name like '%ポチ%' then 'pochi'
+                    when mp.avatar_name like '%ハオラン%' then 'haolan'
+                    when mp.avatar_name like '%ユリウス%' then 'julius'
+                    when mp.avatar_name like '%アオイ%' then 'aoi'
+                    when mp.avatar_name like '%ルルム%' then 'lulum'
+                    else ''
+                end,
+                ''
+            ),
+            nullif(mp.avatar_name_key, ''),
+            av.char_key,
             nullif(regexp_replace(lower(coalesce(av.slug, av.name_en, mp.avatar_name, '')), '[^a-z0-9]+', '', 'g'), ''),
+            lower(trim(regexp_replace(coalesce(mp.avatar_name, ''), '\s+', '', 'g'))),
             mp.profile_id
         ) as derived_char_key
     from {{ ref('stg_mochifitter__profiles') }} mp
     left join owned_products op on op.product_id = mp.download_product_id
     left join avatar_names av on av.product_id = mp.avatar_product_id
 ),
+profile_enriched as (
+    select
+        p.*,
+        (
+            p.is_owned_profile
+            or exists (
+                select 1 from local_asset_files la
+                where la.asset_path_low like '%config_' || p.derived_char_key || '%2template.json'
+            )
+            or exists (
+                select 1 from local_configs lc
+                where lc.config_kind = 'to_template' and lc.source_char_key = p.derived_char_key
+            )
+        ) as has_local_reverse,
+        (
+            p.is_owned_profile
+            or exists (
+                select 1 from local_asset_files la
+                where la.asset_path_low like '%config_template%' || p.derived_char_key || '.json'
+            )
+            or exists (
+                select 1 from local_configs lc
+                where lc.config_kind = 'from_template' and lc.target_char_key = p.derived_char_key
+            )
+        ) as has_local_forward
+    from profile_best p
+),
 reverse_profiles as (
     select *
-    from profile_best
+    from profile_enriched
     where reverse is true
     qualify row_number() over (
-        partition by avatar_product_id
-        order by is_owned_profile desc, free desc, official desc, profile_id
+        partition by avatar_product_id, derived_char_key
+        order by is_owned_profile desc, has_local_reverse desc, free desc, official desc, profile_id
     ) = 1
 ),
 forward_profiles as (
     select *
-    from profile_best
+    from profile_enriched
     where forward is true
     qualify row_number() over (
-        partition by avatar_product_id
-        order by is_owned_profile desc, free desc, official desc, profile_id
+        partition by avatar_product_id, derived_char_key
+        order by is_owned_profile desc, has_local_forward desc, free desc, official desc, profile_id
     ) = 1
 ),
 listed as (
@@ -202,22 +260,14 @@ convertible_candidates as (
         src_c.avatar_product_id as source_avatar_product_id,
         src_mp.profile_id as source_profile_id,
         dst_mp.profile_id as target_profile_id,
-        (src_mp.is_owned_profile or exists (
-            select 1 from local_asset_files la where la.asset_path_low like '%config_' || src_mp.derived_char_key || '%2template.json'
-        )) as source_profile_owned,
-        (dst_mp.is_owned_profile or exists (
-            select 1 from local_asset_files la where la.asset_path_low like '%config_template%' || dst_mp.derived_char_key || '.json'
-        )) as target_profile_owned,
+        src_mp.has_local_reverse as source_profile_owned,
+        dst_mp.has_local_forward as target_profile_owned,
         src_mp.free as source_profile_free,
         dst_mp.free as target_profile_free,
         (
             coalesce((select core_owned from mochifitter_core_owned), false)
-            and (src_mp.is_owned_profile or exists (
-                select 1 from local_asset_files la where la.asset_path_low like '%config_' || src_mp.derived_char_key || '%2template.json'
-            ))
-            and (dst_mp.is_owned_profile or exists (
-                select 1 from local_asset_files la where la.asset_path_low like '%config_template%' || dst_mp.derived_char_key || '.json'
-            ))
+            and src_mp.has_local_reverse
+            and dst_mp.has_local_forward
         ) as mochifitter_profiles_owned
     from {{ ref('mart_products') }} dst
     join forward_profiles dst_mp on dst_mp.avatar_product_id = dst.product_id
@@ -246,7 +296,7 @@ convertible_candidates as (
             and up.item_product_key = i.product_key
       )
     qualify row_number() over (
-        partition by dst.product_key, i.product_key, pkg.sha256, prefab.guid
+        partition by dst.product_key, dst_mp.derived_char_key, src_mp.derived_char_key, i.product_key, pkg.sha256, prefab.guid
         order by
             (src_mp.is_owned_profile and dst_mp.is_owned_profile) desc,
             src_mp.is_owned_profile desc,
