@@ -427,7 +427,9 @@ req_page_docs as (
         ), 'このリクエストに紐づく Issue はありません。') || chr(10) as content
     from request_pages rp
     left join product_lookup ap on ap.product_key = rp.avatar_product_key
-    left join {{ ref('stg_local__results') }} res on res.selection_id = rp.selection_id and res.request_hash = rp.request_hash
+    left join {{ ref('stg_local__results') }} res
+      on res.selection_id = case when rp.decision = 'dismissed' and nullif(trim(coalesce(rp.supersedes_selection_id, '')), '') is not null
+                                 then rp.supersedes_selection_id else rp.selection_id end
 )
 
 -- 1. Root index.md (OKF v0.3 manifest)
@@ -496,7 +498,8 @@ select
     '| [wiki/issues](wiki/issues.md) | Ledger | 未解決・解決済みIssue詳細と欠損GUIDリスト |' || chr(10) ||
     '| [log](log.md) | Log | ローカル実行イベント・リクエストの時系列履歴 (JST) |' || chr(10) ||
     '| [wiki/knowledge/dependency-closure-and-vpm](wiki/knowledge/dependency-closure-and-vpm.md) | Reference | 依存閉包・VPM/Shader不足時の確定ルール |' || chr(10) ||
-    '| [wiki/knowledge/mochifitter-and-free-booth](wiki/knowledge/mochifitter-and-free-booth.md) | Reference | MochiFitterプロファイルと対応探索の仕組み |' || chr(10) as content
+    '| [wiki/knowledge/mochifitter-and-free-booth](wiki/knowledge/mochifitter-and-free-booth.md) | Reference | MochiFitterプロファイルと対応探索の仕組み |' || chr(10) ||
+    '| [wiki/knowledge/public-research](wiki/knowledge/public-research.md) | Reference | 公開VRChat/Unity知見・ツール更新候補・未実証対処候補 |' || chr(10) as content
 
 union all
 
@@ -525,7 +528,8 @@ select
     '| [avatars](avatars.md) | `ledger` | アバターUpload状態・Blueprint ID管理 |' || chr(10) ||
     '| [issues](issues.md) | `ledger` | Open/Resolved Issue一覧と解決根拠 |' || chr(10) ||
     '| [依存閉包・VPMガイド](knowledge/dependency-closure-and-vpm.md) | `reference` | Import前の欠損GUID・VPM判定仕様 |' || chr(10) ||
-    '| [MochiFitter・対応探索](knowledge/mochifitter-and-free-booth.md) | `reference` | MochiFitterプロファイルと対応探索の境界 |' || chr(10) || chr(10) ||
+    '| [MochiFitter・対応探索](knowledge/mochifitter-and-free-booth.md) | `reference` | MochiFitterプロファイルと対応探索の境界 |' || chr(10) ||
+    '| [公開知見・ツール新着](knowledge/public-research.md) | `reference` | 公開知見（未実証候補）・VPM依存更新材料・出典整理 |' || chr(10) || chr(10) ||
     '## リクエスト別詳細 (`requests/`)' || chr(10) || chr(10) ||
     '| Selection | アバター | プラットフォーム | Upload状態 | 未解決Issue |' || chr(10) ||
     '| --- | --- | --- | --- | ---: |' || chr(10) ||
@@ -911,6 +915,19 @@ select
             case when nullif(trim(coalesce(i.evidence, '')), '') is not null
                 then '- **根拠**: ' || {{ vault_table_cell(vault_scrub_ids('i.evidence')) }} || chr(10)
                 else '' end ||
+            case when coalesce(len(i.public_remedy_candidates), 0) > 0 then
+                '- **公開知見の参考対処候補（未実証 / `unverified` — ローカル解決には使わない）**:' || chr(10) || coalesce((
+                    select string_agg(
+                        '  - [' || {{ vault_table_cell("coalesce(nullif(pk.source_title, ''), pk.source_url)") }} || '](' || pk.source_url || ')' ||
+                        ' (`' || coalesce(pk.evidence_type, 'public_knowledge_note') || '`' ||
+                        case when pk.updated_at is not null then ', 更新: `' || pk.updated_at || '`' else ', 公開日: 不明 (`NULL`)' end ||
+                        case when pk.tool_name is not null then ', 対象: `' || pk.tool_name || coalesce(' ' || pk.tool_version, '') || '`' else '' end ||
+                        '): ' || {{ vault_table_cell("coalesce(nullif(array_to_string(pk.remedy_candidates, ' / '), ''), pk.symptom)") }},
+                        chr(10) order by pk.updated_at desc nulls last, pk.entry_id
+                    )
+                    from unnest(i.public_remedy_candidates) as pk_t(pk)
+                ), '') || chr(10)
+            else '' end ||
             '</details>' || chr(10),
             chr(10) order by i.occurrences desc, i.last_seen desc, i.issue_id
         )
@@ -994,6 +1011,80 @@ select
     '- **MochiFitter プロファイルと自動変換 (`fit_mode=mochifitter`)**: `MochiFitter_Profiles` とローカル所持済み `Assets/OutfitRetargetingSystem` 資産を照合し、非対応衣装への変換可能候補（`変換可能` / `convertible`）を表示します。必要な無料/所持プロファイル `.unitypackage` は `create-avatar` 時に `Assets/OutfitRetargetingSystem/` 限定で自動取り込みし、Batchmode で2段階変換 (`source_character -> Template -> target_character`) の来歴 (`stage1_config`, `stage2_config`, 変換後Prefab GUID) を記録します（有料プロファイルの自動購入・ダウンロードは行いません）。' || chr(10) ||
     '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
     '- **BOOTH 無料配布**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
+
+union all
+
+-- 9b. wiki/knowledge/public-research.md (type: reference)
+select
+    'wiki/knowledge/public-research.md' as path,
+    '---' || chr(10) ||
+    'type: ''reference''' || chr(10) ||
+    'title: ''公開知見・ツール更新情報・未実証対処候補''' || chr(10) ||
+    'description: ''一方向取得したVRChat/Unity公開知見、依存ツール更新候補（自動更新なし）、Issue向け未実証対処候補の整理''' || chr(10) ||
+    'tags:' || chr(10) ||
+    '  - kaihenfactory' || chr(10) ||
+    '  - public-knowledge' || chr(10) ||
+    '  - vpm' || chr(10) ||
+    'status: ''stable''' || chr(10) ||
+    'sources:' || chr(10) ||
+    '  - id: ''public_knowledge''' || chr(10) ||
+    '    resource: ''kaihen://duckdb/stg_public__knowledge''' || chr(10) ||
+    'generated:' || chr(10) ||
+    '  by: ''kaihenfactory/0.1.0''' || chr(10) ||
+    coalesce((select '  at: ''' || generated_at_utc || '''' || chr(10) from meta_ts where generated_at_utc is not null), '') ||
+    '---' || chr(10) || chr(10) ||
+    '# 公開知見・ツール更新情報・未実証対処候補' || chr(10) || chr(10) ||
+    '[トップ](../../index.md) · [Wiki索引](../index.md) · [Issue台帳](../issues.md) · [組み合わせ探索](../combinations.md)' || chr(10) || chr(10) ||
+    '> [!note] 境界と未実証の区別' || chr(10) ||
+    '> ここで扱う情報は公開資料からの**一方向取得のみ**であり、外部記事だけでローカルの障害解決 (`resolved`) や適用成功を確定しません。VPM依存パッケージも自動更新せず、判断材料のみを提示します。' || chr(10) || chr(10) ||
+    '## ツール新着・依存更新の判断材料（自動更新なし）' || chr(10) || chr(10) ||
+    '| ツール / パッケージ | 導入済み | 公開最新版 | 公開日 (UTC) | 更新候補 | 根拠 / 出典 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_code_span("coalesce(k.tool_name, k.source_title)") }} ||
+            ' | `' || coalesce(nullif(k.installed_version, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(k.tool_version, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(k.published_at, ''), 'NULL (不明)') || '`' ||
+            ' | ' || case when k.update_available then '**更新候補あり**' else '最新/確認のみ' end ||
+            ' | [' || {{ vault_table_cell("k.evidence_type") }} || '](' || k.source_url || ') |',
+            chr(10) order by k.update_available desc, k.tool_name, k.entry_id
+        )
+        from {{ ref('stg_public__knowledge') }} k
+        where k.kind = 'tool_release'
+    ), '| - | - | - | - | 取得済みリリース情報なし | - |') || chr(10) || chr(10) ||
+    '## 公開トラブル対処候補（すべて未実証 / `unverified`）' || chr(10) || chr(10) ||
+    '| 対象 / 症状 | 適用条件 | 対処候補 | 根拠種別 | 更新日 | 出典 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| ' || {{ vault_table_cell("coalesce(nullif(k.tool_name, ''), '-') || coalesce(' ' || k.tool_version, '') || ': ' || k.symptom") }} ||
+            ' | ' || {{ vault_table_cell("coalesce(nullif(k.apply_condition, ''), '-')") }} ||
+            ' | ' || {{ vault_table_cell("coalesce(nullif(array_to_string(k.remedy_candidates, ' / '), ''), '-')") }} ||
+            ' | `' || k.evidence_type || '`' ||
+            ' | `' || coalesce(nullif(k.updated_at, ''), 'NULL (不明)') || '`' ||
+            ' | [' || {{ vault_table_cell("coalesce(nullif(k.source_title, ''), k.source_url)") }} || '](' || k.source_url || ') |',
+            chr(10) order by k.updated_at desc nulls last, k.entry_id
+        )
+        from {{ ref('stg_public__knowledge') }} k
+        where k.kind = 'remedy'
+    ), '| 公開対処候補はありません | - | - | - | - | - |') || chr(10) || chr(10) ||
+    '## 衣装対応に関する公開参考ノート（商品ID単位・Prefab実証外）' || chr(10) || chr(10) ||
+    '| 衣装商品ID | アバター商品ID | 適用条件・備考 | 根拠種別 | 更新日 | 出典 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    coalesce((
+        select string_agg(
+            '| `' || coalesce(nullif(k.outfit_product_id, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(k.avatar_product_id, ''), '-') || '`' ||
+            ' | ' || {{ vault_table_cell("k.symptom || coalesce(' / ' || k.apply_condition, '')") }} ||
+            ' | `' || k.evidence_type || '`' ||
+            ' | `' || coalesce(nullif(k.updated_at, ''), 'NULL (不明)') || '`' ||
+            ' | [' || {{ vault_table_cell("coalesce(nullif(k.source_title, ''), k.source_url)") }} || '](' || k.source_url || ') |',
+            chr(10) order by k.updated_at desc nulls last, k.entry_id
+        )
+        from {{ ref('stg_public__knowledge') }} k
+        where k.kind = 'product_compatibility'
+    ), '| 商品ID単位の公開対応ノートはありません（VRCatalogue公開データは組み合わせ探索へ集約） | - | - | - | - | - |') || chr(10) as content
 
 union all
 

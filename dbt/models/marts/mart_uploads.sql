@@ -1,7 +1,11 @@
 with requests as (
-    select r.*, unnest(platforms) as platform
+    select r.*,
+        case when r.decision = 'dismissed' and nullif(trim(coalesce(r.supersedes_selection_id, '')), '') is not null
+             then r.supersedes_selection_id
+             else r.selection_id end as artifact_selection_id,
+        unnest(platforms) as platform
     from {{ ref('stg_local__requests') }} r
-    where r.decision in ('accepted', 'cancelled') and r.is_current
+    where r.decision in ('accepted', 'cancelled', 'dismissed') and r.is_current
 ), upload_evidence as (
     select *
     from {{ ref('stg_local__events') }}
@@ -28,9 +32,9 @@ with requests as (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
 ), joined as (
-    select r.selection_id, r.platform, r.avatar_name, r.decision, r.visibility,
+    select r.selection_id, r.artifact_selection_id, r.platform, r.avatar_name, r.decision, r.visibility,
         coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload', 'mochifitter')) as unconfirmed_outfit,
-        r.decision = 'accepted' and result.state = 'cau_registered' as registered,
+        r.decision in ('accepted', 'dismissed') and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
         result.current_cau_present is not true as cau_missing,
         result.output_prefab_guid, result.upload_setting_id,
@@ -42,17 +46,18 @@ with requests as (
         s.issue_id, s.symptom
     from requests r
 left join {{ ref('stg_local__results') }} result
-  on r.selection_id = result.selection_id and r.request_hash = result.request_hash
-left join confirmed c on c.selection_id = r.selection_id and c.request_hash = r.request_hash
+  on r.artifact_selection_id = result.selection_id
+left join confirmed c on c.selection_id = r.artifact_selection_id and c.request_hash = result.request_hash
     and c.platform = r.platform and c.output_prefab_guid = result.output_prefab_guid
     and c.upload_setting_id = result.upload_setting_id and c.prefab_sha256 = result.current_prefab_sha256
-left join historical h on h.selection_id = r.selection_id and h.request_hash = r.request_hash
+left join historical h on h.selection_id = r.artifact_selection_id and h.request_hash = result.request_hash
     and h.platform = r.platform and h.output_prefab_guid = result.output_prefab_guid
     and h.upload_setting_id = result.upload_setting_id
-left join stopped s on s.selection_id = r.selection_id and s.request_hash = r.request_hash
+left join stopped s on s.selection_id = r.artifact_selection_id and s.request_hash = result.request_hash
 where r.is_current
 ), classified as (
     select *, case
+        when decision = 'dismissed' then 'dismissed'
         when registered and (prefab_missing or cau_missing) then 'output_missing'
         when registered and confirmed_blueprint is not null
             then case when cau_confirmed then 'upload_confirmed_cau' else 'upload_confirmed_manual' end
@@ -74,6 +79,7 @@ select selection_id, platform, avatar_name, state,
         when 'upload_review_required' then 'Unityで確認'
         when 'upload_confirmed_cau' then 'アップロード済み'
         when 'upload_confirmed_manual' then 'アップロード済み'
+        when 'dismissed' then 'Upload対象外'
         when 'proposed' then '提案'
         when 'rejected' then '却下済み'
         when 'cancelled' then '取消済み'
@@ -84,7 +90,8 @@ select selection_id, platform, avatar_name, state,
     visibility_note,
     preview_status, preview_reason, preview_paths,
     scale_compensation, sdk_autofix_applied, validation_warnings,
-    case when registered and prefab_missing
+    case when state = 'dismissed' then null
+         when registered and prefab_missing
             then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
          when registered and cau_missing
             then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
