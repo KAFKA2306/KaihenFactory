@@ -91,32 +91,32 @@ if ($LASTEXITCODE -eq 0) { mise run }
 
 ## 3. 衣装を追加する
 
-BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。選択中のアバターに合う未所持の¥0アイテムは[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)公開カタログのSHA-256差分キャッシュから抽出され、GUIおよびVaultの `wiki/combinations.md` で確認できます。無料アバター候補もアバター未選択時に表示します。「もちふぃった～プロファイル」には方向別の公開候補と無料配布先が表示されます。取得・導入・実際の変換は公式BOOTH Library Managerで行ってください。
+BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライブラリを開く」「無料ダウンロード履歴」、または[BOOTHライブラリ](https://booth.pm/library)から取得画面に移動できます。選択中のアバターに合う未所持の¥0アイテムは[boothitemmanager](https://boothitemmanager.pages.dev/api/v1/manifest.json)公開カタログのSHA-256差分キャッシュから抽出され、GUIおよびVaultの `wiki/combinations.md` で確認できます。無料アバター候補もアバター未選択時に表示します。「もちふぃった～プロファイル」には方向別の公開候補・外部配布URL（Google Sheets/Drive等）と「未導入無料BOOTH URL一括コピー」が表示されます。取得・導入は公式BOOTH Library Managerで行ってください。
 
 ## 4. コーデを選んで改変する
 
-1. 商品画像からアバターと衣装を選びます。アバターを選ぶと公開対応表に掲載された衣装に絞り込みます。絞り込みは解除できます。商品ページ上の対応と選んだPrefabの対応は別です。中央のPrefab候補から配布元画像と名称を見て選びます。アバター本体の痕跡がある候補を優先表示しますが、実際の型はUnityで確定します。画像のない候補も選べます。候補Prefabが一つなら自動選択されます。「以前のコーデ」も再利用できます。Avatar Nameと衣装の指定は省略できます。
-2. Windows・Quest・iOSから対象を選びます。新規登録は非公開です。台帳で全対象Platformのアップロード成功が確認された同じアバターは、更新先として選べます（公開状態は変更しません）。Quest・iOSには対応するUnity Build Supportと資産が必要です。Unityを閉じ、「コーデを改変する」を押します。衣装と選択したPrefabの対応確認が必要です。複数のコーデを貯める場合は「改変予約を追加する」を使います。改変時は保存済みの予約も処理し、不要な予約は取り消せます。一部が失敗しても独立したコーデの生成と確認は続けます。
-3. 自動で開いたUnityでCAU設定を1件選び、`Assets > KaihenFactory > Open generated avatar` から生成したPrefabを開きます。見た目と足元を確認し、Prefab Modeを終了してCAUの公開設定・アップロード対象を確認します。
-
-衣装の適合はUnityで確認してください。
+1. 商品画像からアバターと衣装を選びます。アバターを選ぶと公開対応表・MochiFitter候補から対応衣装と変換候補を表示します（絞り込み解除可）。中央のPrefab候補では `_kisekae`/`_sotai`/`_basebody`/`_modifybase` の改変用素体（ModBase）を優先し、衣装追加時には既定衣装・下着・靴・装飾の自動除去と個別保持を `.kaihenfactory/mod_bases.json` で調整できます。
+2. 各アイテム詳細で通常適用（Modular Avatar）と MochiFitter 変換をアイテムごとに独立指定し、Windows・Quest・iOSから対象を選びます。新規登録は非公開、既存更新は台帳で成功確認済みの同一アバターにのみ許可されます。Unityを閉じ、「コーデを改変する」または「改変予約を追加する」を押します。
+3. BatchmodeでPrefab Variant・CAU設定とあわせて 0-token 視覚・フィット QA（4アングル描画、未結合ボーン、Error Shader、接地・分離、被覆・Shrink漏れ検査）を実行します。重大異常はCAU登録前に停止・復元し、確認が必要な場合は4アングル画像付きで「外観要確認」に保留します（「外観OK（確認済み）」または `mise run approve-avatar-visual <selection_id>` で承認可）。
 
 ## 5. VRChatへアップロードする
 
-SDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、最新カタログへ同期してから `Tools > KaihenFactory > Select pending CAU settings` を使います。
+GUIの「改変・アップロード状況」で `アップロード待ち`（4アングルQA合格または確認承認済み）を確認したうえで、UnityからSDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
 
 中断後はContent Managerで結果が不明なアバターを確認してから再開してください。複数Platformのうち一部が完了した設定は自動選択から除外します。CAUの対象Platformと既存Blueprint IDを確認して、必要な未完了分だけ本人が開始してください。既存Avatarの更新前には対象が現在も本人のものであることを確認してください。
 
 ## 6. 結果を確認する
 
-GUIの「改変・アップロード状況」とObsidianで結果を確認できます。「Vaultを開く」でObsidianの目次を直接開きます。初回だけVault管理画面で「フォルダを保管庫として開く」を選び、コピー済みの保存先を指定してください。DuckDBは「DuckDBの保存先」、両方のパスは「保存先をコピー」で確認できます。
+GUIの「改変・アップロード状況」で4アングルプレビュー（正面・斜め・背面・足元）と視覚QA判定・素体除去結果を確認し、Obsidian（`Vaultを開く`）から目次・各アバター/知識ページを閲覧できます。DuckDBとVaultのパスはGUI上部から確認・コピーできます。
 
 アップロード成功が記録されなければ、Unityの現在のBuild TargetとContent Managerの対応Platformの成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed current platform upload` を実行します。
 
 ## 7. 困ったとき
 
 - 商品一覧が更新されない：「再同期」を押します。
-- 改変に失敗した：「改変・アップロード状況」で理由を確認し、解消後に「保存済みの改変を再開」を押します。失敗した試行の詳細ログは「問題と対処」に表示されるUnityプロジェクト内の `.kaihenfactory/logs/<attempt_id>/` に残ります。Unityがログを生成しない場合も起動時の出力を保存します。
+- 外観要確認になった：「改変・アップロード状況」の4アングルプレビューと検査メッセージを確認し、問題なければ「外観OK（確認済み）」、要調整なら選択し直して再生成します。
+- 改変に失敗した：「問題と対処」や `.kaihenfactory/logs/<attempt_id>/` を確認し、解消後に「保存済みの改変を再開」を押します。
+- 視覚確認後にCLIで承認する場合：`mise run approve-avatar-visual <selection_id>`。
 - 未生成の選択を取り消したい：「未生成の選択を取り消す」を押します。
 - 問題と対処を残したい：「問題と対処」に記録します。
 
@@ -140,7 +140,7 @@ mise tasks
 
 ## 現在の対応範囲
 
-開発中です。対応衣装の改変、新規非公開アバター、確認済み既存アバターの更新、Windows・Quest・iOSのCAU設定とPlatform別記録、`boothitemmanager` の無料対応BOOTH候補連携・OKF v0.3 Vault生成、および手動指定による `remove_objects`・`BlendShape`/`Toggle`/Copy-on-Write `MaterialColor` Overrides・足元高さオフセットを実装しています。非対応衣装の自動変換・足元高さの自動決定・公開状態の変更は未対応です。Unityでのコンパイルと一連の動作（`Batch.cs` の改変拡張を含む）、各PlatformのBuild・Upload、既存アバターの更新、Windowsのクリーンインストールは未確認です。
+通常適用（Modular Avatar）・アバター別改変用素体（ModBase）の自動衣服除去と個別保持・MochiFitter によるアイテム単位の2段階自動変換（通常/変換の混在コーデ対応）・4アングル 0-token 視覚/フィットQAと承認フロー・新規非公開アバターおよび確認済み既存アバター向け Windows/Quest/iOS CAU設定生成・`boothitemmanager` 無料候補と MochiFitter 無料配布先抽出・OKF v0.3 strict 準拠 Vault 生成まで実機で動作確認済みです。実際のVRChat SDKアップロード実行（SDK認証・アカウント権限・UI操作は本人担当）およびQuest/iOS実機アップロード、公開状態の変更は利用者が公式ツール上で実施する境界としています。
 
 [仕様・設計・開発方針](MISSION.md)
 

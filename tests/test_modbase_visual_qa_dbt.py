@@ -402,5 +402,240 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(targets["368"], (False, True))
 
 
+class MixedMochiFitterRoutingTests(unittest.TestCase):
+    def _base_request(self, items, **extra):
+        req = {
+            "selection_id": "11111111-1111-4111-8111-111111111111",
+            "origin": "manual",
+            "avatar_product_key": "local:b100",
+            "avatar_prefab_guid": "a" * 32,
+            "avatar_package": {"source": "b100/av.unitypackage", "sha256": "1" * 64},
+            "items": items,
+            "avatar_name": "Mixed Avatar",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "compatibility_confirmed": True,
+            "compatibility_source": "mochifitter",
+            "decision": "accepted",
+        }
+        req.update(extra)
+        return req
+
+    def test_job_for_mixed_request_isolates_per_item_routes_and_preserves_legacy_requests(self):
+        mixed_req = self._base_request(
+            [
+                {
+                    "product_key": "local:b201",
+                    "prefab_guid": "b" * 32,
+                    "package": {"source": "b201/a.unitypackage", "sha256": "2" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "mochifitter",
+                    "source_character": "shinano",
+                    "target_character": "inaba",
+                    "profile_id": "520->195",
+                },
+                {
+                    "product_key": "local:b202",
+                    "prefab_guid": "c" * 32,
+                    "package": {"source": "b202/b.unitypackage", "sha256": "3" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "mochifitter",
+                    "source_character": "manuka",
+                    "target_character": "inaba",
+                    "profile_id": "",
+                },
+                {
+                    "product_key": "local:b203",
+                    "prefab_guid": "d" * 32,
+                    "package": {"source": "b203/c.unitypackage", "sha256": "4" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "native",
+                },
+            ],
+            fit_mode="mochifitter",
+            source_character="shinano",
+            target_character="inaba",
+            profile_id="520->195",
+        )
+        attempt = {"attempt_id": "22222222-2222-4222-8222-222222222222", "selection_id": mixed_req["selection_id"], "request_hash": "e" * 64}
+        job = kaihen.job_for(mixed_req, attempt, None)
+        self.assertEqual(job["source_character"], "")
+        self.assertEqual(job["target_character"], "")
+        self.assertEqual(job["profile_id"], "")
+        self.assertEqual(job["item_fits"][0]["profile_id"], "520->195")
+        self.assertEqual(job["item_fits"][1]["profile_id"], "")
+        self.assertEqual(job["item_fits"][1]["source_character"], "manuka")
+        self.assertEqual(job["item_fits"][2], {"item_index": 2, "fit_mode": "native", "source_character": "", "target_character": "", "profile_id": ""})
+
+        # Legacy request without per-item fit_mode still falls back to top-level route fields.
+        legacy_req = self._base_request(
+            [{
+                "product_key": "local:b201",
+                "prefab_guid": "b" * 32,
+                "package": {"source": "b201/a.unitypackage", "sha256": "2" * 64},
+                "remove_objects": [],
+            }],
+            fit_mode="mochifitter",
+            source_character="shinano",
+            target_character="milltina",
+            profile_id="520->911",
+        )
+        legacy_job = kaihen.job_for(legacy_req, attempt, None)
+        self.assertEqual(legacy_job["profile_id"], "520->911")
+        self.assertEqual(legacy_job["item_fits"][0]["profile_id"], "520->911")
+        self.assertEqual(legacy_job["item_fits"][0]["source_character"], "shinano")
+
+    def test_verify_mochifitter_item_routes_requires_unique_linked_configs(self):
+        import duckdb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unity = Path(tmp) / "unity"
+            ed = unity / "Assets/OutfitRetargetingSystem/Editor"
+            ed.mkdir(parents=True, exist_ok=True)
+            for name in ("pose.json", "field.npz"):
+                (ed / name).write_text("ok", encoding="utf-8")
+            for cfg_name in (
+                "config_milltina2template.json",
+                "config_template2inaba.json",
+                "config_manuka2template.json",
+            ):
+                (ed / cfg_name).write_text(
+                    json.dumps({"poseDataPath": "pose.json", "fieldDataPath": "field.npz"}),
+                    encoding="utf-8",
+                )
+
+            con = duckdb.connect(":memory:")
+            con.execute("""
+                create table stg_mochifitter__profiles (
+                    avatar_product_id varchar, profile_id varchar, profile_version varchar,
+                    download_product_id varchar, download_url varchar, free boolean,
+                    official boolean, forward boolean, reverse boolean, source varchar
+                )
+            """)
+            con.execute("""
+                create table mart_mochifitter_free_targets (
+                    profile_id varchar, avatar_name_key varchar
+                )
+            """)
+            con.execute("""
+                create table mart_products (
+                    product_key varchar, product_id varchar, saved boolean,
+                    packages struct(source varchar, sha256 varchar, inspection_error varchar, assets struct(path varchar)[])[]
+                )
+            """)
+            con.execute("""
+                insert into stg_mochifitter__profiles values
+                ('6538026', '911', '1.0', '7903191', 'https://booth.pm/ja/items/7903191', true, false, false, true, 's'),
+                ('4213786', '195', '1.0', '4213786', 'https://booth.pm/ja/items/4213786', true, true, true, true, 's'),
+                ('6283622', '262', '1.0', null, 'https://docs.google.com/spreadsheets/d/x', true, true, true, true, 's')
+            """)
+            con.execute("""
+                insert into mart_mochifitter_free_targets values
+                ('911', 'milltina'), ('195', 'inaba'), ('262', 'manuka')
+            """)
+            con.execute("""
+                insert into mart_products values
+                ('local:b7903191', '7903191', true, [
+                    {'source': 'b7903191/mf.unitypackage', 'sha256': '111', 'inspection_error': null,
+                     'assets': [{'path': 'Assets/OutfitRetargetingSystem/Editor/config_milltina2template.json'}]}
+                ]),
+                ('local:b4213786', '4213786', true, [
+                    {'source': 'b4213786/inaba.unitypackage', 'sha256': '222', 'inspection_error': null,
+                     'assets': [{'path': 'Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json'}]}
+                ])
+            """)
+
+            req_ok = self._base_request([
+                {
+                    "product_key": "local:b201",
+                    "prefab_guid": "b" * 32,
+                    "package": {"source": "b201/a.unitypackage", "sha256": "2" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "mochifitter",
+                    "source_character": "milltina",
+                    "target_character": "inaba",
+                    "profile_id": "911->195",
+                },
+                {
+                    "product_key": "local:b202",
+                    "prefab_guid": "c" * 32,
+                    "package": {"source": "b202/b.unitypackage", "sha256": "3" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "mochifitter",
+                    "source_character": "manuka",
+                    "target_character": "inaba",
+                    "profile_id": "",
+                },
+                {
+                    "product_key": "local:b203",
+                    "prefab_guid": "d" * 32,
+                    "package": {"source": "b203/c.unitypackage", "sha256": "4" * 64},
+                    "remove_objects": [],
+                    "fit_mode": "native",
+                },
+            ])
+            attempt = {"attempt_id": "22222222-2222-4222-8222-222222222222", "selection_id": req_ok["selection_id"], "request_hash": "e" * 64}
+            job = kaihen.job_for(req_ok, attempt, None)
+            kaihen.verify_mochifitter_item_routes(unity, con, job, req_ok)
+            self.assertEqual(job["item_fits"][0]["expected_stage1_config"], "Assets/OutfitRetargetingSystem/Editor/config_milltina2template.json")
+            self.assertEqual(job["item_fits"][0]["expected_stage2_config"], "Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json")
+            self.assertEqual(job["item_fits"][1]["expected_stage1_config"], "Assets/OutfitRetargetingSystem/Editor/config_manuka2template.json")
+            self.assertEqual(job["item_fits"][1]["expected_stage2_config"], "Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json")
+
+            # Unlinked external profile ID (#262 has no download_product_id) must fail closed without guessing by name.
+            req_unlinked = self._base_request([{
+                "product_key": "local:b202",
+                "prefab_guid": "c" * 32,
+                "package": {"source": "b202/b.unitypackage", "sha256": "3" * 64},
+                "remove_objects": [],
+                "fit_mode": "mochifitter",
+                "source_character": "manuka",
+                "target_character": "inaba",
+                "profile_id": "262->195",
+            }])
+            job_unlinked = kaihen.job_for(req_unlinked, attempt, None)
+            with self.assertRaises(kaihen.ImportDependencyError) as ctx_unlinked:
+                kaihen.verify_mochifitter_item_routes(unity, con, job_unlinked, req_unlinked)
+            self.assertEqual(ctx_unlinked.exception.error_code, "mochifitter_route_unconfirmed")
+            self.assertIn("262", str(ctx_unlinked.exception))
+
+            # Wrong direction (#911 is reverse-only, used as stage2 target) must fail cleanly.
+            req_wrong_dir = self._base_request([{
+                "product_key": "local:b201",
+                "prefab_guid": "b" * 32,
+                "package": {"source": "b201/a.unitypackage", "sha256": "2" * 64},
+                "remove_objects": [],
+                "fit_mode": "mochifitter",
+                "source_character": "milltina",
+                "target_character": "milltina",
+                "profile_id": "911->911",
+            }])
+            job_wrong_dir = kaihen.job_for(req_wrong_dir, attempt, None)
+            with self.assertRaises(kaihen.ImportDependencyError) as ctx_dir:
+                kaihen.verify_mochifitter_item_routes(unity, con, job_wrong_dir, req_wrong_dir)
+            self.assertEqual(ctx_dir.exception.error_code, "mochifitter_route_unconfirmed")
+
+            # Ambiguous local configs without disambiguating Profile ID must fail instead of picking index 0.
+            (ed / "config_manuka_alt2template.json").write_text(
+                json.dumps({"poseDataPath": "pose.json", "fieldDataPath": "field.npz"}),
+                encoding="utf-8",
+            )
+            req_amb = self._base_request([{
+                "product_key": "local:b202",
+                "prefab_guid": "c" * 32,
+                "package": {"source": "b202/b.unitypackage", "sha256": "3" * 64},
+                "remove_objects": [],
+                "fit_mode": "mochifitter",
+                "source_character": "manuka",
+                "target_character": "inaba",
+                "profile_id": "",
+            }])
+            job_amb = kaihen.job_for(req_amb, attempt, None)
+            with self.assertRaises(kaihen.ImportDependencyError) as ctx_amb:
+                kaihen.verify_mochifitter_item_routes(unity, con, job_amb, req_amb)
+            self.assertEqual(ctx_amb.exception.error_code, "mochifitter_route_ambiguous")
+
+
 if __name__ == "__main__":
     unittest.main()

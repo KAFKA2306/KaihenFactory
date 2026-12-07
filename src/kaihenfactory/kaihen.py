@@ -1789,16 +1789,27 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.mart_products order by product_key"""),
                 ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
                 ("mochifitter_profiles", """select m.*,
-                    exists (
-                        select 1 from main.mart_products p
-                        where p.product_id = m.download_product_id and p.saved is true
-                          and starts_with(p.product_key, 'local:')
+                    coalesce(t.avatar_name, '') as avatar_name,
+                    coalesce(t.avatar_name_key, '') as avatar_name_key,
+                    (
+                        coalesce(t.product_saved, false)
+                        or exists (
+                            select 1 from main.mart_products p
+                            where p.product_id = m.download_product_id and p.saved is true
+                              and starts_with(p.product_key, 'local:')
+                        )
                     ) as product_saved,
-                    exists (
-                        select 1 from main.mart_mochifitter_free_targets t
-                        where t.profile_id = m.profile_id and t.installed_locally is true
-                    ) as installed_locally
+                    coalesce(t.installed_locally, false) as installed_locally
                     from main.stg_mochifitter__profiles m
+                    left join (
+                        select profile_id,
+                            max(avatar_name) as avatar_name,
+                            max(avatar_name_key) as avatar_name_key,
+                            bool_or(coalesce(product_saved, false)) as product_saved,
+                            bool_or(coalesce(installed_locally, false)) as installed_locally
+                        from main.mart_mochifitter_free_targets
+                        group by profile_id
+                    ) t on t.profile_id = m.profile_id
                     order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"""),
                 ("mod_bases", """select avatar_product_key, avatar_product_id, avatar_name,
                     prefab_guid, prefab_path, is_mod_base_variant, has_override,
@@ -2201,16 +2212,26 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
         raise CompatibilityUnconfirmed(
             "この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください"
         )
+    has_per_item_fit = any(item.get("fit_mode") not in (None, "") for item in items)
     item_fits = []
     for idx, item in enumerate(items):
         raw_it_fit = item.get("fit_mode")
-        it_fit = fit_mode if (raw_it_fit is None or raw_it_fit == "") else str(raw_it_fit).strip().lower()
+        if has_per_item_fit:
+            it_fit = "native" if (raw_it_fit is None or raw_it_fit == "") else str(raw_it_fit).strip().lower()
+        else:
+            it_fit = fit_mode
         if it_fit not in ("native", "mochifitter"):
             raise ValueError(f"Unsupported item fit_mode: {it_fit!r}")
         if it_fit == "mochifitter":
-            it_src = str(item.get("source_character") or source_character).strip()
-            it_dst = str(item.get("target_character") or target_character).strip()
-            it_prof = str(item.get("profile_id") or profile_id).strip()
+            if has_per_item_fit:
+                # Never inherit characters or Profile ID across items or from top-level request fields.
+                it_src = str(item.get("source_character") or "").strip()
+                it_dst = str(item.get("target_character") or "").strip()
+                it_prof = str(item.get("profile_id") or "").strip()
+            else:
+                it_src = source_character
+                it_dst = target_character
+                it_prof = profile_id
             if not it_src or not it_dst:
                 raise ValueError(f"Item #{idx + 1} with fit_mode='mochifitter' requires source_character and target_character")
             item_fits.append({
@@ -2232,11 +2253,14 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
     if any_mochifitter:
         if row.get("compatibility_source") not in ("mochifitter", "manual", "previous_upload"):
             raise ValueError("Invalid compatibility_source for MochiFitter request")
-        if fit_mode == "mochifitter" and not any(item.get("fit_mode") for item in items) and (not source_character or not target_character):
+        if not has_per_item_fit and fit_mode == "mochifitter" and (not source_character or not target_character):
             raise ValueError("MochiFitter fit_mode requires non-empty source_character and target_character")
     elif row.get("compatibility_source") == "mochifitter":
         raise ValueError("compatibility_source='mochifitter' requires at least one mochifitter item")
     effective_fit_mode = "mochifitter" if any_mochifitter else "native"
+    top_source_character = "" if has_per_item_fit else (source_character if any_mochifitter else "")
+    top_target_character = "" if has_per_item_fit else (target_character if any_mochifitter else "")
+    top_profile_id = "" if has_per_item_fit else (profile_id if any_mochifitter else "")
     platforms = row.get("platforms")
     if (not isinstance(platforms, list) or not platforms
             or any(p not in ("windows", "quest", "ios") for p in platforms)
@@ -2334,8 +2358,8 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "platforms": platforms, "blueprint_id": blueprint_id,
             "visibility": visibility, "public_confirmed": public_confirmed,
-            "fit_mode": effective_fit_mode, "source_character": source_character,
-            "target_character": target_character, "profile_id": profile_id,
+            "fit_mode": effective_fit_mode, "source_character": top_source_character,
+            "target_character": top_target_character, "profile_id": top_profile_id,
             "item_fits": item_fits,
             "strip_base_clothing": strip_base_clothing,
             "mod_base_remove_objects": mod_base_removes,
@@ -2603,8 +2627,26 @@ def _mochifitter_ver_key(source_path):
     return tuple(int(p) for p in nums[-1].split("."))
 
 
+def _config_deps_complete(unity, rel_lower, local_paths):
+    cfg_file = safe(unity, rel_lower)
+    try:
+        cfg = read_json(cfg_file)
+    except (OSError, json.JSONDecodeError):
+        return False
+    editor_prefix = "assets/outfitretargetingsystem/editor/"
+    needed = []
+    for field in ("poseDataPath", "fieldDataPath"):
+        val = cfg.get(field)
+        if isinstance(val, str) and val.strip():
+            needed.append(editor_prefix + val.strip().lower())
+    for bs in cfg.get("blendShapeFields") or []:
+        if isinstance(bs, dict) and isinstance(bs.get("path"), str) and bs["path"].strip():
+            needed.append(editor_prefix + bs["path"].strip().lower())
+    return bool(needed) and all(req in local_paths for req in needed)
+
+
 def _local_config_complete(unity, local_paths, cfg_re, avatar_data_re, want_fc=False):
-    matches = [p for p in local_paths if cfg_re.match(p)]
+    matches = [p for p in local_paths if cfg_re.match(p) and not p.endswith("_temp.json")]
     if not matches:
         return False
     has_avatar_data = any(
@@ -2613,24 +2655,10 @@ def _local_config_complete(unity, local_paths, cfg_re, avatar_data_re, want_fc=F
     )
     if not has_avatar_data:
         return False
-    editor_prefix = "assets/outfitretargetingsystem/editor/"
     for rel in matches:
         if not want_fc and "_fc" in Path(rel).name:
             continue
-        cfg_file = safe(unity, rel)
-        try:
-            cfg = read_json(cfg_file)
-        except (OSError, json.JSONDecodeError):
-            return False
-        needed = []
-        for field in ("poseDataPath", "fieldDataPath"):
-            val = cfg.get(field)
-            if isinstance(val, str) and val.strip():
-                needed.append(editor_prefix + val.strip().lower())
-        for bs in cfg.get("blendShapeFields") or []:
-            if isinstance(bs, dict) and isinstance(bs.get("path"), str) and bs["path"].strip():
-                needed.append(editor_prefix + bs["path"].strip().lower())
-        if needed and all(req in local_paths for req in needed):
+        if _config_deps_complete(unity, rel, local_paths):
             return True
     return False
 
@@ -2752,7 +2780,7 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             return any(cfg_re.match(p) for p in path_set)
 
         chosen = pick_ranked(cfg_pred, side_score)
-        if chosen is None and req_dl:
+        if chosen is None and (req_dl or pref_id):
             return False
         if chosen is None:
             chosen = pick_ranked(lambda _, ps: any(cfg_re.match(p) for p in ps), side_score)
@@ -2825,6 +2853,201 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             resume_condition="必要なMochiFitter本体・変換プロファイルとMainDate等の同梱パッケージをBOOTHから取得・保存したうえで「カタログ更新」後に再実行してください。",
         )
     return selected
+
+
+def verify_mochifitter_item_routes(unity, db, job, row):
+    """Resolve and verify an unambiguous local MochiFitter config pair per conversion item."""
+    item_fits = job.get("item_fits") or []
+    mf_entries = [entry for entry in item_fits if entry.get("fit_mode") == "mochifitter"]
+    if not mf_entries:
+        return
+
+    ors_dir = unity / "Assets/OutfitRetargetingSystem"
+    local_paths = set()
+    rel_by_lower = {}
+    if ors_dir.is_dir():
+        for root_dir, _, names in os.walk(ors_dir, onerror=fail_walk):
+            rp = Path(root_dir)
+            for name in names:
+                p = rp / name
+                if no_links(p) and p.is_file():
+                    rel = p.relative_to(unity).as_posix()
+                    low = rel.lower()
+                    local_paths.add(low)
+                    rel_by_lower[low] = rel
+
+    config_index = [
+        c for c in local_mochifitter_configs(unity)
+        if not c.get("is_temp") and c.get("config_kind") in ("to_template", "from_template")
+    ]
+    profiles_by_id = {}
+    for pid, apid, dl_id, fwd, rev, url in db.execute("""
+        select profile_id, avatar_product_id, download_product_id, forward, reverse, download_url
+        from main.stg_mochifitter__profiles
+    """).fetchall():
+        key = str(pid or "").strip()
+        if key:
+            profiles_by_id[key] = {
+                "profile_id": key,
+                "avatar_product_id": str(apid or "").strip(),
+                "download_product_id": str(dl_id or "").strip(),
+                "forward": bool(fwd),
+                "reverse": bool(rev),
+                "download_url": str(url or "").strip(),
+                "avatar_name_key": "",
+            }
+    try:
+        for pid, nk in db.execute("select profile_id, avatar_name_key from main.mart_mochifitter_free_targets").fetchall():
+            key = str(pid or "").strip()
+            if key in profiles_by_id and nk:
+                profiles_by_id[key]["avatar_name_key"] = str(nk).strip()
+    except Exception:
+        pass
+
+    pkg_assets_by_pid = {}
+    for prod_id, asset_paths in db.execute("""
+        select p.product_id, [lower(coalesce(a.path, '')) for a in coalesce(pkg.assets, [])]
+        from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg)
+        where p.saved is true and pkg.inspection_error is null
+          and p.product_id is not null and starts_with(p.product_key, 'local:')
+    """).fetchall():
+        key = str(prod_id or "").strip()
+        if key:
+            pkg_assets_by_pid.setdefault(key, set()).update(p for p in (asset_paths or []) if p)
+
+    manual_hint = (
+        "推測での誤変換を防ぐため停止しました。MochiFitter公式ツール（Tools > Outfit Retargeting System）で"
+        "手動変換・確認するか、一意に対応する Profile ID を指定して再実行してください。"
+    )
+
+    def resolve_side(side, char_raw, pid, want_fc, item_label):
+        char_key = _norm_char_key(char_raw)
+        if not char_key:
+            raise ImportDependencyError(
+                f"{item_label}: MochiFitterキャラ指定が空です ({side})",
+                error_code="mochifitter_route_unconfirmed",
+                missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": item_label, "summary": f"{item_label}: キャラ未指定", "referrers": []}],
+                resume_condition=manual_hint,
+            )
+        want_kind = "to_template" if side == "stage1" else "from_template"
+        char_col = "source_char_key" if side == "stage1" else "target_char_key"
+        cands = []
+        for cfg in config_index:
+            if cfg.get("config_kind") != want_kind:
+                continue
+            rel_low = f"assets/outfitretargetingsystem/editor/{cfg['file_name']}".lower()
+            if rel_low not in local_paths or not _config_deps_complete(unity, rel_low, local_paths):
+                continue
+            ck = _norm_char_key(cfg.get(char_col) or "")
+            if not ck:
+                continue
+            if ck == char_key or ck.startswith(char_key):
+                has_fc = "_fc" in cfg["file_name"].lower() or ck.endswith("fc")
+                cands.append((rel_by_lower.get(rel_low, rel_low), rel_low, ck, has_fc))
+
+        if pid:
+            prof = profiles_by_id.get(pid)
+            need_dir_ok = bool(prof and (prof["reverse"] if side == "stage1" else prof["forward"]))
+            if not prof or not need_dir_ok:
+                dir_lbl = "逆変換 (reverse)" if side == "stage1" else "順変換 (forward)"
+                raise ImportDependencyError(
+                    f"{item_label}: 指定された Profile ID '{pid}' は公開辞書に存在しないか {dir_lbl} に未対応です。",
+                    error_code="mochifitter_route_unconfirmed",
+                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile ID '{pid}' ({dir_lbl}) 不正/未対応", "referrers": []}],
+                    resume_condition=manual_hint,
+                )
+            p_char = _norm_char_key(prof.get("avatar_name_key") or "")
+            if p_char and not (char_key == p_char or char_key.startswith(p_char) or p_char.startswith(char_key)):
+                raise ImportDependencyError(
+                    f"{item_label}: Profile ID '{pid}' ({p_char}) と指定キャラ '{char_raw}' ({char_key}) が一致しません。",
+                    error_code="mochifitter_route_unconfirmed",
+                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile '{pid}' とキャラ '{char_raw}' 不整合", "referrers": []}],
+                    resume_condition=manual_hint,
+                )
+            dl_id = prof["download_product_id"]
+            dl_paths = pkg_assets_by_pid.get(dl_id, set()) if dl_id else set()
+            if not dl_id or not dl_paths:
+                raise ImportDependencyError(
+                    f"{item_label}: 公開 Profile ID '{pid}' ({char_raw}) は保存済みBOOTH商品と導入済み設定を一意に対応付けられません。",
+                    error_code="mochifitter_route_unconfirmed",
+                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile '{pid}' とローカル設定の対応未確認", "referrers": []}],
+                    resume_condition=manual_hint,
+                )
+            linked = [c for c in cands if c[1] in dl_paths]
+            if not want_fc:
+                non_fc_linked = [c for c in linked if not c[3]]
+                if non_fc_linked:
+                    linked = non_fc_linked
+            else:
+                fc_linked = [c for c in linked if c[3]]
+                if fc_linked:
+                    linked = fc_linked
+            if not linked:
+                raise ImportDependencyError(
+                    f"{item_label}: Profile ID '{pid}' (b{dl_id}) の導入済み設定 ({char_raw}) が Unity 内に見つかりません。",
+                    error_code="missing_mochifitter_profile",
+                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile '{pid}' 設定未導入", "referrers": []}],
+                    resume_condition=manual_hint,
+                )
+            if len(linked) > 1:
+                files = ", ".join(Path(c[0]).name for c in linked)
+                raise ImportDependencyError(
+                    f"{item_label}: Profile ID '{pid}' に対応する変換設定が複数あり一意に確定できません: {files}",
+                    error_code="mochifitter_route_ambiguous",
+                    missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: 変換設定候補が複数 ({files})", "referrers": []}],
+                    resume_condition=manual_hint,
+                )
+            return linked[0][0]
+
+        if not cands:
+            raise ImportDependencyError(
+                f"{item_label}: MochiFitter変換設定 ({char_raw} / {side}) が Unity 内に見つかりません。",
+                error_code="missing_mochifitter_profile",
+                missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": char_raw, "summary": f"{item_label}: 変換設定不足 ({char_raw})", "referrers": []}],
+                resume_condition=manual_hint,
+            )
+        if not want_fc:
+            non_fc = [c for c in cands if not c[3]]
+            filtered = non_fc if non_fc else cands
+        else:
+            fc = [c for c in cands if c[3]]
+            filtered = fc if fc else cands
+        if len(filtered) > 1:
+            files = ", ".join(Path(c[0]).name for c in filtered)
+            raise ImportDependencyError(
+                f"{item_label}: {char_raw} ({side}) の変換設定候補が複数存在するため推測せず停止しました: {files}",
+                error_code="mochifitter_route_ambiguous",
+                missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: 変換設定が複数あり曖昧 ({files})", "referrers": []}],
+                resume_condition=manual_hint,
+            )
+        return filtered[0][0]
+
+    req_items = row.get("items") or []
+    for entry in item_fits:
+        if entry.get("fit_mode") != "mochifitter":
+            continue
+        idx = int(entry.get("item_index", 0))
+        pkey = req_items[idx].get("product_key", "") if idx < len(req_items) else ""
+        item_label = f"アイテム#{idx + 1}" + (f" ({pkey})" if pkey else "")
+        src_char = entry.get("source_character", "")
+        dst_char = entry.get("target_character", "")
+        raw_pid = str(entry.get("profile_id") or "").strip()
+        if "->" in raw_pid:
+            src_pid, dst_pid = (part.strip() for part in raw_pid.split("->", 1))
+        elif raw_pid:
+            pinfo = profiles_by_id.get(raw_pid)
+            if pinfo and pinfo["reverse"] and not pinfo["forward"]:
+                src_pid, dst_pid = raw_pid, ""
+            elif pinfo and pinfo["forward"] and not pinfo["reverse"]:
+                src_pid, dst_pid = "", raw_pid
+            else:
+                src_pid, dst_pid = raw_pid, raw_pid
+        else:
+            src_pid, dst_pid = "", ""
+        want_src_fc = "fc" in _norm_char_key(src_char) or "fc" in src_pid.lower()
+        want_dst_fc = "fc" in _norm_char_key(dst_char) or "fc" in dst_pid.lower()
+        entry["expected_stage1_config"] = resolve_side("stage1", src_char, src_pid, want_src_fc, item_label)
+        entry["expected_stage2_config"] = resolve_side("stage2", dst_char, dst_pid, want_dst_fc, item_label)
 
 
 def run_check_setup(unity, data, *, fix=False):
@@ -3308,6 +3531,7 @@ def run(
     lookup_existing_provenance=None,
     lookup_mochifitter=None,
     lookup_mod_base=None,
+    verify_mochifitter_routes=None,
 ):
     import datetime as dt
     active = safe(data, "active-attempt.json")
@@ -3632,6 +3856,8 @@ def run(
                 mark_checkpoint_import_complete(cp_dir)
             for warning in import_warnings:
                 record_import_warning(attempt, warning)
+            if verify_mochifitter_routes is not None:
+                verify_mochifitter_routes(job, row)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
             stage = "Unity Batchmode"
@@ -4031,6 +4257,12 @@ def run_propose(booth, unity, data, db_dir, target):
                 "prefab_guid": it_guid,
                 "package": {"source": it_src, "sha256": it_sha},
                 "remove_objects": [],
+                "fit_mode": fit_mode,
+                **({
+                    "source_character": src_char,
+                    "target_character": dst_char,
+                    **({"profile_id": prof_id} if prof_id else {}),
+                } if conv_req else {}),
             }],
             "avatar_name": f"{av_prod['name']} + {it_prod['name']}",
             "fit_mode": fit_mode,
@@ -4213,6 +4445,8 @@ if __name__ == "__main__":
                         return targets[0][0]
                     def lookup_mochifitter(src_char, dst_char, profile_id=None):
                         return resolve_mochifitter_package_specs(unity, db, src_char, dst_char, profile_id)
+                    def verify_mf_routes(job_obj, req_row):
+                        return verify_mochifitter_item_routes(unity, db, job_obj, req_row)
                     def lookup_mod_base(req_row):
                         items_list = req_row.get("items") or []
                         if not items_list:
@@ -4259,6 +4493,7 @@ if __name__ == "__main__":
                         lookup_existing_provenance=lookup_existing_provenance,
                         lookup_mochifitter=lookup_mochifitter,
                         lookup_mod_base=lookup_mod_base,
+                        verify_mochifitter_routes=verify_mf_routes,
                     )
             refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():

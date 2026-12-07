@@ -48,6 +48,7 @@ namespace KaihenFactory {
         [Serializable] public class ItemFitSpec {
             public int item_index;
             public string fit_mode, source_character, target_character, profile_id;
+            public string expected_stage1_config, expected_stage2_config;
         }
         [Serializable] public class RendererNode {
             public string path, name, renderer_type;
@@ -2411,15 +2412,17 @@ namespace KaihenFactory {
         }
 
         static ItemFitSpec FitSpecForItem(Job job, int idx) {
-            if (job.item_fits != null) {
+            if (job.item_fits != null && job.item_fits.Length > 0) {
                 var explicitSpec = job.item_fits.FirstOrDefault(f => f != null && f.item_index == idx);
                 if (explicitSpec != null) {
                     return new ItemFitSpec {
                         item_index = idx,
                         fit_mode = string.IsNullOrWhiteSpace(explicitSpec.fit_mode) ? "native" : explicitSpec.fit_mode.Trim().ToLowerInvariant(),
-                        source_character = string.IsNullOrWhiteSpace(explicitSpec.source_character) ? (job.source_character ?? "") : explicitSpec.source_character.Trim(),
-                        target_character = string.IsNullOrWhiteSpace(explicitSpec.target_character) ? (job.target_character ?? "") : explicitSpec.target_character.Trim(),
-                        profile_id = string.IsNullOrWhiteSpace(explicitSpec.profile_id) ? (job.profile_id ?? "") : explicitSpec.profile_id.Trim(),
+                        source_character = (explicitSpec.source_character ?? "").Trim(),
+                        target_character = (explicitSpec.target_character ?? "").Trim(),
+                        profile_id = (explicitSpec.profile_id ?? "").Trim(),
+                        expected_stage1_config = (explicitSpec.expected_stage1_config ?? "").Trim(),
+                        expected_stage2_config = (explicitSpec.expected_stage2_config ?? "").Trim(),
                     };
                 }
             }
@@ -2429,7 +2432,18 @@ namespace KaihenFactory {
                 source_character = job.source_character ?? "",
                 target_character = job.target_character ?? "",
                 profile_id = job.profile_id ?? "",
+                expected_stage1_config = "",
+                expected_stage2_config = "",
             };
+        }
+
+        static bool ConfigMatchesExpected(string actualPath, string expectedPath) {
+            if (string.IsNullOrWhiteSpace(expectedPath)) return true;
+            if (string.IsNullOrWhiteSpace(actualPath)) return false;
+            var a = actualPath.Replace('\\', '/').Trim();
+            var e = expectedPath.Replace('\\', '/').Trim();
+            if (string.Equals(a, e, StringComparison.OrdinalIgnoreCase)) return true;
+            return string.Equals(Path.GetFileName(a), Path.GetFileName(e), StringComparison.OrdinalIgnoreCase);
         }
 
         static void RunMochiFitterSequence(
@@ -2478,7 +2492,7 @@ namespace KaihenFactory {
                              (itemFit.profile_id ?? "").ToLowerInvariant().Contains("fc");
                 var profTokens = Regex.Split((itemFit.profile_id ?? "").ToLowerInvariant(), @"[^a-z0-9]+")
                     .Where(t => t.Length >= 3 && t != "http" && t != "https").ToArray();
-                object matchedConv = null;
+                var topMatches = new List<object>();
                 var bestScore = -1;
                 foreach (var conv in conversions) {
                     var cSrcRaw = ReflectedValue(conv, "sourceAvatarName") as string ?? "";
@@ -2490,59 +2504,87 @@ namespace KaihenFactory {
                     var srcPrefix = srcExact || cSrc.StartsWith(wantSrc, StringComparison.Ordinal);
                     var dstPrefix = dstExact || cDst.StartsWith(wantDst, StringComparison.Ordinal);
                     if (!srcPrefix || !dstPrefix) continue;
+                    var rawStage1 = ReflectedValue(conv, "templateStage1Config") as string ?? "";
+                    var rawStage2 = ReflectedValue(conv, "templateStage2Config") as string ?? ReflectedValue(conv, "configFilePath") as string ?? "";
+                    if (!ConfigMatchesExpected(rawStage1, itemFit.expected_stage1_config) ||
+                        !ConfigMatchesExpected(rawStage2, itemFit.expected_stage2_config)) {
+                        continue;
+                    }
                     var disp = (ReflectedValue(conv, "displayName") as string ?? "").ToLowerInvariant();
-                    var cfg = ((ReflectedValue(conv, "templateStage2Config") as string) ??
-                               (ReflectedValue(conv, "configFilePath") as string) ?? "").ToLowerInvariant();
+                    var cfg = rawStage2.ToLowerInvariant();
                     var isFc = cSrcRaw.ToLowerInvariant().Contains("_fc") || cDstRaw.ToLowerInvariant().Contains("_fc") ||
                                disp.Contains("_fc") || cfg.Contains("_fc");
-                    if (!wantFc && isFc && !(srcExact && dstExact)) continue;
+                    if (!wantFc && isFc && !(srcExact && dstExact) &&
+                        string.IsNullOrEmpty(itemFit.expected_stage1_config) &&
+                        string.IsNullOrEmpty(itemFit.expected_stage2_config)) continue;
                     var score = (srcExact ? 100 : 10) + (dstExact ? 100 : 10) + (wantFc == isFc ? 20 : 0);
                     foreach (var tok in profTokens) {
                         if (disp.Contains(tok) || cfg.Contains(tok)) score += 40;
                     }
                     if (score > bestScore) {
                         bestScore = score;
-                        matchedConv = conv;
+                        topMatches.Clear();
+                        topMatches.Add(conv);
+                    } else if (score == bestScore) {
+                        topMatches.Add(conv);
                     }
                 }
-                if (matchedConv == null)
+                if (topMatches.Count == 0)
                     throw new InvalidOperationException(
-                        $"MochiFitter conversion pair not found: {itemFit.source_character} -> {itemFit.target_character}");
+                        $"Item #{idx + 1} ({itemFit.source_character} -> {itemFit.target_character}, profile={itemFit.profile_id}): MochiFitter変換設定を確定できません。MochiFitter公式ツールで手動適用・確認してください。");
+                if (topMatches.Count > 1) {
+                    var candDesc = string.Join(", ", topMatches.Select(c =>
+                        (ReflectedValue(c, "displayName") as string ?? ReflectedValue(c, "sourceAvatarName") as string ?? "?") + " [" +
+                        (ReflectedValue(c, "templateStage1Config") as string ?? "") + " -> " +
+                        (ReflectedValue(c, "templateStage2Config") as string ?? ReflectedValue(c, "configFilePath") as string ?? "") + "]"));
+                    throw new InvalidOperationException(
+                        $"Item #{idx + 1} ({itemFit.source_character} -> {itemFit.target_character}) のMochiFitter変換候補が複数あり推測せず停止しました: {candDesc}。公式ツールで手動適用してください。");
+                }
+                var matchedConv = topMatches[0];
 
                 var tgtName = (string)ReflectedValue(matchedConv, "targetAvatarName");
                 var srcName = (string)ReflectedValue(matchedConv, "sourceAvatarName");
                 var srcDisplay = ReflectedValue(matchedConv, "displayName") as string ?? srcName;
                 var convStage1 = ReflectedValue(matchedConv, "templateStage1Config") as string ?? "";
                 var convStage2 = ReflectedValue(matchedConv, "templateStage2Config") as string ?? ReflectedValue(matchedConv, "configFilePath") as string ?? "";
-                if (string.IsNullOrEmpty(stage1Cfg)) stage1Cfg = convStage1;
-                if (string.IsNullOrEmpty(stage2Cfg)) stage2Cfg = convStage2;
+                if (!string.IsNullOrEmpty(convStage1)) {
+                    stage1Cfg = string.IsNullOrEmpty(stage1Cfg) ? convStage1 : (stage1Cfg + " | " + convStage1);
+                }
+                if (!string.IsNullOrEmpty(convStage2)) {
+                    stage2Cfg = string.IsNullOrEmpty(stage2Cfg) ? convStage2 : (stage2Cfg + " | " + convStage2);
+                }
 
                 var tgtList = (IList)ReflectedValue(window, "targetAvatarNames");
-                var tgtIdx = -1;
+                var tgtMatches = new List<int>();
                 for (var j = 0; j < tgtList.Count; j++) {
-                    if (string.Equals(tgtList[j] as string, tgtName, StringComparison.Ordinal)) { tgtIdx = j; break; }
+                    if (string.Equals(tgtList[j] as string, tgtName, StringComparison.Ordinal)) tgtMatches.Add(j);
                 }
-                if (tgtIdx < 0) throw new InvalidOperationException("Target character index missing: " + tgtName);
+                if (tgtMatches.Count != 1) throw new InvalidOperationException($"Target character index must match uniquely ({tgtMatches.Count}): {tgtName}");
+                var tgtIdx = tgtMatches[0];
                 SetReflectedValue(window, "selectedTargetAvatarIndex", tgtIdx);
                 SetReflectedValue(window, "selectedTargetAvatarName", tgtName);
                 InvokeReflected(window, "UpdateSourceAvatarNames");
 
                 var srcList = (IList)ReflectedValue(window, "sourceAvatarNamesForTarget");
-                var srcIdx = -1;
+                var exactSrcMatches = new List<int>();
+                var normSrcMatches = new List<int>();
                 var wantSrcNorm = NormalizeCharKey(srcName);
                 for (var j = 0; j < srcList.Count; j++) {
                     var cand = srcList[j] as string;
                     if (string.Equals(cand, srcDisplay, StringComparison.Ordinal) ||
-                        string.Equals(cand, srcName, StringComparison.Ordinal) ||
-                        NormalizeCharKey(cand).StartsWith(wantSrcNorm, StringComparison.Ordinal)) {
-                        srcIdx = j;
-                        break;
+                        string.Equals(cand, srcName, StringComparison.Ordinal)) {
+                        exactSrcMatches.Add(j);
+                    } else if (!string.IsNullOrEmpty(wantSrcNorm) && NormalizeCharKey(cand) == wantSrcNorm) {
+                        normSrcMatches.Add(j);
                     }
                 }
-                if (srcIdx < 0) {
+                var resolvedSrcMatches = exactSrcMatches.Count > 0 ? exactSrcMatches : normSrcMatches;
+                if (resolvedSrcMatches.Count != 1) {
                     var availSrc = string.Join(", ", srcList.Cast<object>().Select(x => x?.ToString() ?? ""));
-                    throw new InvalidOperationException($"Source character index missing: {srcDisplay} / {srcName} (available: {availSrc})");
+                    throw new InvalidOperationException(
+                        $"Source character index could not be uniquely matched ({resolvedSrcMatches.Count}): {srcDisplay} / {srcName} (available: {availSrc})");
                 }
+                var srcIdx = resolvedSrcMatches[0];
                 SetReflectedValue(window, "selectedSourceAvatarIndex", srcIdx);
                 SetReflectedValue(window, "selectedSourceAvatarName", srcName);
                 InvokeReflected(window, "UpdateConfigFromSelection");
