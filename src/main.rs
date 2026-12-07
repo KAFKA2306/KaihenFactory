@@ -404,6 +404,12 @@ struct Catalog {
     #[serde(default)]
     issues: Vec<Value>,
     #[serde(default)]
+    requests: Vec<Value>,
+    #[serde(default)]
+    public_knowledge: Vec<Value>,
+    #[serde(default)]
+    knowledge_error: Option<String>,
+    #[serde(default)]
     dictionary_error: Option<String>,
     #[serde(default)]
     compatibility_error: Option<String>,
@@ -495,6 +501,7 @@ fn upload_state_tone(state: Option<&str>) -> theme::Tone {
         "output_missing" | "upload_review_required" => theme::Tone::Warning,
         "cau_registered" => theme::Tone::Accent,
         "upload_confirmed_cau" | "upload_confirmed_manual" => theme::Tone::Success,
+        "dismissed" | "cancelled" => theme::Tone::Neutral,
         _ => theme::Tone::Neutral,
     }
 }
@@ -952,17 +959,25 @@ enum OverrideKind {
     MaterialColor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum FitMode {
+    #[default]
     Native,
     MochiFitter,
+}
+
+#[derive(Clone, Default)]
+struct ItemFitDraft {
+    fit_mode: FitMode,
+    source_character: String,
+    target_character: String,
+    profile_id: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VisibilityMode {
     Private,
     Preserve,
-    Public,
 }
 
 impl VisibilityMode {
@@ -970,7 +985,6 @@ impl VisibilityMode {
         match self {
             Self::Private => "private",
             Self::Preserve => "preserve",
-            Self::Public => "public",
         }
     }
 }
@@ -1126,6 +1140,7 @@ struct App {
     overrides_draft: Vec<OverrideDraft>,
     item_removals: HashMap<String, String>,
     item_attach_targets: HashMap<String, String>,
+    item_fits: HashMap<String, ItemFitDraft>,
     selections: std::collections::BTreeMap<String, SelectedPrefab>,
     issue_note: String,
     issue_target: Option<(String, String)>,
@@ -1214,6 +1229,7 @@ impl App {
             overrides_draft: Vec::new(),
             item_removals: HashMap::new(),
             item_attach_targets: HashMap::new(),
+            item_fits: HashMap::new(),
             selections: Default::default(),
             issue_note: String::new(),
             issue_target: None,
@@ -1759,49 +1775,253 @@ impl App {
         })
     }
 
-    fn apply_known_combination(&mut self, row: &Value) -> Result<(), String> {
+    fn clear_draft_selection(&mut self, keep_avatar_selection: bool) {
+        self.name.clear();
+        self.update_target = None;
+        self.visibility_mode = VisibilityMode::Private;
+        self.public_confirmed = false;
+        self.items.clear();
+        self.item_fits.clear();
+        self.item_removals.clear();
+        self.item_attach_targets.clear();
+        self.active_proposal_id = None;
+        self.active_proposal_origin = None;
+        self.active_proposal_key = None;
+        self.selected_proposal_id = None;
+        if keep_avatar_selection {
+            if let Some(av) = self.avatar.as_deref() {
+                self.selections.retain(|key, _| key == av);
+            } else {
+                self.selections.clear();
+            }
+        } else {
+            self.selections.clear();
+        }
+        self.compatible = false;
+        self.fit_mode = FitMode::Native;
+        self.mochifitter_source.clear();
+        self.mochifitter_target.clear();
+        self.mochifitter_profile_id.clear();
+        self.remove_objects_input.clear();
+        self.enable_floor_adjust = false;
+        self.floor_adjust_offset = 0.0;
+        self.overrides_draft.clear();
+    }
+
+    fn effective_item_fit(&self, key: &str) -> ItemFitDraft {
+        self.item_fits.get(key).cloned().unwrap_or_else(|| ItemFitDraft {
+            fit_mode: self.fit_mode,
+            source_character: if self.fit_mode == FitMode::MochiFitter {
+                self.mochifitter_source.clone()
+            } else {
+                String::new()
+            },
+            target_character: if self.fit_mode == FitMode::MochiFitter {
+                self.mochifitter_target.clone()
+            } else {
+                String::new()
+            },
+            profile_id: if self.fit_mode == FitMode::MochiFitter {
+                self.mochifitter_profile_id.clone()
+            } else {
+                String::new()
+            },
+        })
+    }
+
+    fn restore_selection_from_request(
+        &mut self,
+        row: &Value,
+        allow_empty_items: bool,
+        preserve_proposal_meta: bool,
+        check_proposal_actionable: bool,
+    ) -> Result<String, String> {
         if !self.ready {
             return Err("Refresh first".into());
         }
-        let avatar = self
-            .avatar
-            .clone()
-            .filter(|key| self.catalog.products.iter().any(|p| &p.product_key == key && p.can_avatar()))
+        if check_proposal_actionable && row["actionable_now"].as_bool() != Some(true) {
+            return Err("この提案はBOOTHからの取得またはプロファイル準備が先に必要です".into());
+        }
+        let av_key = row["avatar_product_key"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| self.avatar.clone())
             .ok_or("アバターを選択してください")?;
-        let binding = |guid: &Value, package: &Value| -> Result<SelectedPrefab, String> {
-            let guid = guid.as_str().ok_or("Missing prefab GUID")?;
-            if guid.len() != 32
-                || !guid.bytes().all(|b| b.is_ascii_hexdigit())
-                || package["source"].as_str().is_none()
-                || package["sha256"].as_str().is_none()
-            {
+        if !self.catalog.products.iter().any(|p| p.product_key == av_key && p.can_avatar()) {
+            return Err("選択されたアバターが現在利用できません。".into());
+        }
+        let parse_binding = |guid_val: &Value, package: &Value, require_pkg: bool| -> Result<SelectedPrefab, String> {
+            let guid = guid_val.as_str().ok_or("Missing prefab GUID")?;
+            if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err("Invalid saved prefab binding".into());
+            }
+            let has_pkg = package["source"].as_str().is_some() && package["sha256"].as_str().is_some();
+            if require_pkg && !has_pkg {
+                return Err("Invalid saved package binding".into());
             }
             Ok(SelectedPrefab {
                 guid: guid.to_owned(),
-                package: Some(package.clone()),
+                package: if has_pkg { Some(package.clone()) } else { None },
             })
         };
-        let mut selections = std::collections::BTreeMap::new();
-        selections.insert(avatar, binding(&row["avatar_prefab_guid"], &row["avatar_package"])?);
-        let mut items = Vec::new();
-        for item in row["items"].as_array().ok_or("Missing outfit list")? {
-            let key = item["product_key"].as_str().ok_or("Missing product key")?.to_owned();
-            if !self.catalog.products.iter().any(|p| p.product_key == key && p.can_item())
-                || selections.contains_key(&key)
-            {
-                return Err("過去のコーデに現在選択できない商品があります。".into());
+        let mut new_selections = std::collections::BTreeMap::new();
+        new_selections.insert(
+            av_key.clone(),
+            parse_binding(&row["avatar_prefab_guid"], &row["avatar_package"], false)?,
+        );
+        let req_fit = row["fit_mode"].as_str().unwrap_or("native");
+        let req_src = row["source_character"].as_str().unwrap_or("").to_owned();
+        let req_dst = row["target_character"].as_str().unwrap_or("").to_owned();
+        let req_prof = row["profile_id"].as_str().unwrap_or("").to_owned();
+
+        let mut new_items = Vec::new();
+        let mut new_item_fits = HashMap::new();
+        let mut new_removals = HashMap::new();
+        let mut new_attach_targets = HashMap::new();
+
+        if let Some(arr) = row["items"].as_array() {
+            for item in arr {
+                let key = item["product_key"].as_str().ok_or("Missing product key")?.to_owned();
+                if !self.catalog.products.iter().any(|p| p.product_key == key && p.can_item())
+                    || new_selections.contains_key(&key)
+                {
+                    return Err("過去のコーデに現在選択できない商品があります。".into());
+                }
+                new_selections.insert(
+                    key.clone(),
+                    parse_binding(&item["prefab_guid"], &item["package"], false)?,
+                );
+                let item_fit_str = item["fit_mode"].as_str().filter(|s| !s.is_empty()).unwrap_or(req_fit);
+                let is_item_mf = item_fit_str.eq_ignore_ascii_case("mochifitter");
+                let item_fit = if is_item_mf {
+                    ItemFitDraft {
+                        fit_mode: FitMode::MochiFitter,
+                        source_character: item["source_character"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_src).to_owned(),
+                        target_character: item["target_character"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_dst).to_owned(),
+                        profile_id: item["profile_id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&req_prof).to_owned(),
+                    }
+                } else {
+                    ItemFitDraft::default()
+                };
+                new_item_fits.insert(key.clone(), item_fit);
+                if let Some(att) = item["attach_target"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    new_attach_targets.insert(key.clone(), att.to_owned());
+                }
+                if let Some(rems) = item["remove_objects"].as_array() {
+                    let joined: Vec<&str> = rems.iter().filter_map(|v| v.as_str()).filter(|s| !s.trim().is_empty()).collect();
+                    if !joined.is_empty() {
+                        new_removals.insert(key.clone(), joined.join(", "));
+                    }
+                }
+                new_items.push(key);
             }
-            selections.insert(key.clone(), binding(&item["prefab_guid"], &item["package"])?);
-            items.push(key);
         }
-        if items.is_empty() {
+        if !allow_empty_items && new_items.is_empty() {
             return Err("Missing outfit list".into());
         }
-        self.items = items;
-        self.selections = selections;
+
+        let mut new_overrides = Vec::new();
+        if let Some(ovs) = row["overrides"].as_array() {
+            for ov in ovs {
+                let kind_str = ov["kind"].as_str().unwrap_or_default();
+                let target_path = ov["target_path"].as_str().unwrap_or("").to_owned();
+                let ov_name = ov["name"].as_str().unwrap_or("").to_owned();
+                match kind_str {
+                    "blendshape" => {
+                        let mut d = OverrideDraft::new(OverrideKind::BlendShape);
+                        d.target_path = target_path;
+                        d.name = ov_name;
+                        d.value = ov["value"].as_f64().unwrap_or(100.0) as f32;
+                        new_overrides.push(d);
+                    }
+                    "toggle" => {
+                        let mut d = OverrideDraft::new(OverrideKind::Toggle);
+                        d.target_path = target_path;
+                        d.enabled = ov["enabled"].as_bool().unwrap_or(true);
+                        new_overrides.push(d);
+                    }
+                    "material_color" => {
+                        let mut d = OverrideDraft::new(OverrideKind::MaterialColor);
+                        d.target_path = target_path;
+                        if !ov_name.is_empty() {
+                            d.name = ov_name;
+                        }
+                        if let Some(rgba) = ov["rgba"].as_array().filter(|a| a.len() == 4) {
+                            for i in 0..4 {
+                                let c = rgba[i].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
+                                d.color[i] = (c * 255.0).round() as u8;
+                            }
+                        }
+                        new_overrides.push(d);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.clear_draft_selection(false);
+        self.avatar = Some(av_key.clone());
+        self.items = new_items;
+        self.selections = new_selections;
+        self.item_fits = new_item_fits;
+        self.item_removals = new_removals;
+        self.item_attach_targets = new_attach_targets;
+        self.overrides_draft = new_overrides;
+
+        if let Some(rems) = row["remove_objects"].as_array() {
+            let joined: Vec<&str> = rems.iter().filter_map(|v| v.as_str()).filter(|s| !s.trim().is_empty()).collect();
+            self.remove_objects_input = joined.join(", ");
+        }
+        if let Some(off) = row["floor_adjust_offset"].as_f64().filter(|v| v.is_finite()) {
+            self.enable_floor_adjust = true;
+            self.floor_adjust_offset = off as f32;
+        }
+        if let Some(plats) = row["platforms"].as_array().filter(|a| !a.is_empty()) {
+            self.platforms = [
+                plats.iter().any(|v| v.as_str() == Some("windows")),
+                plats.iter().any(|v| v.as_str() == Some("quest")),
+                plats.iter().any(|v| v.as_str() == Some("ios")),
+            ];
+            if !self.platforms.iter().any(|p| *p) {
+                self.platforms = [true, false, false];
+            }
+        }
+        if !preserve_proposal_meta {
+            if let Some(av_name) = row["avatar_name"].as_str().filter(|s| !s.trim().is_empty()) {
+                self.name = av_name.to_owned();
+            }
+        } else {
+            self.name = row["avatar_name"].as_str().unwrap_or("").to_owned();
+        }
+        if row["upload_mode"].as_str() == Some("update") {
+            if let Some(upd_id) = row["update_from_selection_id"].as_str() {
+                if self.catalog.update_targets.iter().any(|r| {
+                    r["selection_id"].as_str() == Some(upd_id)
+                        && r["avatar_product_key"].as_str() == Some(av_key.as_str())
+                }) {
+                    self.update_target = Some(upd_id.to_owned());
+                    self.visibility_mode = VisibilityMode::Preserve;
+                }
+            }
+        }
+        let any_mf = req_fit.eq_ignore_ascii_case("mochifitter")
+            || self.item_fits.values().any(|f| f.fit_mode == FitMode::MochiFitter);
+        self.fit_mode = if any_mf { FitMode::MochiFitter } else { FitMode::Native };
+        self.mochifitter_source = req_src;
+        self.mochifitter_target = req_dst;
+        self.mochifitter_profile_id = req_prof;
+
+        if preserve_proposal_meta {
+            self.active_proposal_id = row["selection_id"].as_str().map(str::to_owned);
+            self.active_proposal_origin = row["origin"].as_str().map(str::to_owned);
+            self.active_proposal_key = row["proposal_key"].as_str().map(str::to_owned);
+        }
         self.compatible = false;
-        Ok(())
+        Ok("コーデ設定を左側の「コーデ構成」に読み込みました。内容・対象を確認のうえ実行してください。".into())
+    }
+
+    fn apply_known_combination(&mut self, row: &Value) -> Result<(), String> {
+        self.restore_selection_from_request(row, false, false, false).map(|_| ())
     }
 
     fn reuse_known_combination(&mut self) {
@@ -1898,64 +2118,7 @@ impl App {
     }
 
     fn apply_proposal(&mut self, row: &Value) -> Result<String, String> {
-        if !self.ready {
-            return Err("Refresh first".into());
-        }
-        if row["actionable_now"].as_bool() != Some(true) {
-            return Err("この提案はBOOTHからの取得またはプロファイル準備が先に必要です".into());
-        }
-        let av_key = row["avatar_product_key"]
-            .as_str()
-            .ok_or("提案にアバター情報がありません")?
-            .to_owned();
-        let av_guid = row["avatar_prefab_guid"]
-            .as_str()
-            .ok_or("提案にアバターPrefab GUIDがありません")?
-            .to_owned();
-        let av_pkg = row["avatar_package"].clone();
-        let mut new_selections = std::collections::BTreeMap::new();
-        new_selections.insert(
-            av_key.clone(),
-            SelectedPrefab {
-                guid: av_guid,
-                package: if av_pkg.is_object() { Some(av_pkg) } else { None },
-            },
-        );
-        let mut new_items = Vec::new();
-        if let Some(arr) = row["items"].as_array() {
-            for it in arr {
-                let Some(it_key) = it["product_key"].as_str() else { continue };
-                let Some(it_guid) = it["prefab_guid"].as_str() else { continue };
-                let it_pkg = it["package"].clone();
-                new_selections.insert(
-                    it_key.to_owned(),
-                    SelectedPrefab {
-                        guid: it_guid.to_owned(),
-                        package: if it_pkg.is_object() { Some(it_pkg) } else { None },
-                    },
-                );
-                new_items.push(it_key.to_owned());
-            }
-        }
-        self.avatar = Some(av_key);
-        self.items = new_items;
-        self.selections = new_selections;
-        self.update_target = None;
-        self.visibility_mode = VisibilityMode::Private;
-        self.public_confirmed = false;
-        self.name = row["avatar_name"].as_str().unwrap_or("").to_owned();
-        let is_mf = row["fit_mode"].as_str() == Some("mochifitter");
-        self.fit_mode = if is_mf { FitMode::MochiFitter } else { FitMode::Native };
-        self.mochifitter_source = row["source_character"].as_str().unwrap_or("").to_owned();
-        self.mochifitter_target = row["target_character"].as_str().unwrap_or("").to_owned();
-        self.mochifitter_profile_id = row["profile_id"].as_str().unwrap_or("").to_owned();
-        self.compatible = false;
-        self.active_proposal_id = row["selection_id"].as_str().map(str::to_owned);
-        self.active_proposal_origin = row["origin"].as_str().map(str::to_owned);
-        self.active_proposal_key = row["proposal_key"].as_str().map(str::to_owned);
-        self.item_removals.clear();
-        self.item_attach_targets.clear();
-        Ok("提案を左側の「コーデ構成」に読み込みました。「選択を改変」またはオプション調整を行えます。".into())
+        self.restore_selection_from_request(row, false, true, true)
     }
 
     fn reject_proposal(&mut self, row: &Value) -> Result<(), String> {
@@ -2007,7 +2170,6 @@ impl App {
         if !self.ready
             || !self.platforms.iter().any(|p| *p)
             || (self.visibility_mode == VisibilityMode::Preserve && self.update_target.is_none())
-            || (self.visibility_mode == VisibilityMode::Public && !self.public_confirmed)
             || self.items.iter().any(|key| !self.selections.contains_key(key))
             || self.update_target.as_ref().is_some_and(|id| {
                 !self.catalog.update_targets.iter().any(|r| {
@@ -2019,16 +2181,20 @@ impl App {
             return None;
         }
         if self.items.is_empty() {
-            Some("avatar_only")
-        } else if self.fit_mode == FitMode::MochiFitter {
-            if !self.mochifitter_source.trim().is_empty()
-                && !self.mochifitter_target.trim().is_empty()
-                && self.compatible
-            {
-                Some("mochifitter")
-            } else {
-                None
+            return Some("avatar_only");
+        }
+        let mut any_mf = false;
+        for key in &self.items {
+            let fit = self.effective_item_fit(key);
+            if fit.fit_mode == FitMode::MochiFitter {
+                any_mf = true;
+                if fit.source_character.trim().is_empty() || fit.target_character.trim().is_empty() {
+                    return None;
+                }
             }
+        }
+        if any_mf {
+            if self.compatible { Some("mochifitter") } else { None }
         } else if self.matching_history() {
             Some("previous_upload")
         } else if self.compatible {
@@ -2042,9 +2208,9 @@ impl App {
         if !self.ready {
             return Err("Refresh first".into());
         }
-        let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?;
+        let avatar = self.avatar.as_ref().ok_or("Choose an avatar")?.clone();
         let name = if self.name.trim().is_empty() {
-            std::iter::once(avatar)
+            std::iter::once(&avatar)
                 .chain(self.items.iter())
                 .map(|key| {
                     self.catalog
@@ -2059,7 +2225,7 @@ impl App {
         } else {
             self.name.trim().to_owned()
         };
-        let source = self.selection_source().ok_or("衣装と選択したPrefabの対応を確認してください")?;
+        let source = self.selection_source().ok_or("衣装と選択したPrefabの対応・変換元/先を確認してください")?;
         let (remove_objects, floor_adjust_offset, overrides) = serialize_modifications(
             &self.remove_objects_input,
             self.enable_floor_adjust,
@@ -2068,6 +2234,8 @@ impl App {
         )?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut items: Vec<Value> = Vec::with_capacity(self.items.len());
+        let mut any_mf = false;
+        let mut first_mf: Option<(String, String, String)> = None;
         for key in &self.items {
             let item_rem = self
                 .item_removals
@@ -2080,12 +2248,28 @@ impl App {
                 .get(key)
                 .and_then(|raw| normalize_object_path(raw).transpose())
                 .transpose()?;
+            let fit = self.effective_item_fit(key);
             let mut item_obj = json!({
                 "product_key": key,
                 "prefab_guid": self.selections.get(key).map(|s| &s.guid),
                 "package": self.selections.get(key).and_then(|s| s.package.as_ref()),
                 "remove_objects": item_rem,
+                "fit_mode": if fit.fit_mode == FitMode::MochiFitter { "mochifitter" } else { "native" },
             });
+            if fit.fit_mode == FitMode::MochiFitter {
+                any_mf = true;
+                let s_char = fit.source_character.trim().to_owned();
+                let t_char = fit.target_character.trim().to_owned();
+                let prof = fit.profile_id.trim().to_owned();
+                item_obj["source_character"] = json!(s_char);
+                item_obj["target_character"] = json!(t_char);
+                if !prof.is_empty() {
+                    item_obj["profile_id"] = json!(prof);
+                }
+                if first_mf.is_none() {
+                    first_mf = Some((s_char, t_char, prof));
+                }
+            }
             if let Some(att) = item_attach {
                 item_obj["attach_target"] = json!(att);
             }
@@ -2096,28 +2280,20 @@ impl App {
             .zip(self.platforms)
             .filter_map(|(platform, selected)| selected.then_some(platform))
             .collect();
-        let fit_mode_str = if !self.items.is_empty() && self.fit_mode == FitMode::MochiFitter {
-            "mochifitter"
-        } else {
-            "native"
-        };
-        let visibility_str = if self.update_target.is_none() && self.visibility_mode == VisibilityMode::Preserve {
-            "private"
-        } else {
-            self.visibility_mode.as_str()
-        };
+        let fit_mode_str = if any_mf { "mochifitter" } else { "native" };
+        let visibility_str = self.visibility_mode.as_str();
         let origin_str = self.active_proposal_origin.as_deref().unwrap_or("manual");
         let mut request = json!({
             "selection_id": id,
             "origin": origin_str,
             "avatar_product_key": avatar,
-            "avatar_prefab_guid": self.selections.get(avatar).map(|s| &s.guid),
-            "avatar_package": self.selections.get(avatar).and_then(|s| s.package.as_ref()),
+            "avatar_prefab_guid": self.selections.get(&avatar).map(|s| &s.guid),
+            "avatar_package": self.selections.get(&avatar).and_then(|s| s.package.as_ref()),
             "items": items,
             "avatar_name": name,
             "platforms": platforms,
             "visibility": visibility_str,
-            "public_confirmed": self.public_confirmed,
+            "public_confirmed": false,
             "upload_mode": if self.update_target.is_some() { "update" } else { "new" },
             "fit_mode": fit_mode_str,
             "update_from_selection_id": self.update_target,
@@ -2132,11 +2308,11 @@ impl App {
         if let Some(pk) = &self.active_proposal_key {
             request["proposal_key"] = json!(pk);
         }
-        if fit_mode_str == "mochifitter" {
-            request["source_character"] = json!(self.mochifitter_source.trim());
-            request["target_character"] = json!(self.mochifitter_target.trim());
-            if !self.mochifitter_profile_id.trim().is_empty() {
-                request["profile_id"] = json!(self.mochifitter_profile_id.trim());
+        if let Some((mf_src, mf_dst, mf_prof)) = first_mf {
+            request["source_character"] = json!(mf_src);
+            request["target_character"] = json!(mf_dst);
+            if !mf_prof.is_empty() {
+                request["profile_id"] = json!(mf_prof);
             }
         }
         if !remove_objects.is_empty() {
@@ -2149,27 +2325,7 @@ impl App {
             .join(".kaihenfactory/requests")
             .join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
-        self.name.clear();
-        self.update_target = None;
-        self.visibility_mode = VisibilityMode::Private;
-        self.public_confirmed = false;
-        self.items.clear();
-        self.item_removals.clear();
-        self.item_attach_targets.clear();
-        self.active_proposal_id = None;
-        self.active_proposal_origin = None;
-        self.active_proposal_key = None;
-        self.selected_proposal_id = None;
-        self.selections.retain(|key, _| key == avatar);
-        self.compatible = false;
-        self.fit_mode = FitMode::Native;
-        self.mochifitter_source.clear();
-        self.mochifitter_target.clear();
-        self.mochifitter_profile_id.clear();
-        self.remove_objects_input.clear();
-        self.enable_floor_adjust = false;
-        self.floor_adjust_offset = 0.0;
-        self.overrides_draft.clear();
+        self.clear_draft_selection(true);
         Ok(format!("改変予約を保存しました: {id}"))
     }
 }
@@ -2524,8 +2680,7 @@ impl eframe::App for App {
                                                     self.ready = false;
                                                     self.avatar = None;
                                                     self.restore_avatar = true;
-                                                    self.items.clear();
-                                                    self.compatible = false;
+                                                    self.clear_draft_selection(false);
                                                     self.refresh_cached_flags();
                                                     if self.paths.iter().all(|p| !p.is_empty()) {
                                                         if let Err(e) = self.refresh() {
@@ -2620,24 +2775,21 @@ impl eframe::App for App {
                             }
                         }
                         ui.label("公開設定 (Visibility)");
-                        ui.horizontal_wrapped(|ui| {
-                            ui.radio_value(&mut self.visibility_mode, VisibilityMode::Private, "非公開 (Private)");
-                            ui.add_enabled_ui(self.update_target.is_some(), |ui| {
-                                ui.radio_value(&mut self.visibility_mode, VisibilityMode::Preserve, "既存維持 (更新時)");
-                            });
-                            ui.radio_value(&mut self.visibility_mode, VisibilityMode::Public, "公開 (Public)");
-                        });
-                        ui.add_enabled_ui(self.visibility_mode == VisibilityMode::Public, |ui| {
-                            ui.checkbox(
-                                &mut self.public_confirmed,
-                                "公開Uploadは他者から利用可能になることを確認した（事前確認維持）",
-                            );
-                        })
-                        .response
-                        .on_disabled_hover_text("「公開 (Public)」選択時のみ確認チェックが必要です");
-                        if self.visibility_mode == VisibilityMode::Public {
-                            theme::badge(ui, theme::Tone::Warning, "▲ CAU 0.3.12 新規デフォルトはPrivateです（SDKパネルで確認）");
-                        }
+                        self.visibility_mode = if self.update_target.is_some() {
+                            VisibilityMode::Preserve
+                        } else {
+                            VisibilityMode::Private
+                        };
+                        self.public_confirmed = false;
+                        ui.label(
+                            egui::RichText::new(if self.update_target.is_some() {
+                                "既存維持 (Preserve) — 既存VRChatアバターの公開設定を保ちます（公開状態の変更は公式VRCSDK / VRChatで行ってください）。"
+                            } else {
+                                "非公開 (Private) — 新規アバターはPrivateとしてCAU設定を生成します（公開はVRCSDK / Content Managerで本人が実施）。"
+                            })
+                            .small()
+                            .color(theme::MUTED_FOREGROUND),
+                        );
                         ui.label("アップロード対象");
                         ui.horizontal_wrapped(|ui| {
                             for ((selected, label), key) in self
@@ -2791,6 +2943,7 @@ impl eframe::App for App {
                             if remove {
                                 self.items.retain(|item| item != &key);
                                 self.selections.remove(&key);
+                                self.item_fits.remove(&key);
                                 self.item_removals.remove(&key);
                                 self.item_attach_targets.remove(&key);
                                 self.compatible = false;
@@ -2821,10 +2974,78 @@ impl eframe::App for App {
                             }
                             let item_pf = self.selected_prefab_info(&key);
                             let base_pf = self.avatar.as_deref().and_then(|ak| self.selected_prefab_info(ak));
+                            let item_product = self.catalog.products.iter().find(|p| p.product_key == key).cloned();
+                            let avatar_product_id = self.avatar.as_deref()
+                                .and_then(|ak| self.catalog.products.iter().find(|p| p.product_key == ak))
+                                .and_then(|p| p.product_id.clone());
+                            let mut fit_changed = false;
+                            let mut fit = self.effective_item_fit(&key);
                             egui::CollapsingHeader::new(format!("アイテム詳細設定 ({})", name.chars().take(12).collect::<String>()))
                                 .id_salt(("item-mods", &key))
                                 .default_open(false)
                                 .show(ui, |ui| {
+                                    ui.label(egui::RichText::new("このアイテムの適用方式").small().color(theme::MUTED_FOREGROUND));
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.radio_value(&mut fit.fit_mode, FitMode::Native, "通常適用").clicked() {
+                                            fit_changed = true;
+                                            self.compatible = false;
+                                        }
+                                        if ui.radio_value(&mut fit.fit_mode, FitMode::MochiFitter, "MochiFitter変換").clicked() {
+                                            fit_changed = true;
+                                            self.compatible = false;
+                                        }
+                                    });
+                                    ui.add_enabled_ui(fit.fit_mode == FitMode::MochiFitter, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("元").small());
+                                            if ui.add(egui::TextEdit::singleline(&mut fit.source_character).hint_text("例: shinano").desired_width(84.0)).changed() {
+                                                fit_changed = true;
+                                                self.compatible = false;
+                                            }
+                                            ui.label(egui::RichText::new("→ 先").small());
+                                            if ui.add(egui::TextEdit::singleline(&mut fit.target_character).hint_text("例: milltina").desired_width(84.0)).changed() {
+                                                fit_changed = true;
+                                                self.compatible = false;
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Profile ID").small());
+                                            if ui.add(egui::TextEdit::singleline(&mut fit.profile_id).hint_text("任意（例: src_id->dst_id）").desired_width(f32::INFINITY)).changed() {
+                                                fit_changed = true;
+                                                self.compatible = false;
+                                            }
+                                        });
+                                        let mut cand_profiles: Vec<(&Value, &str)> = Vec::new();
+                                        if let Some(ip) = &item_product {
+                                            for src_av_id in &ip.listed_avatar_product_ids {
+                                                for mp in self.catalog.mochifitter_profiles.iter().filter(|m| m["avatar_product_id"].as_str() == Some(src_av_id.as_str()) && m["forward"].as_bool() == Some(true)) {
+                                                    cand_profiles.push((mp, "元PF"));
+                                                }
+                                            }
+                                        }
+                                        if let Some(av_id) = avatar_product_id.as_deref() {
+                                            for mp in self.catalog.mochifitter_profiles.iter().filter(|m| m["avatar_product_id"].as_str() == Some(av_id) && m["reverse"].as_bool() == Some(true)) {
+                                                cand_profiles.push((mp, "先PF"));
+                                            }
+                                        }
+                                        if !cand_profiles.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (mp, dir_lbl) in cand_profiles.into_iter().take(6) {
+                                                    let pid = mp["profile_id"].as_str().unwrap_or("");
+                                                    let avn = mp["avatar_name"].as_str().unwrap_or("");
+                                                    let owned_str = if mp["product_saved"].as_bool() == Some(true) { "所持" } else { "未所持" };
+                                                    if ui.small_button(format!("{dir_lbl}:{pid} ({owned_str})"))
+                                                        .on_hover_text(format!("{avn} / Profile {pid}"))
+                                                        .clicked()
+                                                    {
+                                                        fit.profile_id = pid.to_owned();
+                                                        fit_changed = true;
+                                                        self.compatible = false;
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
                                     let att_entry = self.item_attach_targets.entry(key.clone()).or_default();
                                     ui.label(egui::RichText::new("装着先 (ボーン / パス、空=Root)").small().color(theme::MUTED_FOREGROUND));
                                     ui.add(egui::TextEdit::singleline(att_entry).hint_text("例: Head / RightHand / ...").desired_width(f32::INFINITY));
@@ -2854,11 +3075,33 @@ impl eframe::App for App {
                                                     if ui.small_button(format!("- {lbl}")).on_hover_text(path).clicked() {
                                                         append_csv_token(rem_entry, path);
                                                     }
+                                                    if ui.small_button(format!("Toggle:{lbl}")).on_hover_text(format!("Override追加: {path}")).clicked() {
+                                                        let mut d = OverrideDraft::new(OverrideKind::Toggle);
+                                                        d.target_path = path.clone();
+                                                        self.overrides_draft.push(d);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        if !ip.blendshapes.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for shape in ip.blendshapes.iter().take(6) {
+                                                    if ui.small_button(format!("Shape:{shape}")).clicked() {
+                                                        let mut d = OverrideDraft::new(OverrideKind::BlendShape);
+                                                        d.name = shape.clone();
+                                                        if let Some(first_path) = ip.attachable_paths.first() {
+                                                            d.target_path = first_path.clone();
+                                                        }
+                                                        self.overrides_draft.push(d);
+                                                    }
                                                 }
                                             });
                                         }
                                     }
                                 });
+                            if fit_changed || self.item_fits.contains_key(&key) {
+                                self.item_fits.insert(key.clone(), fit);
+                            }
                         }
                         egui::CollapsingHeader::new("改変オプション（除去・シェイプ・色・足元）")
                             .id_salt("avatar-modifications")
@@ -2875,7 +3118,6 @@ impl eframe::App for App {
                                         .desired_width(f32::INFINITY),
                                 );
                                 let base_pf = self.avatar.as_deref().and_then(|ak| self.selected_prefab_info(ak));
-                                let first_item_pf = self.items.first().and_then(|ik| self.selected_prefab_info(ik));
                                 if let Some(bp) = &base_pf {
                                     if !bp.attachable_paths.is_empty() {
                                         ui.label(egui::RichText::new("検査済みアバターObject候補:").small().color(theme::MUTED_FOREGROUND));
@@ -2914,26 +3156,45 @@ impl eframe::App for App {
                                         });
                                     }
                                 }
-                                if let Some(ip) = &first_item_pf {
-                                    if !ip.attachable_paths.is_empty() || !ip.blendshapes.is_empty() {
-                                        ui.label(egui::RichText::new("追加衣装の検査済みToggle/BlendShape:").small().color(theme::MUTED_FOREGROUND));
-                                        ui.horizontal_wrapped(|ui| {
-                                            for path in ip.attachable_paths.iter().take(6) {
-                                                let lbl = path.rsplit('/').next().unwrap_or(path);
-                                                if ui.small_button(format!("Toggle:{lbl}")).on_hover_text(path).clicked() {
-                                                    let mut d = OverrideDraft::new(OverrideKind::Toggle);
-                                                    d.target_path = path.clone();
-                                                    self.overrides_draft.push(d);
+                                for item_key in &self.items {
+                                    let item_label = self.catalog.products.iter()
+                                        .find(|p| &p.product_key == item_key)
+                                        .map(|p| p.name.chars().take(10).collect::<String>())
+                                        .unwrap_or_else(|| item_key.clone());
+                                    if let Some(ip) = self.selected_prefab_info(item_key) {
+                                        if !ip.attachable_paths.is_empty() || !ip.blendshapes.is_empty() || !ip.materials.is_empty() {
+                                            ui.label(egui::RichText::new(format!("追加アイテム ({item_label}) 検査済み候補:")).small().color(theme::MUTED_FOREGROUND));
+                                            ui.horizontal_wrapped(|ui| {
+                                                for path in ip.attachable_paths.iter().take(6) {
+                                                    let lbl = path.rsplit('/').next().unwrap_or(path);
+                                                    if ui.small_button(format!("Toggle:{item_label}/{lbl}")).on_hover_text(path).clicked() {
+                                                        let mut d = OverrideDraft::new(OverrideKind::Toggle);
+                                                        d.target_path = path.clone();
+                                                        self.overrides_draft.push(d);
+                                                    }
                                                 }
-                                            }
-                                            for shape in ip.blendshapes.iter().take(6) {
-                                                if ui.small_button(format!("Shape:{shape}")).clicked() {
-                                                    let mut d = OverrideDraft::new(OverrideKind::BlendShape);
-                                                    d.name = shape.clone();
-                                                    self.overrides_draft.push(d);
+                                                for shape in ip.blendshapes.iter().take(6) {
+                                                    if ui.small_button(format!("Shape:{item_label}/{shape}")).clicked() {
+                                                        let mut d = OverrideDraft::new(OverrideKind::BlendShape);
+                                                        d.name = shape.clone();
+                                                        if let Some(first_path) = ip.attachable_paths.first() {
+                                                            d.target_path = first_path.clone();
+                                                        }
+                                                        self.overrides_draft.push(d);
+                                                    }
                                                 }
-                                            }
-                                        });
+                                                for path in ip.attachable_paths.iter().take(4) {
+                                                    if !ip.materials.is_empty() {
+                                                        let lbl = path.rsplit('/').next().unwrap_or(path);
+                                                        if ui.small_button(format!("色:{item_label}/{lbl}")).on_hover_text(path).clicked() {
+                                                            let mut d = OverrideDraft::new(OverrideKind::MaterialColor);
+                                                            d.target_path = path.clone();
+                                                            self.overrides_draft.push(d);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
                                     }
                                 }
                                 ui.horizontal(|ui| {
@@ -3014,41 +3275,27 @@ impl eframe::App for App {
                             });
 
                         let avatar_only = self.items.is_empty();
-                        ui.label("適用方式");
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_enabled_ui(!avatar_only, |ui| {
-                                ui.radio_value(&mut self.fit_mode, FitMode::Native, "通常適用");
-                                ui.radio_value(&mut self.fit_mode, FitMode::MochiFitter, "MochiFitter変換");
-                            });
+                        let mf_count = self.items.iter().filter(|k| self.effective_item_fit(k).fit_mode == FitMode::MochiFitter).count();
+                        let native_count = self.items.len().saturating_sub(mf_count);
+                        ui.label(if avatar_only {
+                            "適用方式: アバター単体 (Native)".to_owned()
+                        } else if mf_count > 0 && native_count > 0 {
+                            format!("適用方式: 混在コーデ (通常 {native_count}件 / MochiFitter変換 {mf_count}件 — 各アイテム詳細で切替)")
+                        } else if mf_count > 0 {
+                            format!("適用方式: MochiFitter変換 ({mf_count}件 — 各アイテム詳細で元/先・Profile調整可)")
+                        } else {
+                            format!("適用方式: 通常適用 (Native {native_count}件 — 各アイテム詳細で個別変換切替可)")
                         });
-                        ui.add_enabled_ui(!avatar_only && self.fit_mode == FitMode::MochiFitter, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("変換元").small());
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.mochifitter_source)
-                                        .hint_text("例: kikyo")
-                                        .desired_width(110.0),
-                                );
-                                ui.label(egui::RichText::new("→ 先").small());
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.mochifitter_target)
-                                        .hint_text("例: manuka")
-                                        .desired_width(110.0),
-                                );
-                            });
-                        })
-                        .response
-                        .on_disabled_hover_text("衣装追加かつMochiFitter変換選択時に入力できます");
                         if avatar_only {
                             ui.label(
                                 egui::RichText::new("衣装なしでも改変できます。標準調整とCAUの準備を行います。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
-                        } else if self.fit_mode == FitMode::MochiFitter {
+                        } else if mf_count > 0 {
                             ui.checkbox(
                                 &mut self.compatible,
-                                "MochiFitter変換設定（元→先キャラ・プロファイル）を確認した",
+                                "選択した全アイテムの適用方式・MochiFitter変換設定（元→先キャラ/Profile）・Prefabを確認した",
                             );
                         } else if self.matching_history() {
                             theme::badge(ui, theme::Tone::Success, "✓ 過去のアップロード実績あり（見た目要確認）");
@@ -3078,6 +3325,8 @@ impl eframe::App for App {
 
                     ui.separator();
                     let mut cancel_requested = None;
+                    let mut dismiss_requested = None;
+                    let mut load_request_row: Option<Value> = None;
                     egui::CollapsingHeader::new("改変・アップロード状況")
                         .id_salt("Avatar status")
                         .default_open(self.cached_flags.needs_attention)
@@ -3138,21 +3387,75 @@ impl eframe::App for App {
                                                 .color(theme::MUTED_FOREGROUND),
                                         );
                                     }
+                                    let st = row["state"].as_str().unwrap_or("");
                                     let cancellable = matches!(
-                                        row["state"].as_str(),
-                                        Some("pending" | "stopped" | "compatibility_unconfirmed")
+                                        st,
+                                        "pending" | "stopped" | "compatibility_unconfirmed"
                                     );
-                                    if let Some(id) = row["selection_id"].as_str() {
+                                    let dismissible = matches!(
+                                        st,
+                                        "cau_registered" | "output_missing" | "upload_review_required" | "stopped"
+                                    );
+                                    let sel_id = row["selection_id"].as_str();
+                                    let found_req = sel_id.and_then(|id| {
+                                        self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(id))
+                                    });
+                                    let idle = self.ready && self.child.is_none() && self.retry_at.is_none();
+                                    ui.horizontal_wrapped(|ui| {
                                         if ui.add_enabled(
-                                            self.ready && cancellable && self.child.is_none() && self.retry_at.is_none(),
-                                            egui::Button::new("未生成の選択を取り消す"),
-                                        ).clicked() {
-                                            cancel_requested = Some(id.to_owned());
+                                            idle && found_req.is_some(),
+                                            egui::Button::new("構成へ読込"),
+                                        )
+                                        .on_hover_text("この設定を新選択のひな形として左側構成に読み込みます。")
+                                        .on_disabled_hover_text("同期完了後、対応する保存済みリクエストがある場合に読み込めます。")
+                                        .clicked()
+                                        {
+                                            if let Some(req) = found_req {
+                                                load_request_row = Some(req.clone());
+                                            }
                                         }
-                                    }
+                                        if ui.add_enabled(
+                                            idle && dismissible,
+                                            egui::Button::new("Upload対象から外す"),
+                                        )
+                                        .on_hover_text("生成済みPrefab・CAU設定・Blueprint ID・履歴を削除せず、一括Upload選択対象から外します。")
+                                        .on_disabled_hover_text("生成済み (アップロード待ち・要確認) または停止中の項目のみUpload対象外にできます。")
+                                        .clicked()
+                                        {
+                                            if let Some(id) = sel_id {
+                                                dismiss_requested = Some(id.to_owned());
+                                            }
+                                        }
+                                        if ui.add_enabled(
+                                            idle && cancellable,
+                                            egui::Button::new("未生成の選択を取り消す"),
+                                        )
+                                        .on_hover_text("Prefab未生成の予約だけを取り消します。")
+                                        .on_disabled_hover_text("生成済み出力がある項目は「Upload対象から外す」を使ってください。")
+                                        .clicked()
+                                        {
+                                            if let Some(id) = sel_id {
+                                                cancel_requested = Some(id.to_owned());
+                                            }
+                                        }
+                                    });
                                 });
                             }
                         });
+                    if let Some(req) = load_request_row {
+                        match self.restore_selection_from_request(&req, true, false, false) {
+                            Ok(msg) => self.status = msg,
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if let Some(id) = dismiss_requested {
+                        match self.start_task("dismiss-avatar-upload", &["--", id.as_str()]) {
+                            Ok(()) => {
+                                self.status = "Upload対象から除外中（資産・IDは保持）".into();
+                            }
+                            Err(e) => self.status = e,
+                        }
+                    }
                     if let Some(id) = cancel_requested {
                         match self.start_task("cancel-avatar-request", &["--", id.as_str()]) {
                             Ok(()) => {
@@ -3301,6 +3604,26 @@ impl eframe::App for App {
                                                 if let Some(source) = row["occurrence_source"].as_str() {
                                                     ui.label(egui::RichText::new(format!("根拠: {source}")).small().color(theme::MUTED_FOREGROUND));
                                                 }
+                                                if let Some(pks) = row["public_remedy_candidates"].as_array().filter(|a| !a.is_empty()) {
+                                                    ui.separator();
+                                                    ui.label(egui::RichText::new("外部公開知見の対処候補（未実証 / unverified — 参考のみ）:").small().strong());
+                                                    for pk in pks {
+                                                        let src_title = pk["source_title"].as_str().unwrap_or("出典");
+                                                        let src_url = pk["source_url"].as_str().unwrap_or("");
+                                                        let upd = pk["updated_at"].as_str().unwrap_or("公開日不明");
+                                                        let ev = pk["evidence_type"].as_str().unwrap_or("public_knowledge_note");
+                                                        if src_url.starts_with("https://") || src_url.starts_with("http://") {
+                                                            ui.hyperlink_to(format!("・{src_title} ({ev} · {upd})"), src_url);
+                                                        } else {
+                                                            ui.label(egui::RichText::new(format!("・{src_title} ({ev} · {upd})")).small());
+                                                        }
+                                                        if let Some(rems) = pk["remedy_candidates"].as_array() {
+                                                            for rem in rems.iter().filter_map(|v| v.as_str()) {
+                                                                ui.label(egui::RichText::new(format!("  - {rem}")).small().color(theme::MUTED_FOREGROUND));
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             });
                                         if let Some(fix) = row["resolution"].as_str() {
                                             ui.label(egui::RichText::new(format!("対処済み: {fix}")).small().color(theme::SUCCESS_FG));
@@ -3405,6 +3728,52 @@ impl eframe::App for App {
                                         self.issue_target = None;
                                     }
                                 });
+                        });
+
+                    egui::CollapsingHeader::new(format!("公開知見・依存更新情報 ({}件)", self.catalog.public_knowledge.len()))
+                        .id_salt("Public knowledge feed")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            if let Some(err) = &self.catalog.knowledge_error {
+                                theme::badge(ui, theme::Tone::Warning, &format!("▲ 公開知見の取得警告: {err}"));
+                            }
+                            ui.label(
+                                egui::RichText::new("一方向取得のみ（自動更新・ローカル状態の変更なし）。外部対処は未実証候補として参考表示します。")
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                            );
+                            egui::ScrollArea::vertical().id_salt("public-knowledge-scroll").max_height(200.0).show(ui, |ui| {
+                                for entry in &self.catalog.public_knowledge {
+                                    theme::card_frame(false).show(ui, |ui| {
+                                        let kind = entry["kind"].as_str().unwrap_or("remedy");
+                                        let title = entry["source_title"].as_str().unwrap_or("-");
+                                        let symptom = entry["symptom"].as_str().unwrap_or("-");
+                                        let upd = entry["updated_at"].as_str().unwrap_or("不明");
+                                        let url = entry["source_url"].as_str().unwrap_or("");
+                                        ui.horizontal_wrapped(|ui| {
+                                            if kind == "tool_release" {
+                                                let has_upd = entry["update_available"].as_bool() == Some(true);
+                                                theme::badge(
+                                                    ui,
+                                                    if has_upd { theme::Tone::Warning } else { theme::Tone::Success },
+                                                    if has_upd { "更新候補(手動)" } else { "導入版最新" },
+                                                );
+                                            } else {
+                                                theme::badge(ui, theme::Tone::Neutral, "未実証知見");
+                                            }
+                                            ui.label(egui::RichText::new(symptom).small().strong());
+                                        });
+                                        if url.starts_with("https://") || url.starts_with("http://") {
+                                            ui.hyperlink_to(format!("{title} (更新日: {upd})"), url);
+                                        } else {
+                                            ui.label(egui::RichText::new(format!("{title} (更新日: {upd})")).small());
+                                        }
+                                        if let Some(cond) = entry["apply_condition"].as_str().filter(|s| !s.is_empty()) {
+                                            ui.label(egui::RichText::new(format!("条件: {cond}")).small().color(theme::MUTED_FOREGROUND));
+                                        }
+                                    });
+                                }
+                            });
                         });
                 });
             });
@@ -3864,14 +4233,20 @@ impl eframe::App for App {
                                     .color(theme::MUTED_FOREGROUND),
                             );
                             if let Some(chosen) = add {
-                                self.items.push(chosen.key);
+                                self.items.push(chosen.key.clone());
                                 if chosen.fit_mode == "mochifitter" {
-                                    self.fit_mode = FitMode::MochiFitter;
-                                    self.mochifitter_source = chosen.source_character;
-                                    self.mochifitter_target = chosen.target_character;
-                                    self.mochifitter_profile_id = chosen.profile_id;
+                                    self.item_fits.insert(
+                                        chosen.key,
+                                        ItemFitDraft {
+                                            fit_mode: FitMode::MochiFitter,
+                                            source_character: chosen.source_character,
+                                            target_character: chosen.target_character,
+                                            profile_id: chosen.profile_id,
+                                        },
+                                    );
                                     self.compatible = chosen.profiles_owned;
                                 } else {
+                                    self.item_fits.insert(chosen.key, ItemFitDraft::default());
                                     self.compatible = false;
                                 }
                             }

@@ -111,6 +111,38 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
         else l.stage
     end as stage_label,
     l.source as occurrence_source,
+    coalesce((
+        select list(struct_pack(
+            entry_id := k.entry_id,
+            source_url := k.source_url,
+            source_title := k.source_title,
+            published_at := k.published_at,
+            updated_at := k.updated_at,
+            tool_name := k.tool_name,
+            tool_version := k.tool_version,
+            symptom := k.symptom,
+            apply_condition := k.apply_condition,
+            remedy_candidates := k.remedy_candidates,
+            evidence_type := k.evidence_type,
+            verified := false,
+            verification_status := 'unverified'
+        ) order by k.published_at desc nulls last, k.entry_id)
+        from {{ ref('stg_public__knowledge') }} k
+        where k.kind in ('remedy', 'tool_release')
+          and (
+              list_contains(coalesce(k.error_codes, cast([] as varchar[])), coalesce(nullif(l.error_code, ''), l.canonical_code, ''))
+              or (nullif(trim(coalesce(k.stage, '')), '') is not null and l.stage = k.stage)
+              or exists (
+                  select 1 from unnest(coalesce(k.keywords, cast([] as varchar[]))) as kw(term)
+                  where strpos(lower(coalesce(l.symptom, '')), lower(kw.term)) > 0
+              )
+          )
+    ), cast([] as struct(
+        entry_id varchar, source_url varchar, source_title varchar,
+        published_at varchar, updated_at varchar, tool_name varchar, tool_version varchar,
+        symptom varchar, apply_condition varchar, remedy_candidates varchar[],
+        evidence_type varchar, verified boolean, verification_status varchar
+    )[])) as public_remedy_candidates,
     f.cause, f.resolution, f.evidence, f.source as resolution_source, f.resolution_event_id, f.resolved_at,
     case when f.occurrence_key = l.occurrence_key then 'resolved' else 'open' end as state
 from latest l join summary s using (problem_key) left join fixes f using (problem_key)

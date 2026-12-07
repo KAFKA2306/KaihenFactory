@@ -185,15 +185,35 @@ matched_selections as (
     having count(*) = count(p.guid)
 ),
 current_combinations as (
-    select distinct r.avatar_product_key, r.avatar_prefab_guid, r.avatar_package, r.items
+    select r.avatar_product_key, r.avatar_prefab_guid, r.avatar_package, r.items,
+        r.fit_mode, r.source_character, r.target_character, r.profile_id,
+        r.remove_objects, r.floor_adjust_offset, r.overrides,
+        r.selection_id, r.saved_at_ns
     from successful r
     join matched_selections m on m.selection_id = r.selection_id
     join all_package_prefabs a on a.product_key = r.avatar_product_key and a.guid = r.avatar_prefab_guid
         and a.source = r.avatar_package.source and a.sha256 = r.avatar_package.sha256
+    qualify row_number() over (
+        partition by r.avatar_product_key, r.avatar_prefab_guid, r.request_hash
+        order by r.saved_at_ns desc nulls last, r.selection_id desc
+    ) = 1
 ),
 combinations as (
     select avatar_product_key,
-        list(struct_pack(avatar_prefab_guid := avatar_prefab_guid, avatar_package := avatar_package, items := items)) as bindings
+        list(struct_pack(
+            selection_id := selection_id,
+            avatar_product_key := avatar_product_key,
+            avatar_prefab_guid := avatar_prefab_guid,
+            avatar_package := avatar_package,
+            items := items,
+            fit_mode := fit_mode,
+            source_character := source_character,
+            target_character := target_character,
+            profile_id := profile_id,
+            remove_objects := remove_objects,
+            floor_adjust_offset := floor_adjust_offset,
+            overrides := overrides
+        ) order by saved_at_ns desc nulls last, selection_id desc) as bindings
     from current_combinations group by avatar_product_key
 ),
 bindings as (

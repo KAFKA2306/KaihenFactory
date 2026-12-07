@@ -677,8 +677,537 @@ def boothitemmanager_free_rows(db_dir):
     return rows, err_msg
 
 
+PUBLIC_KNOWLEDGE_TOOL_SOURCES = (
+    {
+        "tool_name": "com.vrchat.avatars",
+        "display_name": "VRChat SDK - Avatars",
+        "vpm_url": "https://packages.vrchat.com/official?format=vpm",
+        "release_repo": None,
+        "source_url": "https://creators.vrchat.com/releases/",
+    },
+    {
+        "tool_name": "nadena.dev.modular-avatar",
+        "display_name": "Modular Avatar",
+        "vpm_url": "https://vpm.nadena.dev/vpm.json",
+        "release_repo": "bdunderscore/modular-avatar",
+        "source_url": "https://github.com/bdunderscore/modular-avatar/releases",
+    },
+    {
+        "tool_name": "nadena.dev.ndmf",
+        "display_name": "Non-Destructive Modular Framework (NDMF)",
+        "vpm_url": "https://vpm.nadena.dev/vpm.json",
+        "release_repo": "bdunderscore/ndmf",
+        "source_url": "https://github.com/bdunderscore/ndmf/releases",
+    },
+    {
+        "tool_name": "com.anatawa12.avatar-optimizer",
+        "display_name": "AAO: Avatar Optimizer",
+        "vpm_url": "https://vpm.anatawa12.com/vpm.json",
+        "release_repo": "anatawa12/AvatarOptimizer",
+        "source_url": "https://github.com/anatawa12/AvatarOptimizer/releases",
+    },
+    {
+        "tool_name": "com.anatawa12.continuous-avatar-uploader",
+        "display_name": "Continuous Avatar Uploader",
+        "vpm_url": "https://vpm.anatawa12.com/vpm.json",
+        "release_repo": "anatawa12/ContinuousAvatarUploader",
+        "source_url": "https://github.com/anatawa12/ContinuousAvatarUploader/releases",
+    },
+    {
+        "tool_name": "jp.lilxyzw.liltoon",
+        "display_name": "lilToon",
+        "vpm_url": "https://lilxyzw.github.io/vpm-repos/vpm.json",
+        "release_repo": "lilxyzw/lilToon",
+        "source_url": "https://github.com/lilxyzw/lilToon/releases",
+    },
+    {
+        "tool_name": "com.github.kurotu.vrc-quest-tools",
+        "display_name": "VRCQuestTools",
+        "vpm_url": "https://kurotu.github.io/vpm-repos/vpm.json",
+        "release_repo": "kurotu/VRCQuestTools",
+        "source_url": "https://github.com/kurotu/VRCQuestTools/releases",
+    },
+    {
+        "tool_name": "jp.suzuryg.face-emo",
+        "display_name": "FaceEmo",
+        "vpm_url": "https://suzuryg.github.io/vpm-repos/vpm.json",
+        "release_repo": "suzuryg/face-emo",
+        "source_url": "https://github.com/suzuryg/face-emo/releases",
+    },
+    {
+        "tool_name": "net.narazaka.vrchat.floor-adjuster",
+        "display_name": "FloorAdjuster",
+        "vpm_url": "https://vpm.narazaka.net/index.json",
+        "release_repo": "narazaka/FloorAdjuster",
+        "source_url": "https://github.com/narazaka/FloorAdjuster/releases",
+    },
+)
+
+PUBLIC_KNOWLEDGE_DOC_SOURCES = (
+    {
+        "entry_id": "vrc_creator_docs_upload_gate",
+        "source_url": "https://creators.vrchat.com/avatars/creating-your-first-avatar/",
+        "source_title": "VRChat Creator Docs: Creating Your First Avatar",
+        "tool_name": "com.vrchat.avatars",
+        "tool_version": "3.x",
+        "symptom": "VRChat SDKでのUpload制限・Not yet allowed・Unityライセンス未認証",
+        "apply_condition": "VRChat Creator資格やUnityライセンス不足でSDK Build/Uploadが進まない場合",
+        "remedy_candidates": [
+            "VRChat公式アカウント側のTrust Rank/Avatar Upload権限（Creator Status）とSDKログイン状態を確認する。",
+            "Unity Hubで有効なUnityライセンスが認証済みか確認する（代理認証・回避は不可）。",
+        ],
+        "error_codes": ["unity_license_inactive", "avatar_upload_permission", "upload_not_allowed"],
+        "keywords": ["not yet allowed", "creator status", "license is not active", "no valid unity editor license", "avatar upload"],
+        "stage": None,
+        "evidence_type": "official_documentation",
+    },
+    {
+        "entry_id": "cau_v0_3_12_resume_and_errors",
+        "source_url": "https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/README.ja.md",
+        "source_title": "Continuous Avatar Uploader README (v0.3.12)",
+        "tool_name": "com.anatawa12.continuous-avatar-uploader",
+        "tool_version": "0.3.12",
+        "symptom": "CAU連続アップロード前の検証失敗・Upload対象確認・Script欠損によるビルド失敗",
+        "apply_condition": "CAU 0.3.12 を用いてPrefab生成後のBuild・Upload・再開判断を行う場合",
+        "remedy_candidates": [
+            "Missing Script / VPMパッケージ欠損時は依存解決または対象Component確認後に再生成する（空代替で続行しない）。",
+            "既存アップロード済みBlueprint IDやプラットフォーム差分がある設定は自動一括選択に含めず、CAU Inspectorで本人が目視確認する。",
+        ],
+        "error_codes": ["missing_script_dependency_guids", "unity_batchmode_failed", "vpm_dependency_error", "upload_review_required"],
+        "keywords": ["continuous avatar uploader", "cau", "uploadsetting", "blueprint id", "missing script"],
+        "stage": "Unity Batchmode",
+        "evidence_type": "official_documentation",
+    },
+    {
+        "entry_id": "unity_2022_prefab_dependency_and_meta",
+        "source_url": "https://docs.unity3d.com/2022.3/Documentation/Manual/PrefabVariants.html",
+        "source_title": "Unity 2022.3 Manual: Prefab Variants & AssetDependencies",
+        "tool_name": "Unity",
+        "tool_version": "2022.3",
+        "symptom": "Prefab/Material/Texture等のGUID参照欠損・GUIDパス衝突・Importer不一致",
+        "apply_condition": "分割されたunitypackage群の取り込み前後またはPrefab参照閉包検査で欠損・衝突を検知した場合",
+        "remedy_candidates": [
+            "同一商品の同梱Materialパッケージや別バージョンアーカイブ（Split package）が不足していないか確認して同一セットに揃える。",
+            "GUIDパス衝突・既存アセット不一致時は上書きせず、既存アセット側との版差異・メタ情報一致を確認する。",
+        ],
+        "error_codes": ["missing_dependency_guids", "missing_non_script_dependency_guids", "guid_path_collision", "conflicting_dependency_candidates", "existing_importer_mismatch"],
+        "keywords": ["missing dependency guid", "guid already exists at a different path", "importer mismatch", "conflicting dependency"],
+        "stage": None,
+        "evidence_type": "official_documentation",
+    },
+    {
+        "entry_id": "unity_2022_editor_lock_and_save",
+        "source_url": "https://docs.unity3d.com/2022.3/Documentation/ScriptReference/AssetDatabase.html",
+        "source_title": "Unity 2022.3 ScriptReference: AssetDatabase & Batchmode Lock",
+        "tool_name": "Unity",
+        "tool_version": "2022.3",
+        "symptom": "Unity Editor起動中ロック衝突・AssetDatabase未保存依存",
+        "apply_condition": "Batchmode実行時にプロジェクトロックまたは保存直後の依存検査で停止・警告した場合",
+        "remedy_candidates": [
+            "対話型Unity Editorウィンドウを完全に閉じてTemp/UnityLockfile解放を確認してからBatchmodeを実行する。",
+            "アセット変更後はAssetDatabase.SaveAssets()の完了を確認してから依存解決・参照収集を行う。",
+        ],
+        "error_codes": ["unity_editor_open", "unsaved_dependency"],
+        "keywords": ["close unity editor", "unitylockfile", "unsaved dependency"],
+        "stage": None,
+        "evidence_type": "official_documentation",
+    },
+    {
+        "entry_id": "liltoon_material_migration_guard",
+        "source_url": "https://github.com/lilxyzw/lilToon",
+        "source_title": "lilToon Official Repository (Material Shader Version Migration)",
+        "tool_name": "jp.lilxyzw.liltoon",
+        "tool_version": "2.x",
+        "symptom": "チェックポイント復元停止・既存Materialの内容差異（checkpoint_user_modified / existing_asset_content_conflict）",
+        "apply_condition": "旧版lilToon仕様で配布された.matをUnity 2022.3 + 最新lilToonで読み込んだ直後に内容変化を検知した場合",
+        "remedy_candidates": [
+            "Unityによるシェーダー版マイグレーション（_lilToonVersion等）か人手編集かを配布元パッケージのハッシュ・変更差分で確認する。",
+            "意図したローカル改変・確認前の自動マイグレーション済み資産は上書き復元せず保護停止のまま扱う。",
+        ],
+        "error_codes": ["checkpoint_user_modified", "existing_asset_content_conflict"],
+        "keywords": ["checkpoint_user_modified", "existing asset content conflict", "liltoon", ".mat"],
+        "stage": None,
+        "evidence_type": "official_documentation",
+    },
+    {
+        "entry_id": "mochifitter_split_profile_requirements",
+        "source_url": f"https://github.com/eringiriri/mochifitter_list/blob/{MOCHIFITTER_REV}/data/profiles.json",
+        "source_title": "MochiFitter Public Profiles Directory",
+        "tool_name": "MochiFitter",
+        "tool_version": None,
+        "symptom": "MochiFitter非対応衣装変換のプロファイル不足・変形データ（avatar_data / npz）欠落",
+        "apply_condition": "ソースキャラ→Template→ターゲットキャラ変換で変換定義JSONまたは変形データパッケージが不足する場合",
+        "remedy_candidates": [
+            "選択したprofile_idに対応するconfig_*.jsonだけでなく、同梱または分割パッケージ（MainDate等）内のavatar_data_*.jsonとposediff/.npz一式を導入する。",
+            "無料・有償・公式/有志の区別と所有状態を確認し、未所持プロファイルは自動購入・偽装しない。",
+        ],
+        "error_codes": ["mochifitter_profile_missing", "mochifitter_conversion_failed"],
+        "keywords": ["mochifitter", "avatar_data", "posediff", "outfitretargetingsystem"],
+        "stage": None,
+        "evidence_type": "community_directory",
+    },
+    {
+        "entry_id": "vrcquesttools_mobile_build_prereqs",
+        "source_url": "https://github.com/kurotu/VRCQuestTools",
+        "source_title": "VRCQuestTools Official Repository (Android / iOS Platform Requirements)",
+        "tool_name": "com.github.kurotu.vrc-quest-tools",
+        "tool_version": "3.x",
+        "symptom": "Quest (Android) / iOS プラットフォーム向けビルド・モジュール不足",
+        "apply_condition": "Windows以外の対象プラットフォームを選択した際にUnity EditorにAndroid/iOS Build Supportが未導入の場合",
+        "remedy_candidates": [
+            "Unity Hub（管理者UAC確認を伴う通常操作）で該当UnityバージョンのAndroid Build Support / iOS Build Supportモジュールを導入する。",
+            "Quest/iOS導入完了まではWindows対象のみで改変・Upload確認を進める。",
+        ],
+        "error_codes": ["missing_platform_support", "unsupported_platform"],
+        "keywords": ["android", "quest", "ios", "build support", "vrcquesttools"],
+        "stage": None,
+        "evidence_type": "official_documentation",
+    },
+)
+
+
+_CA_PEM_CACHE = None
+
+
+def _windows_ca_pem():
+    global _CA_PEM_CACHE
+    if _CA_PEM_CACHE is None:
+        import base64
+        import ssl
+        enum_certs = getattr(ssl, "enum_certificates", None)
+        pem_blocks = []
+        if callable(enum_certs):
+            for store in ("ROOT", "CA"):
+                try:
+                    for cert_bytes, enc, _ in enum_certs(store):
+                        if enc == "x509_asn":
+                            b64 = base64.encodebytes(cert_bytes).decode("ascii")
+                            pem_blocks.append(f"-----BEGIN CERTIFICATE-----\n{b64}-----END CERTIFICATE-----")
+                except OSError:
+                    continue
+        _CA_PEM_CACHE = "\n".join(pem_blocks)
+    return _CA_PEM_CACHE
+
+
+def _ssl_context():
+    import ssl
+    cafile = None
+    try:
+        import certifi
+        cafile = certifi.where()
+    except ImportError:
+        cafile = None
+    ctx = ssl.create_default_context(cafile=cafile)
+    pem = _windows_ca_pem()
+    if pem:
+        try:
+            ctx.load_verify_locations(cadata=pem)
+        except ssl.SSLError:
+            pass
+    return ctx
+
+
+def _http_dt_iso(value):
+    from datetime import timezone
+    from email.utils import parsedate_to_datetime
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, IndexError):
+        return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
+
+
+def _normalize_knowledge_entry(raw, default_url=None):
+    if not isinstance(raw, dict):
+        return None
+    source_url = str(raw.get("source_url") or raw.get("url") or default_url or "").strip()
+    if not (source_url.startswith("https://") or source_url.startswith("http://")):
+        return None
+    kind = str(raw.get("kind") or "remedy").strip().lower()
+    if kind not in ("remedy", "product_compatibility", "tool_release"):
+        kind = "remedy"
+    published_at = _http_dt_iso(raw.get("published_at"))
+    updated_at = _http_dt_iso(raw.get("updated_at")) or published_at
+    tool_name = str(raw.get("tool_name") or raw.get("tool") or "").strip() or None
+    tool_version = str(raw.get("tool_version") or raw.get("version") or "").strip() or None
+    symptom = str(raw.get("symptom") or raw.get("title") or "").strip()
+    if not symptom:
+        return None
+    apply_condition = str(raw.get("apply_condition") or raw.get("condition") or "").strip() or None
+    raw_remedies = raw.get("remedy_candidates")
+    if isinstance(raw_remedies, str):
+        remedies = [raw_remedies.strip()] if raw_remedies.strip() else []
+    elif isinstance(raw_remedies, list):
+        remedies = [str(r).strip() for r in raw_remedies if isinstance(r, str) and r.strip()]
+    else:
+        single = str(raw.get("remedy") or raw.get("next_action") or "").strip()
+        remedies = [single] if single else []
+    error_codes = [str(c).strip() for c in (raw.get("error_codes") or []) if isinstance(c, str) and c.strip()]
+    keywords = [str(k).strip() for k in (raw.get("keywords") or []) if isinstance(k, str) and k.strip()]
+    stage = str(raw.get("stage") or "").strip() or None
+    evidence_type = str(raw.get("evidence_type") or "public_knowledge_note").strip()
+    outfit_pid = str(raw.get("outfit_product_id") or "").strip() or None
+    avatar_pid = str(raw.get("avatar_product_id") or "").strip() or None
+    content_sig = json.dumps({
+        "kind": kind, "tool_name": tool_name, "tool_version": tool_version,
+        "symptom": symptom, "apply_condition": apply_condition,
+        "remedy_candidates": remedies, "error_codes": error_codes,
+        "outfit_product_id": outfit_pid, "avatar_product_id": avatar_pid,
+        "evidence_type": evidence_type, "updated_at": updated_at,
+    }, ensure_ascii=False, sort_keys=True)
+    content_hash = digest(content_sig.encode())
+    entry_id = str(raw.get("entry_id") or digest(f"{source_url}::{content_hash}".encode())[:16]).strip()
+    return {
+        "entry_id": entry_id,
+        "kind": kind,
+        "source_url": source_url,
+        "source_title": str(raw.get("source_title") or source_url).strip(),
+        "published_at": published_at,
+        "updated_at": updated_at,
+        "tool_name": tool_name,
+        "tool_version": tool_version,
+        "installed_version": str(raw.get("installed_version") or "").strip() or None,
+        "update_available": bool(raw.get("update_available")),
+        "symptom": symptom,
+        "apply_condition": apply_condition,
+        "remedy_candidates": remedies,
+        "error_codes": error_codes,
+        "keywords": keywords,
+        "stage": stage,
+        "evidence_type": evidence_type,
+        "outfit_product_id": outfit_pid,
+        "avatar_product_id": avatar_pid,
+        "content_hash": content_hash,
+    }
+
+
+def _semver_key(ver):
+    if not isinstance(ver, str):
+        return ()
+    parts = re.findall(r"[0-9]+|[a-zA-Z]+", ver.lstrip("vV"))
+    out = []
+    for p in parts:
+        out.append((0, int(p)) if p.isdigit() else (1, p.lower()))
+    return tuple(out)
+
+
+def public_knowledge_rows(unity, db_dir):
+    """One-way fetch of public VRChat/Unity tool releases & troubleshooting notes; zero local data leaves."""
+    import urllib.error
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    knowledge_dir = safe(unity, ".kaihenfactory/knowledge")
+    cache_path = safe(knowledge_dir, "_public_fetch_cache.json")
+    manifest_path = safe(unity, "Packages/vpm-manifest.json")
+    installed_versions = {}
+    if manifest_path.is_file():
+        try:
+            vpm = read_json(manifest_path)
+            for section in ("locked", "dependencies"):
+                for pkg_id, meta in (vpm.get(section) or {}).items():
+                    if isinstance(meta, dict) and pkg_id not in installed_versions:
+                        ver = str(meta.get("version") or "").strip()
+                        if ver:
+                            installed_versions[pkg_id] = ver
+        except (OSError, json.JSONDecodeError):
+            installed_versions = {}
+
+    _windows_ca_pem()
+    headers = {"User-Agent": "KaihenFactory/0.1", "Accept": "application/json"}
+
+    def fetch_json_public(url, max_bytes=6_000_000):
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError(f"Payload exceeds {max_bytes} bytes: {url}")
+            return json.loads(raw.decode("utf-8-sig")), resp.headers.get("Last-Modified")
+
+    def probe_doc(doc):
+        url = doc["source_url"]
+        req = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory/0.1"})
+        try:
+            with urllib.request.urlopen(req, timeout=6, context=_ssl_context()) as resp:
+                resp.read(4096)
+                last_mod = _http_dt_iso(resp.headers.get("Last-Modified"))
+            return dict(doc, published_at=last_mod, updated_at=last_mod), None
+        except (OSError, urllib.error.URLError, ValueError) as exc:
+            return None, f"{url}: {exc}"
+
+    def fetch_tool(spec):
+        import xml.etree.ElementTree as ET
+        pkg_id = spec["tool_name"]
+        release_repo = spec["release_repo"]
+        vpm_url = spec["vpm_url"]
+        errs = []
+        vpm_latest = None
+        vpm_changelog = None
+        vpm_last_mod = None
+        try:
+            vpm_data, vpm_last_mod = fetch_json_public(vpm_url)
+            versions = ((vpm_data.get("packages") or {}).get(pkg_id) or {}).get("versions") or {}
+            stable = [v for v in versions if "-" not in v]
+            candidates = stable or list(versions.keys())
+            if candidates:
+                vpm_latest = max(candidates, key=_semver_key)
+                vpm_changelog = (versions[vpm_latest] or {}).get("changelogUrl")
+        except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
+            errs.append(f"{vpm_url}: {exc}")
+
+        gh_tag = None
+        gh_published = _http_dt_iso(vpm_last_mod)
+        gh_url = vpm_changelog or spec["source_url"]
+        gh_body = ""
+        if release_repo:
+            atom_url = f"https://github.com/{release_repo}/releases.atom"
+            try:
+                req = urllib.request.Request(atom_url, headers={"User-Agent": "KaihenFactory/0.1", "Accept": "application/atom+xml"})
+                with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+                    atom_raw = resp.read(1_000_000)
+                root_el = ET.fromstring(atom_raw)
+                ns = {"a": "http://www.w3.org/2005/Atom"}
+                entry_el = root_el.find("a:entry", ns)
+                if entry_el is not None:
+                    title_txt = (entry_el.findtext("a:title", namespaces=ns) or "").strip()
+                    gh_tag = title_txt.lstrip("vV") or None
+                    upd_txt = entry_el.findtext("a:updated", namespaces=ns)
+                    gh_published = _http_dt_iso(upd_txt) or gh_published
+                    link_el = entry_el.find("a:link", ns)
+                    if link_el is not None and link_el.attrib.get("href"):
+                        gh_url = link_el.attrib["href"].strip()
+                    content_txt = entry_el.findtext("a:content", namespaces=ns) or ""
+                    clean_txt = re.sub(r"<[^>]+>", " ", content_txt)
+                    gh_body = " ".join(clean_txt.split())[:220]
+            except (OSError, urllib.error.URLError, ET.ParseError, ValueError) as exc:
+                errs.append(f"{atom_url}: {exc}")
+
+        latest_ver = vpm_latest or gh_tag
+        if not latest_ver:
+            return None, "; ".join(errs) or f"{pkg_id}: version unavailable"
+        remedies = [f"変更点を確認して手動でVPM更新を判断（自動更新しません）: {gh_url}"]
+        if vpm_changelog and vpm_changelog != gh_url:
+            remedies.append(f"Changelog: {vpm_changelog}")
+        if gh_body:
+            remedies.append(f"公式Release抜粋: {gh_body}")
+        item = {
+            "entry_id": f"tool::{pkg_id}::{latest_ver}",
+            "kind": "tool_release",
+            "source_url": gh_url,
+            "source_title": f"{spec['display_name']} {latest_ver}",
+            "published_at": gh_published,
+            "updated_at": gh_published,
+            "tool_name": pkg_id,
+            "tool_version": latest_ver,
+            "symptom": f"{spec['display_name']} 公開版 {latest_ver}（手動依存確認用・自動更新なし）",
+            "apply_condition": f"Packages/vpm-manifest.json に {pkg_id} が含まれる場合（依存更新は手動判断）",
+            "remedy_candidates": remedies,
+            "error_codes": [],
+            "keywords": [pkg_id, spec["display_name"].lower()],
+            "stage": None,
+            "evidence_type": "official_release_note",
+        }
+        partial_err = "; ".join(errs) if (not gh_published and errs and release_repo) else (
+            "; ".join(errs) if errs else None
+        )
+        return item, partial_err
+
+    previous_cache = {}
+    if cache_path.is_file():
+        try:
+            loaded = read_json(cache_path)
+            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                for entry in loaded["entries"]:
+                    if isinstance(entry, dict) and entry.get("entry_id"):
+                        previous_cache[str(entry["entry_id"])] = entry
+        except (OSError, json.JSONDecodeError):
+            previous_cache = {}
+
+    errors = []
+    fetched_entries = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        tool_results = list(pool.map(fetch_tool, PUBLIC_KNOWLEDGE_TOOL_SOURCES))
+        doc_results = list(pool.map(probe_doc, PUBLIC_KNOWLEDGE_DOC_SOURCES))
+
+    for spec, (item, err) in zip(PUBLIC_KNOWLEDGE_TOOL_SOURCES, tool_results):
+        if err:
+            errors.append(err)
+        if item is not None:
+            fetched_entries.append(item)
+        else:
+            cached_tool = next((v for k, v in previous_cache.items() if k.startswith(f"tool::{spec['tool_name']}::")), None)
+            if cached_tool is not None:
+                fetched_entries.append(cached_tool)
+
+    for doc, (item, err) in zip(PUBLIC_KNOWLEDGE_DOC_SOURCES, doc_results):
+        if err:
+            errors.append(err)
+        if item is not None:
+            fetched_entries.append(item)
+        else:
+            cached_doc = previous_cache.get(doc["entry_id"])
+            if cached_doc is not None:
+                fetched_entries.append(cached_doc)
+            else:
+                # Preserve documented public source URL with NULL timestamps when offline, while surfacing error.
+                fetched_entries.append(dict(doc, published_at=None, updated_at=None))
+
+    if fetched_entries and not errors:
+        knowledge_dir.mkdir(parents=True, exist_ok=True)
+        save(cache_path, {"schema_version": 1, "entries": fetched_entries})
+    elif fetched_entries and not cache_path.exists():
+        knowledge_dir.mkdir(parents=True, exist_ok=True)
+        save(cache_path, {"schema_version": 1, "entries": fetched_entries})
+
+    all_raw = list(fetched_entries)
+    if knowledge_dir.is_dir():
+        for path in sorted(knowledge_dir.glob("*.json")):
+            if path.name == "_public_fetch_cache.json" or path.name.startswith("."):
+                continue
+            try:
+                payload = read_json(path)
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"{path.name}: {exc}")
+                continue
+            items = payload.get("items") if isinstance(payload, dict) and isinstance(payload.get("items"), list) else (
+                payload.get("entries") if isinstance(payload, dict) and isinstance(payload.get("entries"), list) else (
+                    payload if isinstance(payload, list) else [payload]
+                )
+            )
+            default_url = payload.get("source_url") if isinstance(payload, dict) else None
+            for it in items:
+                if isinstance(it, dict):
+                    all_raw.append(it if it.get("source_url") or it.get("url") else dict(it, source_url=default_url))
+
+    dedup = {}
+    for raw in all_raw:
+        norm = _normalize_knowledge_entry(raw)
+        if norm is None:
+            continue
+        if norm["kind"] == "tool_release" and norm["tool_name"] in installed_versions:
+            inst = installed_versions[norm["tool_name"]]
+            norm["installed_version"] = inst
+            if norm["tool_version"]:
+                norm["update_available"] = _semver_key(norm["tool_version"]) > _semver_key(inst)
+                if norm["update_available"]:
+                    norm["symptom"] = f"{norm['source_title']}: 更新候補あり ({inst} → {norm['tool_version']}, 手動確認用)"
+                else:
+                    norm["symptom"] = f"{norm['source_title']}: 導入済み {inst} は最新"
+        key = (norm["source_url"], norm["content_hash"])
+        dedup[key] = norm
+
+    rows = [dedup[k] for k in sorted(dedup)]
+    err_msg = "; ".join(errors[:3]) if errors else None
+    return rows, err_msg
+
+
 def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
-                     free_catalog_error=None, *, platform_support=None):
+                     free_catalog_error=None, knowledge_error=None, *, platform_support=None):
     from importlib.metadata import version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
@@ -688,7 +1217,7 @@ def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, comp
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
         "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
-        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error],
+        "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error, knowledge_error],
         "platform_support": platform_support or {},
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
     }, sort_keys=True).encode())
@@ -1025,19 +1554,21 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             return str(path), ndjson(path, rows)
 
         def extract_history():
+            req_rows = list(history_rows(local / "requests", request_source=True))
             return [
-                extract("requests", history_rows(local / "requests", request_source=True)),
+                extract("requests", req_rows),
                 extract("results", current_results(unity, local / "results")),
                 extract("events", current_events(unity, local / "events")),
-            ]
+            ], req_rows
 
         # A create-avatar invocation uses one public snapshot for planning and publication.
         # The local inputs still need refreshing because Unity and the user can change them.
-        with ThreadPoolExecutor(max_workers=5 if public_inputs is None else 3) as pool:
+        with ThreadPoolExecutor(max_workers=6 if public_inputs is None else 3) as pool:
             if public_inputs is None:
                 dictionary_job = pool.submit(public_dictionary, db_dir)
                 profile_job = pool.submit(mochifitter_rows, db_dir)
                 free_job = pool.submit(boothitemmanager_free_rows, db_dir)
+                knowledge_job = pool.submit(public_knowledge_rows, unity, db_dir)
             history_job = pool.submit(extract_history)
             asset_job = pool.submit(
                 lambda: list(scan_unity_assets(unity, safe(sources, "assets.ndjson")))
@@ -1046,26 +1577,31 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             asset_rows_list = asset_job.result()
             product_hash = extract("products", product_rows_list)
             asset_hash = extract("assets", asset_rows_list)
-            source_hashes = [product_hash, asset_hash, *history_job.result()]
+            history_hashes, request_rows_list = history_job.result()
+            source_hashes = [product_hash, asset_hash, *history_hashes]
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
                 profiles, profile_error = profile_job.result()
                 free_rows, free_catalog_error = free_job.result()
+                knowledge_rows, knowledge_error = knowledge_job.result()
                 public_inputs = (dictionary, dictionary_error, compatibility_error,
-                                 profile_error, free_catalog_error,
+                                 profile_error, free_catalog_error, knowledge_error,
                                  [extract("mochifitter_profiles", profiles),
-                                  extract("free_candidates", free_rows)])
+                                  extract("free_candidates", free_rows),
+                                  extract("public_knowledge", knowledge_rows)])
         inspection_hash = sync_prefab_inspections(
             booth, unity, data, db_dir, sources, product_rows_list, asset_rows_list
         )
         source_hashes.append(inspection_hash)
-        dictionary, dictionary_error, compatibility_error, profile_error, free_catalog_error, public_hashes = public_inputs
+        dictionary, dictionary_error, compatibility_error, profile_error, free_catalog_error, knowledge_error, public_hashes = public_inputs
         source_hashes.extend(public_hashes)
         if profile_error:
             print("MochiFitter公開一覧の取得失敗: " + profile_error, file=sys.stderr)
         if free_catalog_error:
             print("無料BOOTH公開カタログの取得警告: " + free_catalog_error, file=sys.stderr)
+        if knowledge_error:
+            print("公開知見の取得警告: " + knowledge_error, file=sys.stderr)
         os.environ["KAIHEN_VRCATALOGUE_ROOT"] = dictionary.as_posix()
         os.environ["KAIHEN_VRCATALOGUE_READY"] = "1" if dictionary_error is None else "0"
         if dictionary_error is not None:
@@ -1081,7 +1617,8 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         catalog_path = safe(data, "catalog.json")
         fingerprint = sync_fingerprint(
             booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
-            free_catalog_error=free_catalog_error, platform_support=platform_support,
+            free_catalog_error=free_catalog_error, knowledge_error=knowledge_error,
+            platform_support=platform_support,
         )
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
@@ -1104,9 +1641,14 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         with closing(duckdb.connect(str(db_path))) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
-                       "free_catalog_error": free_catalog_error,
+                       "free_catalog_error": free_catalog_error, "knowledge_error": knowledge_error,
                        "platform_support": platform_support,
-                       "duckdb_path": str(db_path), "vault_path": str(target)}
+                       "duckdb_path": str(db_path), "vault_path": str(target),
+                       "requests": sorted(
+                           [r for r in request_rows_list if r.get("decision") in ("accepted", "cancelled", "dismissed")],
+                           key=lambda r: (r.get("saved_at_ns") or 0, r.get("selection_id") or ""),
+                           reverse=True,
+                       )}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
                     selection_action, can_select_avatar, can_add_item, can_remove_item, selection_block_reason,
@@ -1155,8 +1697,14 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     error_code, target_guid, symptom, symptom_summary, symptom_detail,
                     occurrences, resolution, last_event_id, occurrence_source,
                     missing_guids, referenced_by, missing_prerequisites,
-                    resume_condition, condition_hash
+                    resume_condition, condition_hash, public_remedy_candidates
                     from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"""),
+                ("public_knowledge", """select entry_id, kind, source_url, source_title,
+                    published_at, updated_at, tool_name, tool_version, installed_version,
+                    update_available, symptom, apply_condition, remedy_candidates,
+                    error_codes, stage, evidence_type, outfit_product_id, avatar_product_id
+                    from main.stg_public__knowledge
+                    order by kind, update_available desc, published_at desc nulls last, entry_id"""),
             ):
                 cursor = db.execute(sql)
                 columns = [column[0] for column in cursor.description]
@@ -1500,13 +2048,42 @@ def job_for(row, attempt, blueprint_id=None):
         raise CompatibilityUnconfirmed(
             "この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください"
         )
-    if fit_mode == "mochifitter":
-        if not source_character or not target_character:
-            raise ValueError("MochiFitter fit_mode requires non-empty source_character and target_character")
+    item_fits = []
+    for idx, item in enumerate(items):
+        raw_it_fit = item.get("fit_mode")
+        it_fit = fit_mode if (raw_it_fit is None or raw_it_fit == "") else str(raw_it_fit).strip().lower()
+        if it_fit not in ("native", "mochifitter"):
+            raise ValueError(f"Unsupported item fit_mode: {it_fit!r}")
+        if it_fit == "mochifitter":
+            it_src = str(item.get("source_character") or source_character).strip()
+            it_dst = str(item.get("target_character") or target_character).strip()
+            it_prof = str(item.get("profile_id") or profile_id).strip()
+            if not it_src or not it_dst:
+                raise ValueError(f"Item #{idx + 1} with fit_mode='mochifitter' requires source_character and target_character")
+            item_fits.append({
+                "item_index": idx,
+                "fit_mode": "mochifitter",
+                "source_character": it_src,
+                "target_character": it_dst,
+                "profile_id": it_prof,
+            })
+        else:
+            item_fits.append({
+                "item_index": idx,
+                "fit_mode": "native",
+                "source_character": "",
+                "target_character": "",
+                "profile_id": "",
+            })
+    any_mochifitter = any(f["fit_mode"] == "mochifitter" for f in item_fits)
+    if any_mochifitter:
         if row.get("compatibility_source") not in ("mochifitter", "manual", "previous_upload"):
             raise ValueError("Invalid compatibility_source for MochiFitter request")
+        if fit_mode == "mochifitter" and not any(item.get("fit_mode") for item in items) and (not source_character or not target_character):
+            raise ValueError("MochiFitter fit_mode requires non-empty source_character and target_character")
     elif row.get("compatibility_source") == "mochifitter":
-        raise ValueError("compatibility_source='mochifitter' requires fit_mode='mochifitter'")
+        raise ValueError("compatibility_source='mochifitter' requires at least one mochifitter item")
+    effective_fit_mode = "mochifitter" if any_mochifitter else "native"
     platforms = row.get("platforms")
     if (not isinstance(platforms, list) or not platforms
             or any(p not in ("windows", "quest", "ios") for p in platforms)
@@ -1570,8 +2147,9 @@ def job_for(row, attempt, blueprint_id=None):
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "platforms": platforms, "blueprint_id": blueprint_id,
             "visibility": visibility, "public_confirmed": public_confirmed,
-            "fit_mode": fit_mode, "source_character": source_character,
+            "fit_mode": effective_fit_mode, "source_character": source_character,
             "target_character": target_character, "profile_id": profile_id,
+            "item_fits": item_fits,
             "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
             "item_removals": item_removals, "overrides": overrides,
             "has_floor_adjust_offset": has_floor_offset, "floor_adjust_offset": floor_offset}
@@ -1606,7 +2184,7 @@ def cancel_pending(unity, data, selection_id):
     if len(originals) != 1 or originals[0].get("decision") != "accepted":
         raise ValueError("Choose an accepted selection")
     successors = [row for row in rows if row.get("supersedes_selection_id") == id_
-                  and row.get("decision") in ("accepted", "cancelled")]
+                  and row.get("decision") in ("accepted", "cancelled", "dismissed")]
     if successors:
         if len(successors) == 1 and successors[0]["decision"] == "cancelled":
             print("noop: selection already cancelled")
@@ -1626,6 +2204,31 @@ def cancel_pending(unity, data, selection_id):
          "origin": "manual", "decision": "cancelled", "supersedes_selection_id": id_})
     print("done: cancelled", id_)
     return id_, request_hash(originals[0]), cancel_id
+
+
+def dismiss_generated(unity, data, selection_id):
+    """Non-destructively exclude a generated/attention selection from upload selection without deleting assets or IDs."""
+    id_ = identity({"selection_id": selection_id})
+    requests = safe(unity, ".kaihenfactory/requests")
+    rows = list(history_rows(requests))
+    originals = [row for row in rows if row.get("selection_id") == id_]
+    if len(originals) != 1 or originals[0].get("decision") != "accepted":
+        raise ValueError("Choose an accepted selection")
+    successors = [row for row in rows if row.get("supersedes_selection_id") == id_
+                  and row.get("decision") in ("accepted", "cancelled", "dismissed")]
+    if successors:
+        if len(successors) == 1 and successors[0]["decision"] == "dismissed":
+            print("noop: selection already dismissed")
+            return id_, request_hash(originals[0]), successors[0]["selection_id"]
+        raise ValueError("Selection already superseded; refresh catalog")
+    active = safe(data, "active-attempt.json")
+    if active.exists() and read_json(active).get("selection_id") == id_:
+        raise ValueError("Recover interrupted operation before dismissing")
+    dismiss_id = str(uuid.uuid4())
+    save(safe(requests, dismiss_id + ".json"), {**originals[0], "selection_id": dismiss_id,
+         "origin": "manual", "decision": "dismissed", "supersedes_selection_id": id_})
+    print("done: dismissed", id_)
+    return id_, request_hash(originals[0]), dismiss_id
 
 
 def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id):
@@ -1736,8 +2339,47 @@ def mark_checkpoint_import_complete(cp_dir):
     save(manifest_path, manifest)
 
 
+def _mochifitter_ver_key(source_path):
+    nums = re.findall(r"(?:ver|v)[_]?([0-9]+(?:\.[0-9]+)*)", source_path.lower())
+    if not nums:
+        return ()
+    return tuple(int(p) for p in nums[-1].split("."))
+
+
+def _local_config_complete(unity, local_paths, cfg_re, avatar_data_re, want_fc=False):
+    matches = [p for p in local_paths if cfg_re.match(p)]
+    if not matches:
+        return False
+    has_avatar_data = any(
+        avatar_data_re.match(p) and (want_fc or "_fc" not in Path(p).name)
+        for p in local_paths
+    )
+    if not has_avatar_data:
+        return False
+    editor_prefix = "assets/outfitretargetingsystem/editor/"
+    for rel in matches:
+        if not want_fc and "_fc" in Path(rel).name:
+            continue
+        cfg_file = safe(unity, rel)
+        try:
+            cfg = read_json(cfg_file)
+        except (OSError, json.JSONDecodeError):
+            return False
+        needed = []
+        for field in ("poseDataPath", "fieldDataPath"):
+            val = cfg.get(field)
+            if isinstance(val, str) and val.strip():
+                needed.append(editor_prefix + val.strip().lower())
+        for bs in cfg.get("blendShapeFields") or []:
+            if isinstance(bs, dict) and isinstance(bs.get("path"), str) and bs["path"].strip():
+                needed.append(editor_prefix + bs["path"].strip().lower())
+        if needed and all(req in local_paths for req in needed):
+            return True
+    return False
+
+
 def resolve_mochifitter_package_specs(unity, db, source_character, target_character, profile_id=None):
-    """Locate any missing MochiFitter core or profile packages among owned BOOTH assets."""
+    """Locate any missing MochiFitter core or profile packages (including split MainDate archives) among owned BOOTH assets."""
     src_key = _norm_char_key(source_character)
     dst_key = _norm_char_key(target_character)
     if not src_key or not dst_key:
@@ -1747,8 +2389,35 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             resume_condition="元アバター・変換先アバターの文字キーを確認してください。",
         )
 
+    raw_pid = str(profile_id or "").strip()
+    if "->" in raw_pid:
+        src_pref_id, dst_pref_id = (part.strip() for part in raw_pid.split("->", 1))
+    else:
+        src_pref_id, dst_pref_id = raw_pid, raw_pid
+    want_src_fc = "fc" in src_key or "fc" in src_pref_id.lower()
+    want_dst_fc = "fc" in dst_key or "fc" in dst_pref_id.lower()
+
+    profile_lookup = {}
+    for prof_row in db.execute("""
+        select profile_id, download_product_id, profile_version
+        from main.stg_mochifitter__profiles
+    """).fetchall():
+        pid_val, dl_id, p_ver = prof_row
+        if pid_val:
+            profile_lookup[str(pid_val).strip()] = {
+                "download_product_id": str(dl_id or "").strip(),
+                "profile_version": str(p_ver or "").strip(),
+            }
+
+    src_pref_meta = profile_lookup.get(src_pref_id) if src_pref_id else None
+    dst_pref_meta = profile_lookup.get(dst_pref_id) if dst_pref_id else None
+
     src_cfg_re = re.compile(rf"^assets/outfitretargetingsystem/editor/config_{re.escape(src_key)}[a-z0-9_]*2template\.json$")
     dst_cfg_re = re.compile(rf"^assets/outfitretargetingsystem/editor/config_templatel?2{re.escape(dst_key)}[a-z0-9_]*\.json$")
+    src_avatar_data_re = re.compile(rf"^assets/outfitretargetingsystem/editor/avatar_data_{re.escape(src_key)}[a-z0-9_]*\.json$")
+    dst_avatar_data_re = re.compile(rf"^assets/outfitretargetingsystem/editor/avatar_data_{re.escape(dst_key)}[a-z0-9_]*\.json$")
+    src_data_re = re.compile(rf"^assets/outfitretargetingsystem/editor/(?:posediff_{re.escape(src_key)}|deformation_{re.escape(src_key)})[a-z0-9_().+-]*\.(?:json|npz)$")
+    dst_data_re = re.compile(rf"^assets/outfitretargetingsystem/editor/(?:posediff_template_to_{re.escape(dst_key)}|deformation_template_to_{re.escape(dst_key)})[a-z0-9_().+-]*\.(?:json|npz)$")
     core_dll_re = re.compile(r"^assets/outfitretargetingsystem/editor/outfitretargetingsystem\.dll$")
     core_omochi_re = re.compile(r"^assets/outfitretargetingsystem/editor/template\.omochi$")
     core_exe_re = re.compile(r"^assets/outfitretargetingsystem/(?:supermochifitter/)?editor/outfitretargetingsystem\.exe$")
@@ -1768,9 +2437,9 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
         and any(core_omochi_re.match(p) for p in local_paths)
         and any(core_exe_re.match(p) for p in local_paths)
     )
-    have_src = any(src_cfg_re.match(p) for p in local_paths)
-    have_dst = any(dst_cfg_re.match(p) for p in local_paths)
-    if have_core and have_src and have_dst:
+    have_src = _local_config_complete(unity, local_paths, src_cfg_re, src_avatar_data_re, want_fc=want_src_fc)
+    have_dst = _local_config_complete(unity, local_paths, dst_cfg_re, dst_avatar_data_re, want_fc=want_dst_fc)
+    if have_core and have_src and have_dst and not raw_pid:
         return []
 
     rows = db.execute("""
@@ -1781,28 +2450,91 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
     """).fetchall()
 
     candidates = []
+    seen_cand_sha = set()
     for pkg_source, pkg_sha, asset_paths in rows:
+        if pkg_sha in seen_cand_sha:
+            continue
         path_set = [p for p in (asset_paths or []) if p]
         if is_mochifitter_package(path_set):
+            seen_cand_sha.add(pkg_sha)
             candidates.append((pkg_source, pkg_sha, path_set))
 
     selected = []
     seen_sha = set()
 
-    def pick(predicate):
-        for pkg_source, pkg_sha, path_set in candidates:
-            if predicate(path_set):
-                if pkg_sha not in seen_sha:
-                    seen_sha.add(pkg_sha)
-                    selected.append((pkg_source, pkg_sha))
-                return True
-        return False
+    def add_candidate(pkg_source, pkg_sha):
+        if pkg_sha not in seen_sha:
+            seen_sha.add(pkg_sha)
+            selected.append((pkg_source, pkg_sha))
+
+    def pick_ranked(predicate, score_fn):
+        matches = [(pkg_source, pkg_sha, path_set) for pkg_source, pkg_sha, path_set in candidates if predicate(pkg_source, path_set)]
+        if not matches:
+            return None
+        matches.sort(key=lambda item: score_fn(item[0], item[2]), reverse=True)
+        chosen = matches[0]
+        add_candidate(chosen[0], chosen[1])
+        return chosen
+
+    def pick_side(cfg_re, avatar_data_re, data_re, pref_id, pref_meta, want_fc):
+        req_dl = (pref_meta or {}).get("download_product_id") or ""
+        pref_tokens = [tok for tok in re.split(r"[^a-z0-9]+", (pref_id or "").lower()) if len(tok) >= 3 and tok not in ("http", "https")]
+
+        def side_score(pkg_source, path_set):
+            low = pkg_source.lower()
+            dl_match = 1 if (req_dl and low.startswith(f"b{req_dl}/")) else 0
+            tok_hits = sum(1 for tok in pref_tokens if tok in low)
+            has_complete_data = 1 if (any(avatar_data_re.match(p) for p in path_set) and any(data_re.match(p) for p in path_set)) else 0
+            non_fc = 1 if (want_fc or ("fc" not in Path(low).name and not any("_fc" in Path(p).name for p in path_set if cfg_re.match(p)))) else 0
+            wearbra_normal = 1 if "wearbranormal" in low else 0
+            return (dl_match, tok_hits, non_fc, _mochifitter_ver_key(low), has_complete_data, wearbra_normal, low)
+
+        def cfg_pred(pkg_source, path_set):
+            if req_dl and not pkg_source.lower().startswith(f"b{req_dl}/"):
+                return False
+            return any(cfg_re.match(p) for p in path_set)
+
+        chosen = pick_ranked(cfg_pred, side_score)
+        if chosen is None and req_dl:
+            return False
+        if chosen is None:
+            chosen = pick_ranked(lambda _, ps: any(cfg_re.match(p) for p in ps), side_score)
+        if chosen is None:
+            return False
+
+        chosen_src, _, chosen_paths = chosen
+        chosen_dir = str(Path(chosen_src).parent)
+        has_avatar = any(avatar_data_re.match(p) and (want_fc or "_fc" not in Path(p).name) for p in (*chosen_paths, *local_paths))
+        has_data = any(data_re.match(p) for p in (*chosen_paths, *local_paths))
+        if not (has_avatar and has_data):
+            # Split packages (e.g. v1.3 config variant + companion _MainDate_ archive): pull matching companion data archive.
+            def comp_score(pkg_source, path_set):
+                low = pkg_source.lower()
+                same_dir = 1 if str(Path(pkg_source).parent) == chosen_dir else 0
+                is_main = 1 if "maindate" in low or "maindata" in low else 0
+                non_fc = 1 if (want_fc or "fc" not in Path(low).name) else 0
+                has_av = 1 if any(avatar_data_re.match(p) and (want_fc or "_fc" not in Path(p).name) for p in path_set) else 0
+                return (same_dir, is_main, has_av, non_fc, _mochifitter_ver_key(low), low)
+
+            comp_pred = lambda pkg_source, path_set: (
+                (not req_dl or pkg_source.lower().startswith(f"b{req_dl}/"))
+                and (any(avatar_data_re.match(p) and (want_fc or "_fc" not in Path(p).name) for p in path_set)
+                     or any(data_re.match(p) for p in path_set))
+            )
+            companion = pick_ranked(comp_pred, comp_score)
+            if companion is None:
+                return False
+        return True
 
     missing_items = []
     if not have_core:
-        if not pick(lambda ps: any(core_dll_re.match(p) for p in ps)
-                    and any(core_omochi_re.match(p) for p in ps)
-                    and any(core_exe_re.match(p) for p in ps)):
+        core_ok = pick_ranked(
+            lambda _, ps: (any(core_dll_re.match(p) for p in ps)
+                           and any(core_omochi_re.match(p) for p in ps)
+                           and any(core_exe_re.match(p) for p in ps)),
+            lambda pkg_source, _: (_mochifitter_ver_key(pkg_source), pkg_source),
+        )
+        if not core_ok:
             missing_items.append({
                 "kind": "mochifitter_core",
                 "target": "Assets/OutfitRetargetingSystem",
@@ -1810,28 +2542,21 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
                 "referrers": [],
             })
     if not have_src:
-        # Prefer standard non-FC profile first when multiple exist for the same base character.
-        src_matched = (
-            pick(lambda ps: any(src_cfg_re.match(p) and "fc" not in Path(p).name for p in ps))
-            or pick(lambda ps: any(src_cfg_re.match(p) for p in ps))
-        )
-        if not src_matched:
+        if not pick_side(src_cfg_re, src_avatar_data_re, src_data_re, src_pref_id, src_pref_meta, want_src_fc):
+            hint = f" (Profile {src_pref_id} / b{src_pref_meta['download_product_id']})" if src_pref_meta and src_pref_meta.get("download_product_id") else ""
             missing_items.append({
                 "kind": "mochifitter_source_profile",
                 "target": f"config_{src_key}*2template.json",
-                "summary": f"MochiFitter元キャラ設定 ({source_character} -> Template) がUnityにも所持BOOTH商品にもありません",
+                "summary": f"MochiFitter元キャラ設定・変形データ ({source_character} -> Template){hint} がUnityにも所持BOOTH商品にも揃っていません",
                 "referrers": [],
             })
     if not have_dst:
-        dst_matched = (
-            pick(lambda ps: any(dst_cfg_re.match(p) and "fc" not in Path(p).name for p in ps))
-            or pick(lambda ps: any(dst_cfg_re.match(p) for p in ps))
-        )
-        if not dst_matched:
+        if not pick_side(dst_cfg_re, dst_avatar_data_re, dst_data_re, dst_pref_id, dst_pref_meta, want_dst_fc):
+            hint = f" (Profile {dst_pref_id} / b{dst_pref_meta['download_product_id']})" if dst_pref_meta and dst_pref_meta.get("download_product_id") else ""
             missing_items.append({
                 "kind": "mochifitter_target_profile",
                 "target": f"config_template2{dst_key}.json",
-                "summary": f"MochiFitter変換先キャラ設定 (Template -> {target_character}) がUnityにも所持BOOTH商品にもありません",
+                "summary": f"MochiFitter変換先キャラ設定・変形データ (Template -> {target_character}){hint} がUnityにも所持BOOTH商品にも揃っていません",
                 "referrers": [],
             })
 
@@ -1840,7 +2565,7 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             "; ".join(m["summary"] for m in missing_items),
             error_code="missing_mochifitter_profile",
             missing_prerequisites=missing_items,
-            resume_condition="必要なMochiFitter本体・変換プロファイルをBOOTHから取得・保存したうえで「カタログ更新」後に再実行してください。",
+            resume_condition="必要なMochiFitter本体・変換プロファイルとMainDate等の同梱パッケージをBOOTHから取得・保存したうえで「カタログ更新」後に再実行してください。",
         )
     return selected
 
@@ -2454,7 +3179,7 @@ def run(
     requests = list(history_rows(safe(unity, ".kaihenfactory/requests")))
     accepted = [r for r in requests if r.get("decision") == "accepted"]
     superseded = {r.get("supersedes_selection_id") for r in requests
-                  if r.get("decision") in ("accepted", "cancelled")}
+                  if r.get("decision") in ("accepted", "cancelled", "dismissed")}
     failed = False
     deployed = False
     for row in accepted:
@@ -2583,12 +3308,24 @@ def run(
                     })
                 create_checkpoint(unity, cp_dir, attempt, "import", targets)
 
-            if job.get("fit_mode") == "mochifitter" and lookup_mochifitter is not None:
-                mf_specs = lookup_mochifitter(
-                    job.get("source_character", ""),
-                    job.get("target_character", ""),
-                    job.get("profile_id"),
-                )
+            if lookup_mochifitter is not None:
+                mf_queries = []
+                seen_queries = set()
+                for fit_entry in job.get("item_fits") or []:
+                    if fit_entry.get("fit_mode") == "mochifitter":
+                        q = (fit_entry.get("source_character", ""), fit_entry.get("target_character", ""), fit_entry.get("profile_id") or "")
+                        if q not in seen_queries:
+                            seen_queries.add(q)
+                            mf_queries.append(q)
+                if not mf_queries and job.get("fit_mode") == "mochifitter":
+                    mf_queries.append((job.get("source_character", ""), job.get("target_character", ""), job.get("profile_id") or ""))
+                mf_specs = []
+                seen_mf_sha = set()
+                for q_src, q_dst, q_prof in mf_queries:
+                    for spec_src, spec_sha in lookup_mochifitter(q_src, q_dst, q_prof or None):
+                        if spec_sha not in seen_mf_sha:
+                            seen_mf_sha.add(spec_sha)
+                            mf_specs.append((spec_src, spec_sha))
                 if mf_specs:
                     print(
                         "KAIHEN_PROGRESS: MochiFitter変換設定・本体を安全取り込み中: "
@@ -3078,6 +3815,7 @@ if __name__ == "__main__":
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  create-avatar [--review]        Create saved avatar modifications\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
+                "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
                 "Options:\n"
                 "  -h, --help                      Show this help without changing local data"
             )
@@ -3110,6 +3848,8 @@ if __name__ == "__main__":
                     )
                     if resolved:
                         print(f"resolved {resolved} issue(s): request cancellation recorded", flush=True)
+            elif len(args) == 2 and args[0] == "dismiss-avatar-upload":
+                dismiss_generated(unity, data, args[1])
             elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True

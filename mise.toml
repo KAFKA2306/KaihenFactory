@@ -36,6 +36,10 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
 description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"
 
+[tasks.dismiss-avatar-upload]
+description = "生成済み・確認対象のアバターをUpload対象から外す（資産・Blueprint ID・履歴は保持）"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} dismiss-avatar-upload"
+
 [tasks.check-setup]
 description = "Unity・VPM・MochiFitter・Build Supportの環境状態を確認する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} check-setup"

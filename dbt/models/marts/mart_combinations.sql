@@ -80,7 +80,8 @@ listed as (
         case
             when used.item_product_key is not null then '過去実績・商品記載の一致（適合確定）'
             when c.evidence_type = 'verified_listing_match' then 'VRCatalogue公開データ: 商品掲載との一致確認（Unity適用未確認）'
-            else c.evidence_type
+            when c.evidence_type = 'public_knowledge_note' then '公開知見ノート: 商品ID単位の参考対応（Prefab適用未実証）'
+            else c.evidence_type || '（公開参考・Prefab適用未実証）'
         end as evidence,
         c.evidence_source,
         c.source_record_url,

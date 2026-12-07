@@ -882,9 +882,11 @@ def import_mochifitter_packages(
                     error_code="invalid_mochifitter_package",
                     resume_condition="選択されたMochiFitterプロファイル・本体パッケージの構成を確認してください。",
                 )
+        _, existing_paths = installed(unity)
         selected = {
             guid for guid, (path, _, _, _) in entries.items()
             if path.casefold().startswith(MOCHIFITTER_ROOT)
+            and not (path.casefold() in existing_paths and existing_paths[path.casefold()].is_file())
         }
         if not selected:
             return []

@@ -34,6 +34,10 @@ namespace KaihenFactory {
             public int item_index;
             public string target;
         }
+        [Serializable] public class ItemFitSpec {
+            public int item_index;
+            public string fit_mode, source_character, target_character, profile_id;
+        }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
             public string fit_mode, source_character, target_character, profile_id;
@@ -41,6 +45,7 @@ namespace KaihenFactory {
             public bool public_confirmed;
             public string[] item_guids, platforms, remove_objects, item_attach_targets;
             public ItemRemoval[] item_removals;
+            public ItemFitSpec[] item_fits;
             public OverrideSpec[] overrides;
             public bool has_floor_adjust_offset;
             public float floor_adjust_offset;
@@ -277,8 +282,14 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("Unknown dependency location");
                 }
                 if (path != prefabPath) {
-                    if (AssetDatabase.LoadAllAssetsAtPath(path).Any(obj => obj != null && EditorUtility.IsDirty(obj)))
-                        throw new InvalidOperationException("Unsaved dependency");
+                    if (path.StartsWith("Assets/", StringComparison.Ordinal)) {
+                        var dirty = AssetDatabase.LoadAllAssetsAtPath(path).FirstOrDefault(obj =>
+                            obj != null && EditorUtility.IsDirty(obj) &&
+                            (obj.hideFlags & HideFlags.DontSave) == 0 &&
+                            !AssetDatabase.IsForeignAsset(obj));
+                        if (dirty != null)
+                            throw new InvalidOperationException("Unsaved dependency: " + path + " (" + dirty.GetType().Name + ")");
+                    }
                     Add(physical, true);
                 }
                 Add(physical + ".meta", path.StartsWith("Assets/", StringComparison.Ordinal));
@@ -1518,9 +1529,10 @@ namespace KaihenFactory {
                     attachedOutfits.Add(outfit);
                 }
                 var scaleSummary = ApplyScaleCompensation(instance, attachedOutfits, warnings);
-                if (!string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
-                    foreach (var outfit in attachedOutfits) {
-                        SyncCompatibleNativeBodyBlendshapes(instance, outfit, job.overrides, warnings);
+                for (var i = 0; i < attachedOutfits.Count; i++) {
+                    var spec = FitSpecForItem(job, i);
+                    if (!string.Equals(spec.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
+                        SyncCompatibleNativeBodyBlendshapes(instance, attachedOutfits[i], job.overrides, warnings);
                     }
                 }
                 ApplyOverrides(instance, job, cowMaterials, createdAssets);
@@ -1545,7 +1557,10 @@ namespace KaihenFactory {
                 setting.ios.enabled = job.platforms.Contains("ios");
                 foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
                 AssetDatabase.CreateAsset(setting, cau);
+                EditorUtility.SetDirty(setting);
                 AssetDatabase.SaveAssets();
+                AssetDatabase.SaveAssetIfDirty(saved);
+                AssetDatabase.SaveAssetIfDirty(setting);
                 savedOk = true;
 
                 DependencyFile[] depSnapshot = Array.Empty<DependencyFile>();
@@ -1579,8 +1594,8 @@ namespace KaihenFactory {
                     source_character = job.source_character, target_character = job.target_character,
                     profile_id = job.profile_id,
                     mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
-                    converted_outfit_prefab_paths = convertedPaths,
-                    converted_outfit_prefab_guids = convertedGuids,
+                    converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
+                    converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
                     scale_compensation = scaleSummary,
                     retarget_max_pos_delta = maxPosDelta,
                     retarget_max_rot_delta = maxRotDelta,
@@ -1604,6 +1619,28 @@ namespace KaihenFactory {
             }
         }
 
+        static ItemFitSpec FitSpecForItem(Job job, int idx) {
+            if (job.item_fits != null) {
+                var explicitSpec = job.item_fits.FirstOrDefault(f => f != null && f.item_index == idx);
+                if (explicitSpec != null) {
+                    return new ItemFitSpec {
+                        item_index = idx,
+                        fit_mode = string.IsNullOrWhiteSpace(explicitSpec.fit_mode) ? "native" : explicitSpec.fit_mode.Trim().ToLowerInvariant(),
+                        source_character = string.IsNullOrWhiteSpace(explicitSpec.source_character) ? (job.source_character ?? "") : explicitSpec.source_character.Trim(),
+                        target_character = string.IsNullOrWhiteSpace(explicitSpec.target_character) ? (job.target_character ?? "") : explicitSpec.target_character.Trim(),
+                        profile_id = string.IsNullOrWhiteSpace(explicitSpec.profile_id) ? (job.profile_id ?? "") : explicitSpec.profile_id.Trim(),
+                    };
+                }
+            }
+            return new ItemFitSpec {
+                item_index = idx,
+                fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode.Trim().ToLowerInvariant(),
+                source_character = job.source_character ?? "",
+                target_character = job.target_character ?? "",
+                profile_id = job.profile_id ?? "",
+            };
+        }
+
         static void RunMochiFitterSequence(
             Job job, string data, GameObject avatar, GameObject[] sourceItems, int idx,
             GameObject[] convertedItems, string[] convertedPaths, string[] convertedGuids,
@@ -1614,6 +1651,17 @@ namespace KaihenFactory {
                 if (Application.isBatchMode) EditorApplication.Exit(0);
                 return;
             }
+            var itemFit = FitSpecForItem(job, idx);
+            if (!string.Equals(itemFit.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
+                convertedItems[idx] = sourceItems[idx];
+                convertedPaths[idx] = "";
+                convertedGuids[idx] = "";
+                RunMochiFitterSequence(job, data, avatar, sourceItems, idx + 1,
+                    convertedItems, convertedPaths, convertedGuids, createdAssets, stage1Cfg, stage2Cfg);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(itemFit.source_character) || string.IsNullOrWhiteSpace(itemFit.target_character))
+                throw new InvalidOperationException($"Item #{idx + 1} with fit_mode='mochifitter' requires source_character and target_character");
             var orsType = AppDomain.CurrentDomain.GetAssemblies()
                 .Select(a => a.GetType("OutfitRetargetingSystem", false))
                 .FirstOrDefault(t => t != null)
@@ -1632,21 +1680,43 @@ namespace KaihenFactory {
                 InvokeReflected(window, "ScanConversionOptions");
 
                 var conversions = (IList)ReflectedValue(window, "availableConversions");
+                var wantSrc = NormalizeCharKey(itemFit.source_character);
+                var wantDst = NormalizeCharKey(itemFit.target_character);
+                var wantFc = wantSrc.Contains("fc", StringComparison.Ordinal) ||
+                             wantDst.Contains("fc", StringComparison.Ordinal) ||
+                             (itemFit.profile_id ?? "").ToLowerInvariant().Contains("fc");
+                var profTokens = Regex.Split((itemFit.profile_id ?? "").ToLowerInvariant(), @"[^a-z0-9]+")
+                    .Where(t => t.Length >= 3 && t != "http" && t != "https").ToArray();
                 object matchedConv = null;
-                var wantSrc = NormalizeCharKey(job.source_character);
-                var wantDst = NormalizeCharKey(job.target_character);
+                var bestScore = -1;
                 foreach (var conv in conversions) {
-                    var cSrc = NormalizeCharKey(ReflectedValue(conv, "sourceAvatarName") as string);
-                    var cDst = NormalizeCharKey(ReflectedValue(conv, "targetAvatarName") as string);
-                    if ((cSrc == wantSrc || cSrc.StartsWith(wantSrc, StringComparison.Ordinal)) &&
-                        (cDst == wantDst || cDst.StartsWith(wantDst, StringComparison.Ordinal))) {
+                    var cSrcRaw = ReflectedValue(conv, "sourceAvatarName") as string ?? "";
+                    var cDstRaw = ReflectedValue(conv, "targetAvatarName") as string ?? "";
+                    var cSrc = NormalizeCharKey(cSrcRaw);
+                    var cDst = NormalizeCharKey(cDstRaw);
+                    var srcExact = cSrc == wantSrc;
+                    var dstExact = cDst == wantDst;
+                    var srcPrefix = srcExact || cSrc.StartsWith(wantSrc, StringComparison.Ordinal);
+                    var dstPrefix = dstExact || cDst.StartsWith(wantDst, StringComparison.Ordinal);
+                    if (!srcPrefix || !dstPrefix) continue;
+                    var disp = (ReflectedValue(conv, "displayName") as string ?? "").ToLowerInvariant();
+                    var cfg = ((ReflectedValue(conv, "templateStage2Config") as string) ??
+                               (ReflectedValue(conv, "configFilePath") as string) ?? "").ToLowerInvariant();
+                    var isFc = cSrcRaw.ToLowerInvariant().Contains("_fc") || cDstRaw.ToLowerInvariant().Contains("_fc") ||
+                               disp.Contains("_fc") || cfg.Contains("_fc");
+                    if (!wantFc && isFc && !(srcExact && dstExact)) continue;
+                    var score = (srcExact ? 100 : 10) + (dstExact ? 100 : 10) + (wantFc == isFc ? 20 : 0);
+                    foreach (var tok in profTokens) {
+                        if (disp.Contains(tok) || cfg.Contains(tok)) score += 40;
+                    }
+                    if (score > bestScore) {
+                        bestScore = score;
                         matchedConv = conv;
-                        break;
                     }
                 }
                 if (matchedConv == null)
                     throw new InvalidOperationException(
-                        $"MochiFitter conversion pair not found: {job.source_character} -> {job.target_character}");
+                        $"MochiFitter conversion pair not found: {itemFit.source_character} -> {itemFit.target_character}");
 
                 var tgtName = (string)ReflectedValue(matchedConv, "targetAvatarName");
                 var srcName = (string)ReflectedValue(matchedConv, "sourceAvatarName");
@@ -1785,10 +1855,14 @@ namespace KaihenFactory {
                 if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
                     throw new InvalidOperationException("Existing output; never overwrite");
             var createdAssets = new List<string>();
-            if (string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
+            var anyMochi = items.Length > 0 && (
+                Enumerable.Range(0, items.Length).Any(i =>
+                    string.Equals(FitSpecForItem(job, i).fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(job.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase));
+            if (anyMochi) {
                 try {
-                    if (items.Length == 0 || string.IsNullOrWhiteSpace(job.source_character) || string.IsNullOrWhiteSpace(job.target_character))
-                        throw new InvalidOperationException("MochiFitter request requires items, source_character, and target_character");
+                    if (items.Length == 0)
+                        throw new InvalidOperationException("MochiFitter request requires outfit items");
                     RunMochiFitterSequence(
                         job, data, avatar, items, 0,
                         new GameObject[items.Length], new string[items.Length], new string[items.Length],
