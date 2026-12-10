@@ -2234,6 +2234,12 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
                 it_prof = profile_id
             if not it_src or not it_dst:
                 raise ValueError(f"Item #{idx + 1} with fit_mode='mochifitter' requires source_character and target_character")
+            if it_prof == "->" or it_prof.count("->") > 1:
+                raise ImportDependencyError(
+                    f"衣装 #{idx + 1}: MochiFitterのProfile IDの指定が不正です。",
+                    error_code="mochifitter_route_unconfirmed",
+                    resume_condition="この衣装のProfile IDを空欄、単一ID、または 元ID->先ID に直して再実行してください。",
+                )
             item_fits.append({
                 "item_index": idx,
                 "fit_mode": "mochifitter",
