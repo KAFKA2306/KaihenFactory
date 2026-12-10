@@ -101,7 +101,7 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 
 ## 5. VRChatへアップロードする
 
-アップロードには、[Trust Rank が New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Unity の VRChat SDK で `Avatar Creator Status` が `Not yet allowed` なら、許可されるまでは以下の試着まで進められます。
+アップロードには [New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Steam・Meta・Picoなどのプラットフォームアカウントで遊んでいる場合は、先に[公式のアカウント移行手順](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)を確認してください。VRChatアカウントがまだ Visitor なら、SDKに `Not yet allowed` と出ていても、下の試着はできます。
 
 Windowsで試着するには、Unityの `Assets/KaihenFactory/Prefabs` に生成されたPrefabをシーンに置き、VRChat SDKの `Builder` で [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。VRChatの `Avatars` → `SDK Test Avatars` で着替えられます。試着中の姿は自分にだけ見えます。
 
