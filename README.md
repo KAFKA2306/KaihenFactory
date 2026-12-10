@@ -105,6 +105,8 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 
 Windowsで試着するには、Unityの `Assets/KaihenFactory/Prefabs` に生成されたPrefabをシーンに置き、VRChat SDKの `Builder` で [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。VRChatの `Avatars` → `SDK Test Avatars` で着替えられます。試着中の姿は自分にだけ見えます。
 
+VRChat SDKの `Avatar Creator Status` が `Not yet allowed` なら、`アップロード待ち` でもアップロードできません。[VRChat公式の要件](https://creators.vrchat.com/avatars/creating-your-first-avatar/#requirements)はVRChatアカウントと `New User` 以上です。資格が付くまでは、上の `Build & Test` で自分だけ試着できます。
+
 GUIの「改変・アップロード状況」で `アップロード待ち`（4アングルQA合格または確認承認済み）を確認したうえで、UnityからSDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
 
 中断後はContent Managerで結果が不明なアバターを確認してから再開してください。複数Platformのうち一部が完了した設定は自動選択から除外します。CAUの対象Platformと既存Blueprint IDを確認して、必要な未完了分だけ本人が開始してください。既存Avatarの更新前には対象が現在も本人のものであることを確認してください。
