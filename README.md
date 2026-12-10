@@ -118,6 +118,7 @@ GUIの「改変・アップロード状況」で4アングルプレビュー（�
 ## 7. 困ったとき
 
 - 商品一覧が更新されない：「再同期」を押します。
+- MochiFitterの「導入済みプロファイル」には出るのに、KaihenFactoryでは未導入と表示される：`Assets/OutfitRetargetingSystem/Editor` のサブフォルダにある設定は、KaihenFactoryが検出できない場合があります。設定ファイルは移動せず、[MochiFitter公式ガイドの「衣装リターゲット」](https://mochifitter-guide.mochimochiomochi310.workers.dev/)に沿ってUnityで手動変換してください。
 - Quest・iOS向けの改変がBuild Support不足で止まった：初回導入の該当モジュールを追加します。設定済みなら `mise run check-setup` の `platform_support` で対象が `true` になったことを確認し、改変を再開します。
 - 外観要確認になった：「改変・アップロード状況」の4アングルプレビューと検査メッセージを確認し、問題なければ「外観OK（確認済み）」、要調整なら選択し直して再生成します。
 - 改変に失敗した：「問題と対処」や `.kaihenfactory/logs/<attempt_id>/` で原因を確認します。解消後は、「問題と対処」の「保存済みを再開（再試行）」か、画面上部の「保存済みを再開」を押します。
