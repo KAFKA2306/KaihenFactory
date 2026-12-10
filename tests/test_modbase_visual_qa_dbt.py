@@ -407,6 +407,11 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(targets["195"], (True, False, False, True))
                 self.assertEqual(targets["196"], (True, False, True, False))
                 self.assertEqual(targets["368"], (False, True, False, False))
+                projected_profile_ids = {p[0] for p in con.execute(
+                    "select profile_id from main.stg_mochifitter__profiles"
+                ).fetchall()}
+                self.assertEqual(projected_profile_ids, {"195", "196", "368"})
+
                 vault, = con.execute(
                     "select content from main.mart_vault_files where path = 'wiki/combinations.md'"
                 ).fetchone()

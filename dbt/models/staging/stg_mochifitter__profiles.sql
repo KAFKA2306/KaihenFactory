@@ -1,3 +1,5 @@
+{{ config(materialized='view') }}
+
 {# MochiFitter community profile directory (pinned GitHub raw JSON). #}
 select * from read_ndjson(
     '{{ env_var("KAIHEN_DATA_ROOT") | replace("'", "''") }}/sources/mochifitter_profiles.ndjson',
