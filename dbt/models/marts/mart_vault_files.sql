@@ -710,7 +710,9 @@ select
         select string_agg(
             '| ' || {{ vault_table_cell("coalesce(pbi.display_name, mp.avatar_name, mp.avatar_product_id)") }} || ' (`' || coalesce(mp.avatar_product_id, '-') || '`)' ||
             ' | ' || case when pbi.display_name is not null then '所持' else '未所持' end ||
-            case when ft.installed_locally is true then ' · **Unity導入済**'
+            case when ft.forward_config_found and ft.reverse_config_found then ' · 双方向の設定あり'
+                 when ft.forward_config_found then ' · 順方向の設定あり'
+                 when ft.reverse_config_found then ' · 逆方向の設定あり'
                  when ft.product_saved is true then ' · BOOTH保存済'
                  else ' · 未導入' end ||
             ' | `' || coalesce(nullif(mp.profile_id, ''), '-') || '`' ||

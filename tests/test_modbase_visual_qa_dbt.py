@@ -343,6 +343,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             (sources / "local_mochifitter_configs.ndjson").write_text(
                 "\n".join([
                     json.dumps({"file_name": "config_inaba2template.json", "config_kind": "to_template", "source_char_key": "inaba", "target_char_key": "template", "is_temp": False}),
+                    json.dumps({"file_name": "config_template2shiina.json", "config_kind": "from_template", "source_char_key": "template", "target_char_key": "shiina", "is_temp": False}),
                     json.dumps({"file_name": "avatar_data_targetav.json", "config_kind": "avatar_data", "source_char_key": "targetav", "target_char_key": "targetav", "is_temp": False}),
                     json.dumps({"file_name": "pose_basis_targetav.json", "config_kind": "pose_basis", "source_char_key": "targetav", "target_char_key": "targetav", "is_temp": False}),
                 ]) + "\n",
@@ -400,16 +401,24 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(mf_pairs, {"195", "196"})
 
                 targets = dict(con.execute(
-                    "select profile_id, (installed_locally, missing_local) from main.mart_mochifitter_free_targets"
+                    "select profile_id, (installed_locally, missing_local, forward_config_found, reverse_config_found) "
+                    "from main.mart_mochifitter_free_targets"
                 ).fetchall())
-                self.assertEqual(targets["195"], (True, False))
-                self.assertEqual(targets["368"], (False, True))
+                self.assertEqual(targets["195"], (True, False, False, True))
+                self.assertEqual(targets["196"], (True, False, True, False))
+                self.assertEqual(targets["368"], (False, True, False, False))
                 vault, = con.execute(
                     "select content from main.mart_vault_files where path = 'wiki/combinations.md'"
                 ).fetchone()
                 target_row, = [line for line in vault.splitlines() if "| `368` |" in line]
                 self.assertIn("未導入", target_row)
                 self.assertNotIn("Unity導入済", target_row)
+                source_row, = [line for line in vault.splitlines() if "| `195` |" in line]
+                self.assertIn("逆方向の設定あり", source_row)
+                self.assertNotIn("順方向の設定あり", source_row)
+                forward_row, = [line for line in vault.splitlines() if "| `196` |" in line]
+                self.assertIn("順方向の設定あり", forward_row)
+                self.assertNotIn("逆方向の設定あり", forward_row)
 
 
 class MixedMochiFitterRoutingTests(unittest.TestCase):

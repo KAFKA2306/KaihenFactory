@@ -96,13 +96,14 @@ evaluated as (
         p.reverse,
         p.owned_avatar,
         p.product_saved,
-        exists (
+        p.forward is true and exists (
             select 1 from local_configs lc
-            where (
-                (p.forward and lc.config_kind = 'from_template' and lc.target_char_key = p.derived_char_key)
-                or (p.reverse and lc.config_kind = 'to_template' and lc.source_char_key = p.derived_char_key)
-            )
-        ) as installed_locally,
+            where lc.config_kind = 'from_template' and lc.target_char_key = p.derived_char_key
+        ) as forward_config_found,
+        p.reverse is true and exists (
+            select 1 from local_configs lc
+            where lc.config_kind = 'to_template' and lc.source_char_key = p.derived_char_key
+        ) as reverse_config_found,
         coalesce(cc.convertible_item_count, 0) as convertible_item_count
     from profiles_normalized p
     left join convertible_counts cc on cc.profile_id = p.profile_id
@@ -124,7 +125,7 @@ select
     reverse,
     owned_avatar,
     product_saved,
-    installed_locally,
+    (forward_config_found or reverse_config_found) as installed_locally,
     (not product_saved and not installed_locally) as missing_local,
     convertible_item_count,
     (
@@ -141,7 +142,9 @@ select
              when product_saved then 'BOOTH保存済'
              else '未導入' end,
         case when convertible_item_count > 0 then '着せ替え候補 ' || convertible_item_count::varchar || '件' end
-    )) as priority_reason
+    )) as priority_reason,
+    forward_config_found,
+    reverse_config_found
 from evaluated
 where nullif(trim(coalesce(download_url, '')), '') is not null
 order by priority_score desc, avatar_name, profile_id
