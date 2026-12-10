@@ -30,7 +30,7 @@ with requests as (
         case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id
     from upload_evidence group by all
 ), stopped as (
-    select i.selection_id, e.request_hash, i.symptom, i.issue_id
+    select i.selection_id, e.request_hash, i.symptom, i.resume_condition, i.issue_id
     from {{ ref('mart_issues') }} i
     join {{ ref('stg_local__events') }} e on e.event_id = i.last_event_id
     where i.state = 'open' and i.selection_id is not null and e.request_hash is not null
@@ -57,7 +57,7 @@ with requests as (
         result.scale_compensation, result.sdk_autofix_applied, result.validation_warnings,
         c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
         h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
-        s.issue_id, s.symptom
+        s.issue_id, s.symptom, s.resume_condition
     from requests r
     left join {{ ref('stg_local__results') }} result
       on r.artifact_selection_id = result.selection_id
@@ -131,6 +131,10 @@ select selection_id, platform, avatar_name, state,
          when state = 'upload_review_required' and registered
             then '素体自動除去または4アングル外観QAが未検証のためアップロード対象から保留中です。編集画面から再改変するか、不要なら「除外」してください。'
          when state = 'compatibility_unconfirmed' then 'この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください。'
+         when state = 'stopped' and not coalesce(registered, false)
+              and nullif(trim(resume_condition), '') is not null
+              and trim(resume_condition) is distinct from nullif(trim(symptom), '')
+            then concat_ws(' / ', coalesce(nullif(symptom, ''), visual_qa_summary), '再開条件: ' || trim(resume_condition))
          when decision = 'accepted' and not coalesce(registered, false) then coalesce(nullif(symptom, ''), visual_qa_summary)
     end as stop_reason,
     case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id
