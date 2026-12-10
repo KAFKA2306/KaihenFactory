@@ -691,6 +691,17 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
                 kaihen.verify_mochifitter_item_routes(unity, con, job_amb, req_amb)
             self.assertEqual(ctx_amb.exception.error_code, "mochifitter_route_ambiguous")
 
+            # A broken character index must not silently drop the selected Profile ID's character check.
+            con.execute("drop table mart_mochifitter_free_targets")
+            (ed / "config_manuka_alt2template.json").unlink()
+            with self.assertRaises(duckdb.CatalogException):
+                kaihen.verify_mochifitter_item_routes(unity, con, kaihen.job_for(req_ok, attempt, None), req_ok)
+
+            # An automatic route with neither ID only needs unambiguous local configs.
+            job_auto = kaihen.job_for(req_amb, attempt, None)
+            kaihen.verify_mochifitter_item_routes(unity, con, job_auto, req_amb)
+            self.assertTrue(job_auto["item_fits"][0]["expected_stage1_config"].endswith("/config_manuka2template.json"))
+
 
 if __name__ == "__main__":
     unittest.main()

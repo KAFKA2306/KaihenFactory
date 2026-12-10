@@ -2886,28 +2886,20 @@ def verify_mochifitter_item_routes(unity, db, job, row):
         if not c.get("is_temp") and c.get("config_kind") in ("to_template", "from_template")
     ]
     profiles_by_id = {}
-    for pid, apid, dl_id, fwd, rev, url in db.execute("""
-        select profile_id, avatar_product_id, download_product_id, forward, reverse, download_url
-        from main.stg_mochifitter__profiles
-    """).fetchall():
-        key = str(pid or "").strip()
-        if key:
-            profiles_by_id[key] = {
-                "profile_id": key,
-                "avatar_product_id": str(apid or "").strip(),
-                "download_product_id": str(dl_id or "").strip(),
-                "forward": bool(fwd),
-                "reverse": bool(rev),
-                "download_url": str(url or "").strip(),
-                "avatar_name_key": "",
-            }
-    try:
-        for pid, nk in db.execute("select profile_id, avatar_name_key from main.mart_mochifitter_free_targets").fetchall():
+    if any(str(entry.get("profile_id") or "").strip() for entry in mf_entries):
+        for pid, dl_id, fwd, rev, name_key in db.execute("""
+            select p.profile_id, p.download_product_id, p.forward, p.reverse, m.avatar_name_key
+            from main.stg_mochifitter__profiles p
+            left join main.mart_mochifitter_free_targets m using (profile_id)
+        """).fetchall():
             key = str(pid or "").strip()
-            if key in profiles_by_id and nk:
-                profiles_by_id[key]["avatar_name_key"] = str(nk).strip()
-    except Exception:
-        pass
+            if key:
+                profiles_by_id[key] = {
+                    "download_product_id": str(dl_id or "").strip(),
+                    "forward": bool(fwd),
+                    "reverse": bool(rev),
+                    "avatar_name_key": str(name_key or "").strip(),
+                }
 
     pkg_assets_by_pid = {}
     for prod_id, asset_paths in db.execute("""
