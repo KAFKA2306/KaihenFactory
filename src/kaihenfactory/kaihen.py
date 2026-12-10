@@ -2867,7 +2867,7 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             "; ".join(m["summary"] for m in missing_items),
             error_code="missing_mochifitter_profile",
             missing_prerequisites=missing_items,
-            resume_condition="必要なMochiFitter本体・変換プロファイルとMainDate等の同梱パッケージをBOOTHから取得・保存したうえで「カタログ更新」後に再実行してください。",
+            resume_condition="不足している本体・プロファイル・同梱データ（MainDateなど）をBOOTHから取得・保存してください。Unityを閉じ、「再同期」を押してください。同期が終わったら、「問題と対処」の「保存済みを再開（再試行）」を押してください。",
         )
     return selected
 
@@ -2934,6 +2934,7 @@ def verify_mochifitter_item_routes(unity, db, job, row):
                 missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": item_label, "summary": f"{item_label}: キャラ未指定", "referrers": []}],
                 resume_condition=manual_hint,
             )
+        direction = "衣装元からTemplateへの逆方向" if side == "stage1" else "Templateから変換先への順方向"
         want_kind = "to_template" if side == "stage1" else "from_template"
         char_col = "source_char_key" if side == "stage1" else "target_char_key"
         cands = []
@@ -2955,11 +2956,10 @@ def verify_mochifitter_item_routes(unity, db, job, row):
             prof = profiles_by_id.get(pid)
             need_dir_ok = bool(prof and (prof["reverse"] if side == "stage1" else prof["forward"]))
             if not prof or not need_dir_ok:
-                dir_lbl = "逆変換 (reverse)" if side == "stage1" else "順変換 (forward)"
                 raise ImportDependencyError(
-                    f"{item_label}: 指定された Profile ID '{pid}' は公開辞書に存在しないか {dir_lbl} に未対応です。",
+                    f"{item_label}: 指定された Profile ID '{pid}' は公開辞書に存在しないか {direction} に未対応です。",
                     error_code="mochifitter_route_unconfirmed",
-                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile ID '{pid}' ({dir_lbl}) 不正/未対応", "referrers": []}],
+                    missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": pid, "summary": f"{item_label}: Profile ID '{pid}' ({direction}) 不正/未対応", "referrers": []}],
                     resume_condition=manual_hint,
                 )
             p_char = _norm_char_key(prof.get("avatar_name_key") or "")
@@ -3007,9 +3007,9 @@ def verify_mochifitter_item_routes(unity, db, job, row):
 
         if not cands:
             raise ImportDependencyError(
-                f"{item_label}: MochiFitter変換設定 ({char_raw} / {side}) が Unity 内に見つかりません。",
+                f"{item_label}: MochiFitter変換設定（{char_raw}、{direction}）が Unity 内に見つかりません。",
                 error_code="missing_mochifitter_profile",
-                missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": char_raw, "summary": f"{item_label}: 変換設定不足 ({char_raw})", "referrers": []}],
+                missing_prerequisites=[{"kind": "mochifitter_route_unconfirmed", "target": char_raw, "summary": f"{item_label}: 変換設定不足（{char_raw}、{direction}）", "referrers": []}],
                 resume_condition=manual_hint,
             )
         if not want_fc:
@@ -3021,9 +3021,9 @@ def verify_mochifitter_item_routes(unity, db, job, row):
         if len(filtered) > 1:
             files = ", ".join(Path(c[0]).name for c in filtered)
             raise ImportDependencyError(
-                f"{item_label}: {char_raw} ({side}) の変換設定候補が複数存在するため推測せず停止しました: {files}",
+                f"{item_label}: {char_raw}（{direction}）の変換設定候補が複数存在するため推測せず停止しました: {files}",
                 error_code="mochifitter_route_ambiguous",
-                missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: 変換設定が複数あり曖昧 ({files})", "referrers": []}],
+                missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: {direction}の変換設定が複数あります（{files}）", "referrers": []}],
                 resume_condition=manual_hint,
             )
         return filtered[0][0]

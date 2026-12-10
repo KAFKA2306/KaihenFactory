@@ -583,6 +583,13 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
                 ])
             """)
 
+            # The automatic resolver explains how to continue without referring to a nonexistent button.
+            with self.assertRaises(kaihen.ImportDependencyError) as setup:
+                kaihen.resolve_mochifitter_package_specs(unity, con, "not_installed_from", "not_installed_to")
+            self.assertEqual(setup.exception.error_code, "missing_mochifitter_profile")
+            self.assertIn("「再同期」", setup.exception.resume_condition)
+            self.assertIn("「保存済みを再開（再試行）」", setup.exception.resume_condition)
+
             req_ok = self._base_request([
                 {
                     "product_key": "local:b201",
@@ -619,6 +626,17 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
             self.assertEqual(job["item_fits"][0]["expected_stage2_config"], "Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json")
             self.assertEqual(job["item_fits"][1]["expected_stage1_config"], "Assets/OutfitRetargetingSystem/Editor/config_manuka2template.json")
             self.assertEqual(job["item_fits"][1]["expected_stage2_config"], "Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json")
+
+            for side, character, human_direction in (
+                ("source_character", "not_installed_from", "衣装元からTemplateへの逆方向"),
+                ("target_character", "not_installed_to", "Templateから変換先への順方向"),
+            ):
+                with self.subTest(missing_side=side):
+                    missing_entry = dict(job["item_fits"][1], item_index=0, **{side: character})
+                    with self.assertRaises(kaihen.ImportDependencyError) as missing:
+                        kaihen.verify_mochifitter_item_routes(unity, con, {"item_fits": [missing_entry]}, req_ok)
+                    self.assertEqual(missing.exception.error_code, "missing_mochifitter_profile")
+                    self.assertIn(human_direction, str(missing.exception))
 
             # Unlinked external profile ID (#262 has no download_product_id) must fail closed without guessing by name.
             req_unlinked = self._base_request([{
