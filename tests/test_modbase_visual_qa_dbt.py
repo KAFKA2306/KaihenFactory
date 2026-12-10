@@ -341,7 +341,11 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             (sources / "assets.ndjson").write_text("", encoding="utf-8")
             (sources / "mod_base_overrides.ndjson").write_text("", encoding="utf-8")
             (sources / "local_mochifitter_configs.ndjson").write_text(
-                json.dumps({"file_name": "config_inaba2template.json", "config_kind": "to_template", "source_char_key": "inaba", "target_char_key": "template", "is_temp": False}) + "\n",
+                "\n".join([
+                    json.dumps({"file_name": "config_inaba2template.json", "config_kind": "to_template", "source_char_key": "inaba", "target_char_key": "template", "is_temp": False}),
+                    json.dumps({"file_name": "avatar_data_targetav.json", "config_kind": "avatar_data", "source_char_key": "targetav", "target_char_key": "targetav", "is_temp": False}),
+                    json.dumps({"file_name": "pose_basis_targetav.json", "config_kind": "pose_basis", "source_char_key": "targetav", "target_char_key": "targetav", "is_temp": False}),
+                ]) + "\n",
                 encoding="utf-8",
             )
             (sources / "mochifitter_profiles.ndjson").write_text("\n".join([
@@ -400,6 +404,12 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 ).fetchall())
                 self.assertEqual(targets["195"], (True, False))
                 self.assertEqual(targets["368"], (False, True))
+                vault, = con.execute(
+                    "select content from main.mart_vault_files where path = 'wiki/combinations.md'"
+                ).fetchone()
+                target_row, = [line for line in vault.splitlines() if "| `368` |" in line]
+                self.assertIn("未導入", target_row)
+                self.assertNotIn("Unity導入済", target_row)
 
 
 class MixedMochiFitterRoutingTests(unittest.TestCase):

@@ -101,7 +101,6 @@ evaluated as (
             where (
                 (p.forward and lc.config_kind = 'from_template' and lc.target_char_key = p.derived_char_key)
                 or (p.reverse and lc.config_kind = 'to_template' and lc.source_char_key = p.derived_char_key)
-                or (lc.config_kind in ('avatar_data', 'pose_basis') and lc.source_char_key = p.derived_char_key)
             )
         ) as installed_locally,
         coalesce(cc.convertible_item_count, 0) as convertible_item_count
