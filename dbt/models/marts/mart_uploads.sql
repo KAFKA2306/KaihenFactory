@@ -72,7 +72,7 @@ with requests as (
     left join historical h on h.selection_id = r.artifact_selection_id and h.request_hash = result.request_hash
         and h.platform = r.platform and h.output_prefab_guid = result.output_prefab_guid
         and h.upload_setting_id = result.upload_setting_id
-    left join stopped s on s.selection_id = r.artifact_selection_id and s.request_hash = result.request_hash
+    left join stopped s on s.selection_id = r.artifact_selection_id and s.request_hash = coalesce(result.request_hash, r.request_hash)
     where r.is_current
 ), classified as (
     select *, case
