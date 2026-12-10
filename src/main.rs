@@ -4552,9 +4552,9 @@ impl eframe::App for App {
                                                             "confirmed" => (theme::Tone::Success, "適合確定"),
                                                             "convertible" => (
                                                                 if card.profiles_owned { theme::Tone::Accent } else { theme::Tone::Warning },
-                                                                if card.profiles_owned { "変換可 (利用可)" }
-                                                                else if card.profiles_free { "変換可 (無料PF)" }
-                                                                else { "変換可 (PF要確認)" },
+                                                                if card.profiles_owned { "変換候補 (Unity未確認)" }
+                                                                else if card.profiles_free { "変換候補 (無料PFあり)" }
+                                                                else { "変換候補 (PF要確認)" },
                                                             ),
                                                             _ => (theme::Tone::Accent, card.tier_label.as_str()),
                                                         };
