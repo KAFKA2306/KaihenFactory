@@ -2759,6 +2759,7 @@ impl eframe::App for App {
                         && self.child.is_none()
                         && self.retry_at.is_none()
                         && source.is_some();
+                    let resume_saved_label = "保存済みを再開";
                     if ui.add_enabled(action_available, theme::primary_button("選択を改変"))
                         .on_hover_text("選択を保存し、未処理分を改変してUnityを開きます。アップロードは本人が確認して開始します。")
                         .clicked()
@@ -2767,7 +2768,7 @@ impl eframe::App for App {
                             Ok(saved) => {
                                 self.status = match self.start_task("create-avatar", &["--", "--review"]) {
                                     Ok(()) => format!("{saved}。改変を実行中"),
-                                    Err(e) => format!("{saved}; 改変を開始できませんでした。「保存済みの改変を再開」で再開してください。{e}"),
+                                    Err(e) => format!("{saved}; 改変を開始できませんでした。「{resume_saved_label}」で再開してください。{e}"),
                                 };
                             }
                             Err(e) => self.status = e,
@@ -2784,7 +2785,7 @@ impl eframe::App for App {
                     }
                     if ui.add_enabled(
                         self.ready && self.child.is_none() && self.retry_at.is_none(),
-                        egui::Button::new("保存済みを再開"),
+                        egui::Button::new(resume_saved_label),
                     )
                     .on_hover_text("未処理のコーデを改変し、未アップロードの設定があればUnityを開きます。")
                     .clicked()
