@@ -627,6 +627,23 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
             self.assertEqual(job["item_fits"][1]["expected_stage1_config"], "Assets/OutfitRetargetingSystem/Editor/config_manuka2template.json")
             self.assertEqual(job["item_fits"][1]["expected_stage2_config"], "Assets/OutfitRetargetingSystem/Editor/config_template2inaba.json")
 
+            # A nested copy is still visible to MochiFitter when the bridge matches by filename.
+            sub = ed / "profiles"
+            sub.mkdir()
+            for name in ("config_manuka2template.json", "config_milltina2template.json"):
+                dup = sub / name
+                dup.write_bytes((ed / name).read_bytes())
+                try:
+                    with self.subTest(duplicate=name):
+                        with self.assertRaises(kaihen.ImportDependencyError) as duplicate:
+                            kaihen.verify_mochifitter_item_routes(unity, con, kaihen.job_for(req_ok, attempt, None), req_ok)
+                        self.assertEqual(duplicate.exception.error_code, "mochifitter_route_ambiguous")
+                        self.assertIn(name, str(duplicate.exception))
+                        self.assertIn("変換オプションを再スキャン", duplicate.exception.resume_condition)
+                finally:
+                    dup.unlink()
+            kaihen.verify_mochifitter_item_routes(unity, con, kaihen.job_for(req_ok, attempt, None), req_ok)
+
             for side, character, human_direction in (
                 ("source_character", "not_installed_from", "衣装元からTemplateへの逆方向"),
                 ("target_character", "not_installed_to", "Templateから変換先への順方向"),

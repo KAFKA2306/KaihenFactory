@@ -2917,6 +2917,23 @@ def verify_mochifitter_item_routes(unity, db, job, row):
         "手動変換・確認するか、一意に対応する Profile ID を指定して再実行してください。"
     )
 
+    def require_unique_config_name(config_rel, item_label):
+        # The Unity bridge can identify a reflected config by basename. Do not pass it two matches.
+        name = Path(config_rel).name
+        matches = [
+            p for p in local_paths
+            if p.startswith("assets/outfitretargetingsystem/editor/") and Path(p).name == name.lower()
+        ]
+        if len(matches) > 1:
+            message = f"{item_label}: MochiFitterの変換設定「{name}」が複数の場所にあります。"
+            raise ImportDependencyError(
+                message,
+                error_code="mochifitter_route_ambiguous",
+                missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": name, "summary": message, "referrers": []}],
+                resume_condition="MochiFitterの「導入済みプロファイル」で同名の設定を確認し、使う設定が一つになってから「変換オプションを再スキャン」し、改変を再試行してください。",
+            )
+        return config_rel
+
     def resolve_side(side, char_raw, pid, want_fc, item_label):
         char_key = _norm_char_key(char_raw)
         if not char_key:
@@ -2995,7 +3012,7 @@ def verify_mochifitter_item_routes(unity, db, job, row):
                     missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: 変換設定候補が複数 ({files})", "referrers": []}],
                     resume_condition=manual_hint,
                 )
-            return linked[0][0]
+            return require_unique_config_name(linked[0][0], item_label)
 
         if not cands:
             raise ImportDependencyError(
@@ -3018,7 +3035,7 @@ def verify_mochifitter_item_routes(unity, db, job, row):
                 missing_prerequisites=[{"kind": "mochifitter_route_ambiguous", "target": files, "summary": f"{item_label}: {direction}の変換設定が複数あります（{files}）", "referrers": []}],
                 resume_condition=manual_hint,
             )
-        return filtered[0][0]
+        return require_unique_config_name(filtered[0][0], item_label)
 
     req_items = row.get("items") or []
     for entry in item_fits:
