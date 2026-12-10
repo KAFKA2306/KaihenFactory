@@ -510,6 +510,19 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
         self.assertEqual(legacy_job["item_fits"][0]["profile_id"], "520->911")
         self.assertEqual(legacy_job["item_fits"][0]["source_character"], "shinano")
 
+        for invalid_pair in ("->", "520->195->911"):
+            with self.subTest(profile_id=invalid_pair):
+                mixed_req["items"][1]["profile_id"] = invalid_pair
+                with self.assertRaises(kaihen.ImportDependencyError) as ctx:
+                    kaihen.job_for(mixed_req, attempt, None)
+                self.assertEqual(ctx.exception.error_code, "mochifitter_route_unconfirmed")
+                self.assertIn("衣装 #2", str(ctx.exception))
+                self.assertIn("Profile ID", ctx.exception.resume_condition)
+        for valid_pair in ("", "195", "520->", "->195", "520->195"):
+            with self.subTest(profile_id=valid_pair):
+                mixed_req["items"][1]["profile_id"] = valid_pair
+                self.assertEqual(kaihen.job_for(mixed_req, attempt, None)["item_fits"][1]["profile_id"], valid_pair)
+
     def test_verify_mochifitter_item_routes_requires_unique_linked_configs(self):
         import duckdb
 
