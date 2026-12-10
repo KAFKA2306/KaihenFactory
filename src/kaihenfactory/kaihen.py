@@ -2627,8 +2627,27 @@ def _mochifitter_ver_key(source_path):
     return tuple(int(p) for p in nums[-1].split("."))
 
 
-def _config_deps_complete(unity, rel_lower, local_paths):
-    cfg_file = safe(unity, rel_lower)
+def _mochifitter_local_paths(unity):
+    paths = {}
+    folder = safe(unity, "Assets/OutfitRetargetingSystem")
+    if not folder.is_dir():
+        return paths
+    for root, dirs, names in os.walk(folder, onerror=fail_walk):
+        directory = Path(root)
+        dirs[:] = [name for name in dirs if no_links(directory / name)]
+        for name in names:
+            path = directory / name
+            if no_links(path) and path.is_file():
+                rel = path.relative_to(unity).as_posix()
+                key = rel.lower()
+                if key in paths:
+                    raise ValueError("大文字・小文字だけが異なるMochiFitter設定内のパス: " + rel)
+                paths[key] = rel
+    return paths
+
+
+def _config_deps_complete(unity, config_rel, local_paths):
+    cfg_file = safe(unity, config_rel)
     try:
         cfg = read_json(cfg_file)
     except (OSError, json.JSONDecodeError):
@@ -2658,7 +2677,7 @@ def _local_config_complete(unity, local_paths, cfg_re, avatar_data_re, want_fc=F
     for rel in matches:
         if not want_fc and "_fc" in Path(rel).name:
             continue
-        if _config_deps_complete(unity, rel, local_paths):
+        if _config_deps_complete(unity, local_paths[rel], local_paths):
             return True
     return False
 
@@ -2707,15 +2726,7 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
     core_omochi_re = re.compile(r"^assets/outfitretargetingsystem/editor/template\.omochi$")
     core_exe_re = re.compile(r"^assets/outfitretargetingsystem/(?:supermochifitter/)?editor/outfitretargetingsystem\.exe$")
 
-    ors_dir = unity / "Assets/OutfitRetargetingSystem"
-    local_paths = set()
-    if ors_dir.is_dir():
-        for root_dir, _, names in os.walk(ors_dir, onerror=fail_walk):
-            rp = Path(root_dir)
-            for name in names:
-                p = rp / name
-                if no_links(p) and p.is_file():
-                    local_paths.add(p.relative_to(unity).as_posix().lower())
+    local_paths = _mochifitter_local_paths(unity)
 
     have_core = (
         any(core_dll_re.match(p) for p in local_paths)
@@ -2862,19 +2873,7 @@ def verify_mochifitter_item_routes(unity, db, job, row):
     if not mf_entries:
         return
 
-    ors_dir = unity / "Assets/OutfitRetargetingSystem"
-    local_paths = set()
-    rel_by_lower = {}
-    if ors_dir.is_dir():
-        for root_dir, _, names in os.walk(ors_dir, onerror=fail_walk):
-            rp = Path(root_dir)
-            for name in names:
-                p = rp / name
-                if no_links(p) and p.is_file():
-                    rel = p.relative_to(unity).as_posix()
-                    low = rel.lower()
-                    local_paths.add(low)
-                    rel_by_lower[low] = rel
+    local_paths = _mochifitter_local_paths(unity)
 
     config_index = [
         c for c in local_mochifitter_configs(unity)
@@ -2936,14 +2935,15 @@ def verify_mochifitter_item_routes(unity, db, job, row):
             if cfg.get("config_kind") != want_kind:
                 continue
             rel_low = f"assets/outfitretargetingsystem/editor/{cfg['file_name']}".lower()
-            if rel_low not in local_paths or not _config_deps_complete(unity, rel_low, local_paths):
+            config_rel = local_paths.get(rel_low)
+            if not config_rel or not _config_deps_complete(unity, config_rel, local_paths):
                 continue
             ck = _norm_char_key(cfg.get(char_col) or "")
             if not ck:
                 continue
             if ck == char_key or ck.startswith(char_key):
                 has_fc = "_fc" in cfg["file_name"].lower() or ck.endswith("fc")
-                cands.append((rel_by_lower.get(rel_low, rel_low), rel_low, ck, has_fc))
+                cands.append((config_rel, rel_low, ck, has_fc))
 
         if pid:
             prof = profiles_by_id.get(pid)
