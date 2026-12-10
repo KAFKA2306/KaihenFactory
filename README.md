@@ -101,7 +101,9 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 
 ## 5. VRChatへアップロードする
 
-アップロードには、[Trust Rank が New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Unity の VRChat SDK で `Avatar Creator Status` が `Not yet allowed` なら、外観確認まで進め、許可されてからアップロードします。
+アップロードには、[Trust Rank が New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Unity の VRChat SDK で `Avatar Creator Status` が `Not yet allowed` なら、許可されるまでは以下の試着まで進められます。
+
+Windowsで試着するには、Unityの `Assets/KaihenFactory/Prefabs` に生成されたPrefabをシーンに置き、VRChat SDKの `Builder` で [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。VRChatの `Avatars` → `SDK Test Avatars` で着替えられます。試着中の姿は自分にだけ見えます。
 
 GUIの「改変・アップロード状況」で `アップロード待ち`（4アングルQA合格または確認承認済み）を確認したうえで、UnityからSDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
 
