@@ -7,7 +7,11 @@ with used_pairs as (
         max(coalesce(nullif(r.fit_mode, ''), 'native')) as used_fit_mode,
         max(r.source_character) as used_source_character,
         max(r.target_character) as used_target_character,
-        max(r.profile_id) as used_profile_id
+        max(r.profile_id) as used_profile_id,
+        case when bool_or(u.state in ('upload_confirmed_cau', 'upload_confirmed_manual'))
+             then '過去にアップロード確認済み'
+             else '過去に改変済み・アップロード未確認'
+        end as used_evidence
     from {{ ref('stg_local__requests') }} r
     join {{ ref('mart_uploads') }} u using (selection_id),
          unnest(r.items) as t(item)
@@ -136,7 +140,7 @@ listed as (
         c.relation_scope,
         case when used.item_product_key is not null then 'prior_upload_verified' else c.evidence_type end as evidence_type,
         case
-            when used.item_product_key is not null then '過去実績・商品記載の一致（適合確定）'
+            when used.item_product_key is not null then '商品記載あり・' || used.used_evidence
             when c.evidence_type = 'verified_listing_match' then 'VRCatalogue公開データ: 商品掲載との一致確認（Unity適用未確認）'
             when c.evidence_type = 'public_knowledge_note' then '公開知見ノート: 商品ID単位の参考対応（Prefab適用未実証）'
             else c.evidence_type || '（公開参考・Prefab適用未実証）'
@@ -189,7 +193,7 @@ used_unlisted as (
         i.product_key as item_product_key,
         'local_request' as relation_scope,
         'prior_upload_verified' as evidence_type,
-        '過去実績: ローカル改変・Upload履歴で確認済み' as evidence,
+        used.used_evidence as evidence,
         'local_history' as evidence_source,
         cast(null as varchar) as source_record_url,
         cast(null as varchar) as source_revision,
