@@ -60,7 +60,7 @@ PowerShellを開き、以下をまとめてコピーして実行します。必�
 初回だけ、次の準備を行います。
 
 - [BOOTH Library Manager](https://booth.pm/announcements/893)を導入し、ログインして保存先を設定します。
-- [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。
+- [Unity 2022.3.22f1](https://unity.com/releases/editor/whats-new/2022.3.22f1)をUnity Hubから導入し、ライセンスを有効にします。 Quest用のアバターを作るなら `Android Build Support`、iOS用なら `iOS Build Support` を同じUnity版に追加します。[VRChat公式のUnity導入手順](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)を参照してください。
 - VPM依存は[unity/package.json](unity/package.json)を正本とし、管理対象のUnityプロジェクトで[vrc-get](https://github.com/vrc-get/vrc-get#commands)により指定版へ揃えます。Unityを閉じて起動してください。管理外のプロジェクトはVPMで準備してください。
 
 GUIでBOOTH Library Managerの保存先を指定すると自動同期します。作業データの親フォルダは自動設定されます。Unity・DB・Vaultは同じ場所に並びます（既定の作業名の場合）：
@@ -116,6 +116,7 @@ GUIの「改変・アップロード状況」で4アングルプレビュー（�
 ## 7. 困ったとき
 
 - 商品一覧が更新されない：「再同期」を押します。
+- Quest・iOS向けの改変がBuild Support不足で止まった：初回導入の該当モジュールを追加します。設定済みなら `mise run check-setup` の `platform_support` で対象が `true` になったことを確認し、改変を再開します。
 - 外観要確認になった：「改変・アップロード状況」の4アングルプレビューと検査メッセージを確認し、問題なければ「外観OK（確認済み）」、要調整なら選択し直して再生成します。
 - 改変に失敗した：「問題と対処」や `.kaihenfactory/logs/<attempt_id>/` を確認し、解消後に「保存済みの改変を再開」を押します。
 - 視覚確認後にCLIで承認する場合：`mise run approve-avatar-visual <selection_id>`。
