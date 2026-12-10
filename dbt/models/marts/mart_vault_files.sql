@@ -684,7 +684,7 @@ select
             ' | `' || coalesce(nullif(c.compatibility_label, ''), '未確認') || '`' ||
             ' | `' || coalesce(nullif(c.fit_mode, ''), 'native') || '`' ||
             case when c.fit_mode = 'mochifitter' then
-                case when coalesce(c.mochifitter_profiles_owned, false) then ' (所持/利用可)'
+                case when coalesce(c.mochifitter_profiles_owned, false) then ' (設定候補あり・Unity未確認)'
                      when coalesce(c.source_profile_free, false) and coalesce(c.target_profile_free, false) then ' (無料プロファイル有)'
                      else ' (プロファイル要確認)' end
             else '' end ||
