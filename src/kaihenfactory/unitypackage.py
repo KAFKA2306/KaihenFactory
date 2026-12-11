@@ -1,4 +1,5 @@
 """Select a prefab and its in-package GUID dependencies without overwriting Assets."""
+import gzip
 import hashlib
 import json
 import os
@@ -632,18 +633,25 @@ def member_hash(tf, member):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def _open_verified_archive(stack, package, expected):
-    """Read and index the exact selected archive without changing its contents."""
+def _open_verified_archive(stack, package, expected, scratch_dir):
+    """Verify the source, then decompress once for random dependency reads."""
     stream = stack.enter_context(package.open("rb"))
     before = os.fstat(stream.fileno())
     if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
         return None
     stream.seek(0)
-    tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+    raw = stack.enter_context(tempfile.TemporaryFile(dir=scratch_dir))
+    with gzip.GzipFile(fileobj=stream, mode="rb") as compressed:
+        shutil.copyfileobj(compressed, raw, length=1024 * 1024)
+    after = os.fstat(stream.fileno())
+    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+        raise ValueError("Package changed during decompression")
+    raw.seek(0)
+    tf = stack.enter_context(tarfile.open(fileobj=raw, mode="r:"))
     return stream, before, tf, inspect_archive(tf)
 
 
-def _open_selected_packages(booth, stack, package_specs):
+def _open_selected_packages(booth, stack, package_specs, scratch_dir):
     """Open package archives once, verify SHA-256, and detect GUID/path conflicts."""
     archives, entries, archive_paths, entry_sources = {}, {}, {}, {}
     mochifitter_sources = set()
@@ -655,7 +663,7 @@ def _open_selected_packages(booth, stack, package_specs):
             if expected != original_expected:
                 raise ValueError("Different package versions selected")
             continue
-        opened = _open_verified_archive(stack, package, expected)
+        opened = _open_verified_archive(stack, package, expected, scratch_dir)
         if opened is None:
             raise ValueError("Selected BOOTH package changed; refresh and reselect")
         stream, before, tf, (items, local_paths, prefabs) = opened
@@ -688,7 +696,7 @@ def _open_selected_packages(booth, stack, package_specs):
 
 
 def _make_dependency_resolver(
-    booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+    booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies, scratch_dir
 ):
     product_roots = {package.relative_to(booth).parts[0] for package in archives}
     supplemental = {}
@@ -705,7 +713,7 @@ def _make_dependency_resolver(
             if package in archives and package not in supplemental:
                 continue
             if package not in supplemental:
-                opened = _open_verified_archive(stack, package, expected)
+                opened = _open_verified_archive(stack, package, expected, scratch_dir)
                 if opened is None:
                     raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
                 stream, before, tf, (items, paths, prefabs) = opened
@@ -811,7 +819,7 @@ def import_prefabs(
         )
     with ExitStack() as stack:
         archives, entries, archive_paths, entry_sources, mochifitter_sources = _open_selected_packages(
-            booth, stack, [(filename, expected) for filename, _, expected in selections]
+            booth, stack, [(filename, expected) for filename, _, expected in selections], data
         )
         selected = set()
         for filename, guid, _ in selections:
@@ -822,7 +830,7 @@ def import_prefabs(
                 raise ValueError("Selected GUID is not a prefab in its package")
             selected.add(guid)
         resolve_missing = _make_dependency_resolver(
-            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies, data
         )
         return import_archives(
             unity,
@@ -860,7 +868,7 @@ def import_mochifitter_packages(
         )
     with ExitStack() as stack:
         archives, entries, archive_paths, entry_sources, mochifitter_sources = _open_selected_packages(
-            booth, stack, package_specs
+            booth, stack, package_specs, data
         )
         for filename, _ in package_specs:
             pkg_source = package_path(booth, filename).relative_to(booth).as_posix()
@@ -879,7 +887,7 @@ def import_mochifitter_packages(
         if not selected:
             return []
         resolve_missing = _make_dependency_resolver(
-            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies
+            booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies, data
         )
         return import_archives(
             unity,
@@ -1251,7 +1259,7 @@ def import_archives(
 
 
 @contextmanager
-def stage_prefab_inspection_closures(booth, unity, items):
+def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
     """Temporarily stage unimported non-script prefab closures with strict ownership tracking."""
     if not items:
         yield {}
@@ -1360,10 +1368,10 @@ def stage_prefab_inspection_closures(booth, unity, items):
                     "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
                     "  assetBundleName: \n  assetBundleVariant: \n"
                 ).encode("utf-8"))
-        with ExitStack() as stack:
-            for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
+        for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
+            with ExitStack() as stack:
                 pkg_file = package_path(booth, pkg_source)
-                opened = _open_verified_archive(stack, pkg_file, expected)
+                opened = _open_verified_archive(stack, pkg_file, expected, scratch_dir)
                 if opened is None:
                     continue
                 _, _, tf, (entries, _, prefabs) = opened
