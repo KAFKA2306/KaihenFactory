@@ -1825,20 +1825,33 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     convertible_item_count, priority_score, priority_reason
                     from main.mart_mochifitter_free_targets
                     order by priority_score desc, avatar_name, profile_id"""),
-                ("outfit_suggestions", """select avatar_product_key, item_product_key,
-                    bool_or(used_before) as used_before, count(*) as prefab_count,
-                    min(case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as tier_rank,
-                    arg_min(compatibility_tier, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as compatibility_tier,
-                    arg_min(compatibility_label, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as compatibility_label,
-                    arg_min(fit_mode, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as fit_mode,
-                    arg_min(source_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as source_character,
-                    arg_min(target_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as target_character,
-                    arg_min(profile_id, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as profile_id,
-                    arg_min(evidence, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 when 'convertible' then 2 else 3 end) as evidence,
-                    bool_or(coalesce(mochifitter_profiles_owned, false)) as mochifitter_profiles_owned,
-                    bool_or(coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) as mochifitter_profiles_free
-                    from main.mart_combinations group by avatar_product_key, item_product_key
-                    order by avatar_product_key, tier_rank, used_before desc, item_product_key"""),
+                ("outfit_suggestion_cards", """with ranked as (
+                    select *, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1
+                                                       when 'convertible' then 2 else 3 end as tier_rank,
+                        bool_or(used_before) over (partition by avatar_product_key, item_product_key) as ever_used
+                    from main.mart_combinations
+                    qualify dense_rank() over (
+                        partition by avatar_product_key, item_product_key order by tier_rank
+                    ) = 1
+                ), cards as (
+                    select avatar_product_key, item_product_key, tier_rank, compatibility_tier,
+                        min(compatibility_label) as compatibility_label,
+                        list(distinct struct_pack(
+                            fit_mode := fit_mode, source_character := source_character,
+                            target_character := target_character, profile_id := profile_id,
+                            prefab := struct_pack(guid := item_prefab_guid, source := item_package_source,
+                                                  sha256 := item_package_sha256),
+                            profiles_owned := coalesce(mochifitter_profiles_owned, false),
+                            profiles_free := coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
+                        )) as routes,
+                        min(evidence) as evidence
+                    from ranked where not ever_used
+                    group by all
+                )
+                select * exclude (routes),
+                    case when len(routes) = 1 then routes[1] end as route
+                from cards
+                order by avatar_product_key, tier_rank, item_product_key"""),
                 ("free_booth_candidates", """select product_id, title, category, selection_role,
                     discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
                     matched_avatar_keys, matched_avatar_names, matched_count
