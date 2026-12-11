@@ -8,7 +8,7 @@ PYTHONIOENCODING = "utf-8"
 
 [vars]
 uv_run = "uv run --python 3.12 --no-project"
-dbt_dependency = '--with "dbt-duckdb>=1.9,<2" --with "dbt-core>=1.9,<1.12"'
+dbt_dependency = '--with "dbt-duckdb>=1.9,<2" --with "dbt-core>=1.9,<1.12" --with "semver==3.0.4"'
 cli = "python src/kaihenfactory/kaihen.py"
 
 [tasks.setup]
