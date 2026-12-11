@@ -190,18 +190,26 @@ fn is_safe_https_url(url: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.contains('.') && !rest.contains(char::is_whitespace))
 }
 
-fn update_profile_pair(existing: &str, is_source: bool, new_id: &str) -> String {
-    let trimmed = existing.trim();
-    if let Some((left, right)) = trimmed.split_once("->") {
-        if is_source {
-            format!("{new_id}->{}", right.trim())
-        } else {
-            format!("{}->{new_id}", left.trim())
-        }
-    } else if is_source || trimmed.is_empty() {
-        new_id.to_owned()
+fn update_profile_pair(existing: &str, is_source: bool, new_id: &str, profiles: &[Value]) -> String {
+    let existing = existing.trim();
+    let (source, target) = existing.split_once("->").map_or_else(
+        || {
+            // Legacy single IDs follow the same direction rule as the CLI resolver.
+            let direction = profiles.iter()
+                .find(|p| p["profile_id"].as_str().map(str::trim) == Some(existing))
+                .map(|p| (p["reverse"].as_bool() == Some(true), p["forward"].as_bool() == Some(true)));
+            match direction {
+                Some((true, false)) => (existing, ""),
+                Some((false, true)) => ("", existing),
+                _ => (existing, existing),
+            }
+        },
+        |(source, target)| (source.trim(), target.trim()),
+    );
+    if is_source {
+        format!("{new_id}->{target}")
     } else {
-        format!("{trimmed}->{new_id}")
+        format!("{source}->{new_id}")
     }
 }
 
@@ -3213,7 +3221,7 @@ impl eframe::App for App {
                                         });
                                         ui.horizontal(|ui| {
                                             ui.label(egui::RichText::new("Profile ID").small());
-                                            if ui.add(egui::TextEdit::singleline(&mut fit.profile_id).hint_text("任意（例: src_id->dst_id）").desired_width(f32::INFINITY)).changed() {
+                                            if ui.add(egui::TextEdit::singleline(&mut fit.profile_id).hint_text("任意（元ID->先ID、片側は空欄可）").desired_width(f32::INFINITY)).changed() {
                                                 fit_changed = true;
                                                 self.compatible = false;
                                             }
@@ -3247,7 +3255,7 @@ impl eframe::App for App {
                                                         .on_hover_text(format!("{avn} / Profile {pid} ({owned_str})"))
                                                         .clicked()
                                                     {
-                                                        fit.profile_id = update_profile_pair(&fit.profile_id, is_source, pid);
+                                                        fit.profile_id = update_profile_pair(&fit.profile_id, is_source, pid, &self.catalog.mochifitter_profiles);
                                                         if let Some(ck) = mp["avatar_name_key"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                                                             if is_source {
                                                                 fit.source_character = ck.to_owned();
@@ -4945,10 +4953,24 @@ mod tests {
         assert!(is_safe_https_url("https://docs.google.com/spreadsheets/d/abc"));
         assert!(!is_safe_https_url("http://docs.google.com/spreadsheets/d/abc"));
         assert!(!is_safe_https_url("https://bad host/file"));
-        assert_eq!(update_profile_pair("", true, "195"), "195");
-        assert_eq!(update_profile_pair("195", false, "368"), "195->368");
-        assert_eq!(update_profile_pair("195->368", true, "196"), "196->368");
-        assert_eq!(update_profile_pair("195->368", false, "315"), "195->315");
+        let profiles = [
+            json!({"profile_id": "195", "reverse": true, "forward": false}),
+            json!({"profile_id": "368", "reverse": false, "forward": true}),
+            json!({"profile_id": "700", "reverse": true, "forward": true}),
+        ];
+        let choose = |existing, source, id| update_profile_pair(existing, source, id, &profiles);
+        let source_first = choose("", true, "195");
+        let target_first = choose("", false, "368");
+        assert_eq!(source_first, "195->");
+        assert_eq!(target_first, "->368");
+        assert_eq!(choose(&source_first, false, "368"), "195->368");
+        assert_eq!(choose(&target_first, true, "195"), "195->368");
+        assert_eq!(choose(&target_first, false, "315"), "->315");
+        assert_eq!(choose("195->368", true, "196"), "196->368");
+        assert_eq!(choose("195->368", false, "315"), "195->315");
+        assert_eq!(choose("195", false, "368"), "195->368");
+        assert_eq!(choose("368", true, "195"), "195->368");
+        assert_eq!(choose("700", false, "368"), "700->368");
     }
 
     #[test]
