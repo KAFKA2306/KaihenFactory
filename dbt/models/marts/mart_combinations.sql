@@ -1,22 +1,36 @@
-with used_pairs as (
+with used_history as (
     select
         r.avatar_product_key,
         item.product_key as item_product_key,
-        min(nullif(r.avatar_prefab_guid, '')) as used_avatar_prefab_guid,
-        min(nullif(item.prefab_guid, '')) as used_item_prefab_guid,
-        max(coalesce(nullif(r.fit_mode, ''), 'native')) as used_fit_mode,
-        max(r.source_character) as used_source_character,
-        max(r.target_character) as used_target_character,
-        max(r.profile_id) as used_profile_id,
-        case when bool_or(u.state in ('upload_confirmed_cau', 'upload_confirmed_manual'))
-             then '過去にアップロード確認済み'
-             else '過去に改変済み・アップロード未確認'
-        end as used_evidence
+        nullif(r.avatar_prefab_guid, '') as used_avatar_prefab_guid,
+        nullif(item.prefab_guid, '') as used_item_prefab_guid,
+        r.selection_id,
+        r.saved_at_ns,
+        u.state in ('upload_confirmed_cau', 'upload_confirmed_manual') as upload_confirmed,
+        list_contains([nullif(x.fit_mode, '') is not null for x in r.items], true) as has_item_modes,
+        coalesce(nullif(lower(trim(case when has_item_modes then item.fit_mode else r.fit_mode end)), ''), 'native') as used_fit_mode,
+        case when has_item_modes then item.source_character else r.source_character end as source_character,
+        case when has_item_modes then item.target_character else r.target_character end as target_character,
+        case when has_item_modes then item.profile_id else r.profile_id end as profile_id
     from {{ ref('stg_local__requests') }} r
     join {{ ref('mart_uploads') }} u using (selection_id),
          unnest(r.items) as t(item)
     where u.state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual', 'upload_review_required')
-    group by r.avatar_product_key, item.product_key
+),
+used_pairs as (
+    select avatar_product_key, item_product_key, used_avatar_prefab_guid, used_item_prefab_guid, used_fit_mode,
+        case when used_fit_mode = 'mochifitter' then nullif(trim(source_character), '') end as used_source_character,
+        case when used_fit_mode = 'mochifitter' then nullif(trim(target_character), '') end as used_target_character,
+        case when used_fit_mode = 'mochifitter' then nullif(trim(profile_id), '') end as used_profile_id,
+        case when upload_confirmed then '過去にアップロード確認済み'
+             else '過去に改変済み・アップロード未確認'
+        end as used_evidence
+    from used_history
+    qualify row_number() over (
+        partition by avatar_product_key, item_product_key
+        order by upload_confirmed desc, saved_at_ns desc nulls last, selection_id desc,
+            used_item_prefab_guid, used_fit_mode, source_character, target_character, profile_id
+    ) = 1
 ),
 owned_products as (
     select distinct product_id
@@ -178,6 +192,7 @@ listed as (
     cross join unnest(pkg.prefabs) as f(prefab)
     left join used_pairs used
       on used.avatar_product_key = a.product_key and used.item_product_key = i.product_key
+     and (used.used_item_prefab_guid is null or lower(prefab.guid) = lower(used.used_item_prefab_guid))
     where starts_with(a.product_key, 'local:') and a.saved is true and a.selection_role = 'avatar'
       and starts_with(i.product_key, 'local:') and i.saved is true
       and i.selection_role in ('clothing', 'hair', 'accessory', 'item')
