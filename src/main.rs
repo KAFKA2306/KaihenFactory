@@ -1008,6 +1008,20 @@ struct ItemFitDraft {
     profile_id: String,
 }
 
+impl ItemFitDraft {
+    fn missing_conversion_characters(&self) -> Option<&'static str> {
+        if self.fit_mode != FitMode::MochiFitter {
+            return None;
+        }
+        match (self.source_character.trim().is_empty(), self.target_character.trim().is_empty()) {
+            (true, true) => Some("変換元と変換先"),
+            (true, false) => Some("変換元"),
+            (false, true) => Some("変換先"),
+            (false, false) => None,
+        }
+    }
+}
+
 fn resolve_restored_item_fit(
     item: &Value,
     has_per_item_fit: bool,
@@ -2359,7 +2373,7 @@ impl App {
             let fit = self.effective_item_fit(key);
             if fit.fit_mode == FitMode::MochiFitter {
                 any_mf = true;
-                if fit.source_character.trim().is_empty() || fit.target_character.trim().is_empty() {
+                if fit.missing_conversion_characters().is_some() {
                     return None;
                 }
             }
@@ -3323,6 +3337,13 @@ impl eframe::App for App {
                                         }
                                     }
                                 });
+                            if let Some(missing) = fit.missing_conversion_characters() {
+                                ui.label(
+                                    egui::RichText::new(format!("{name}：{missing}が未選択です。上の「アイテム詳細設定」で指定してください。"))
+                                        .small()
+                                        .color(theme::WARNING_FG),
+                                );
+                            }
                             if fit_changed || self.item_fits.contains_key(&key) {
                                 self.item_fits.insert(key.clone(), fit);
                             }
@@ -4992,6 +5013,38 @@ mod tests {
         assert!(serialize_modifications("../escape", false, 0.0, &[]).is_err());
         assert!(serialize_modifications("", true, 5.0, &[]).is_err());
         assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
+    }
+
+    #[test]
+    fn mixed_outfit_explains_missing_conversion_characters_before_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        app.ready = true;
+        app.avatar = Some("avatar".into());
+        app.items = vec!["native".into(), "converted".into()];
+        for key in ["avatar", "native", "converted"] {
+            app.selections.insert(key.into(), SelectedPrefab { guid: key.into(), package: None });
+        }
+        app.compatible = true;
+        for (source, target, missing) in [
+            (" ", "", Some("変換元と変換先")),
+            ("", "inaba", Some("変換元")),
+            ("shinano", " ", Some("変換先")),
+            ("shinano", "inaba", None),
+        ] {
+            let draft = ItemFitDraft {
+                fit_mode: FitMode::MochiFitter,
+                source_character: source.into(),
+                target_character: target.into(),
+                ..Default::default()
+            };
+            assert_eq!(draft.missing_conversion_characters(), missing);
+            app.item_fits.insert("converted".into(), draft);
+            assert_eq!(app.selection_source(), missing.is_none().then_some("mochifitter"));
+        }
+        assert_eq!(ItemFitDraft::default().missing_conversion_characters(), None);
+        assert_eq!(app.effective_item_fit("native").fit_mode, FitMode::Native);
     }
 
     #[test]
