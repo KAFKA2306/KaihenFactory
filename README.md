@@ -99,6 +99,18 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 2. 衣装ごとの「アイテム詳細設定」で「通常適用」（Modular Avatar）か「MochiFitter変換」を選びます。変換する場合、表示された候補から衣装がもともと対応するアバターの「元PF」と、着せたいアバターの「先PF」を選べます。元は逆方向、先は順方向の設定が必要です。[MochiFitter公式ガイド](https://mochifitter-guide.mochimochiomochi310.workers.dev/#順方向と逆方向)で足りない向きを確認できます。候補に出るだけでは変換できるとは限りません。Windows・Quest・iOSから対象を選びます。新規登録は非公開、既存更新は台帳で成功確認済みの同一アバターにのみ許可されます。Unityを閉じ、今すぐ実行するなら上部の「選択を改変」、別のコーデも続けて選ぶなら「改変を予約」を押します。
 3. BatchmodeでPrefab Variant・CAU設定とあわせて 0-token 視覚・フィット QA（4アングル描画、未結合ボーン、Error Shader、接地・分離、被覆・Shrink漏れ検査）を実行します。重大異常はCAU登録前に停止・復元し、確認が必要な場合は4アングル画像付きで「外観要確認」に保留します（「外観OK（確認済み）」または `mise run approve-avatar-visual <selection_id>` で承認可）。
 
+### 自然言語で既存コーデの改変案を作る（任意）
+
+検査済みの改変元Prefabを使った採用済みコーデに対し、ローカルOpenAI互換APIで顔のBlendShape・Rendererの表示切り替え・単一マテリアルの色を提案できます。衣装選択・変換経路は元コーデを保持します。ローカルモデルを自分で起動し、実際のポート・モデル名を設定してください。
+
+```powershell
+$env:KAIHEN_LOCAL_LLM_URL = "http://127.0.0.1:1234/v1"
+$env:KAIHEN_LOCAL_LLM_MODEL = "実際のモデル名"
+mise run propose-edit "保存済みコーデのselection_id" "目を少し丸くして"
+```
+
+selection_idは改変予約の保存メッセージまたはローカルの `.kaihenfactory/requests/` にあります。GUIを再同期し、「改変候補へ読み込む」から対象と値を確認して通常の改変予約へ進めます。元コーデやアップロード先を変更せず、新規非公開の提案として保存します。対象が曖昧・未検査の場合やモデル応答が不正な場合は停止します。外部API・プロキシ・リダイレクト、AIによる任意コード実行・直接書き込み・Uploadは使いません。このコマンド自体はUnityを起動しません。通常の同期と提案は引き続き0トークンです。
+
 ## 5. VRChatへアップロードする
 
 SDKの `Avatar Creator Status` が `Not yet allowed` なら、`アップロード待ち` でも、できるのは下の試着までです。アップロードには [New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Steam・Meta・Picoなどのプラットフォームアカウントで遊んでいる場合は、先に[公式のアカウント移行手順](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)を確認してください。

@@ -2130,9 +2130,7 @@ impl App {
                     "material_color" => {
                         let mut d = OverrideDraft::new(OverrideKind::MaterialColor);
                         d.target_path = target_path;
-                        if !ov_name.is_empty() {
-                            d.name = ov_name;
-                        }
+                        d.name = ov_name;
                         if let Some(rgba) = ov["rgba"].as_array().filter(|a| a.len() == 4) {
                             for i in 0..4 {
                                 let c = rgba[i].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
@@ -2311,7 +2309,7 @@ impl App {
     }
 
     fn apply_proposal(&mut self, row: &Value) -> Result<String, String> {
-        self.restore_selection_from_request(row, false, true, true)
+        self.restore_selection_from_request(row, row["origin"].as_str() == Some("natural_language"), true, true)
     }
 
     fn reject_proposal(&mut self, row: &Value) -> Result<(), String> {
