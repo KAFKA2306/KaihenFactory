@@ -477,12 +477,15 @@ def scan_unity_assets(unity, previous_assets_path=None):
             asset_sha256 = None
             if not asset_is_dir:
                 asset_file = Path(asset_entry.path)
-                asset_sha256 = hash_file(asset_file).hex()
                 if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
                     payload = asset_file.read_bytes()
+                    asset_sha256 = hashlib.sha256(payload).hexdigest()
                     if payload.startswith(b"%YAML"):
                         deps |= references(payload) - {guid}
                         scripts |= script_references(payload)
+                    del payload
+                else:
+                    asset_sha256 = hash_file(asset_file).hex()
             row = {
                 "guid": guid,
                 "asset_path": rel_asset,
