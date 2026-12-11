@@ -4597,21 +4597,18 @@ impl eframe::App for App {
                             );
                             if let Some(chosen) = add {
                                 self.items.push(chosen.key.clone());
-                                if chosen.fit_mode == "mochifitter" {
-                                    self.item_fits.insert(
-                                        chosen.key,
-                                        ItemFitDraft {
-                                            fit_mode: FitMode::MochiFitter,
-                                            source_character: chosen.source_character,
-                                            target_character: chosen.target_character,
-                                            profile_id: chosen.profile_id,
-                                        },
-                                    );
-                                    self.compatible = chosen.profiles_owned;
+                                let fit = if chosen.fit_mode == "mochifitter" {
+                                    ItemFitDraft {
+                                        fit_mode: FitMode::MochiFitter,
+                                        source_character: chosen.source_character,
+                                        target_character: chosen.target_character,
+                                        profile_id: chosen.profile_id,
+                                    }
                                 } else {
-                                    self.item_fits.insert(chosen.key, ItemFitDraft::default());
-                                    self.compatible = false;
-                                }
+                                    ItemFitDraft::default()
+                                };
+                                self.item_fits.insert(chosen.key, fit);
+                                self.compatible = false;
                             }
                         }
                     });
