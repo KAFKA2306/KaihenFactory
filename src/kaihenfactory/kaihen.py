@@ -4200,23 +4200,45 @@ def run_propose(booth, unity, data, db_dir, target):
             }
             for r in prod_rows
         }
-        combos = db.execute("""
-            select avatar_product_key, item_product_key,
-                   arg_min(compatibility_tier, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as tier,
-                   arg_min(fit_mode, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as fit_mode,
-                   arg_min(source_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as source_char,
-                   arg_min(target_character, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as target_char,
-                   arg_min(profile_id, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as profile_id,
-                   arg_min(item_package_source, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_pkg_src,
-                   arg_min(item_package_sha256, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_pkg_sha,
-                   arg_min(item_prefab_guid, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end) as item_guid,
-                   bool_or(coalesce(mochifitter_profiles_owned, false)) as mf_owned,
-                   bool_or(coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) as mf_free
+        candidate_rows = db.execute("""
+            select distinct avatar_product_key, item_product_key, compatibility_tier, fit_mode,
+                   source_character, target_character, profile_id,
+                   item_package_source, item_package_sha256, item_prefab_guid,
+                   coalesce(mochifitter_profiles_owned, false),
+                   coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
             from main.mart_combinations
             where used_before is false and compatibility_tier in ('listed', 'convertible')
-            group by avatar_product_key, item_product_key
+            qualify dense_rank() over (
+                partition by avatar_product_key, item_product_key
+                order by case compatibility_tier when 'listed' then 1 else 2 end
+            ) = 1
             order by avatar_product_key, item_product_key
         """).fetchall()
+
+    from itertools import groupby
+
+    combos = []
+    needs_choice = 0
+    for (_, item_key), group in groupby(candidate_rows, key=lambda row: row[:2]):
+        rows = list(group)
+        if len(rows) > 1:
+            item = products_by_key.get(item_key, {})
+            # Reuse a proven binding, never a guessed package or row order.
+            prefab = item.get("previous_item") or item.get("single_prefab")
+            if prefab:
+                binding = (prefab.get("source"), prefab.get("sha256"), prefab.get("guid"))
+                if all(binding):
+                    rows = [row for row in rows if row[7:10] == binding]
+        if len(rows) != 1:
+            needs_choice += 1
+            continue
+        row = rows[0]
+        fit_mode = row[3]
+        if (not all(row[7:10]) or fit_mode not in ("native", "mochifitter")
+                or (fit_mode == "mochifitter" and not all(row[4:7]))):
+            needs_choice += 1
+            continue
+        combos.append(row)
 
     owned_signature = digest(json.dumps({
         "owned": sorted(products_by_key.keys()),
@@ -4342,9 +4364,11 @@ def run_propose(booth, unity, data, db_dir, target):
             payload["profile_id"] = cand["profile_id"]
         save(safe(requests_dir, prop_id + ".json"), payload)
         written += 1
-    if written == 0:
+    if needs_choice:
+        print(f"自動提案を見送り: {needs_choice}組。候補が複数か、変換情報が不足しています。衣装と変換設定を手動で選んでください。", flush=True)
+    if written == 0 and not needs_choice:
         print(f"noop: {len(active_proposed)} active proposal(s) already up to date", flush=True)
-    else:
+    elif written:
         print(f"generated: {written} proposal(s)", flush=True)
     return written, public_inputs
 
