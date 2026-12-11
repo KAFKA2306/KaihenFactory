@@ -1877,10 +1877,6 @@ namespace KaihenFactory {
             @"(^|[^a-z0-9])(cloth|clothes|clothing|costume|dress|wear|outerwear|underwear|inner|bra|brassiere|panties|panty|under|bikini|swimsuit|swimwear|shirt|blouse|top|tops|skirt|pants|buggypants|hakama|trousers|shorts|shoe|shoes|boot|boots|sneakers|sandal|sandals|heel|heels|sock|socks|sox|stocking|stockings|tights|garter|glove|gloves|globes|armwarmer|legwarmer|jacket|coat|hoodie|parka|cardigan|bolero|sweater|apron|onepiece|pajama|pajamas|lingerie|uniform|sailor|blazer|vest|collar|tie|necktie|bowtie|choker|ribbon|bow|hat|cap|beret|crown|hairpin|hairband|headband|headwear|clip|earring|flowerring|glasses|goggle|goggles|bag|pouch|belt|strap|frill|lace|cape|cloak|scarf|muffler|petticoat|camisole|acc|acce|accessory|kamikazari|kazari|fukukazari|furappe|frappe|corset|overalls|kimono|yukata|maid)([^a-z0-9]|$)|buggypants|outerwear|brassiere|sneakers|kamikazari|fukukazari|衣装|服|下着|ブラ|パンツ|スカート|シャツ|靴下|靴|ブーツ|帽子|リボン|装飾|アクセ|チョーカー|袴|髪飾り",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        static readonly Regex ModBaseCorePattern = new Regex(
-            @"(^|[^a-z0-9])(body|bodyall|skin|face|head|eye|eyes|lash|lashes|brow|brows|mouth|tongue|tooth|teeth|lip|lips|cheek|tear|sweat|blush|hair|hairs|ahoge|bang|bangs|kemomimi|mimi|ear|ears|humanear|horn|tail|sippo|shippo|wing|wings|halo|nail|fang)([^a-z0-9]|$)|素体|体|顔|目|髪|耳|尻尾|しっぽ",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
         static bool IsUnderAnyAttached(Transform tr, GameObject[] attachedItems) =>
             attachedItems != null && attachedItems.Any(it => it != null && tr.IsChildOf(it.transform));
 
@@ -1897,14 +1893,6 @@ namespace KaihenFactory {
         static bool IsLikelyClothingRenderer(string relPath, string leafName) {
             foreach (var s in SplitCamelAndTokens(relPath + " " + leafName)) {
                 if (ModBaseClothPattern.IsMatch(s)) return true;
-            }
-            return false;
-        }
-
-        static bool IsLikelyCoreBodyRenderer(string relPath, string leafName) {
-            if (IsLikelyClothingRenderer(relPath, leafName)) return false;
-            foreach (var s in SplitCamelAndTokens(relPath + " " + leafName)) {
-                if (ModBaseCorePattern.IsMatch(s)) return true;
             }
             return false;
         }
