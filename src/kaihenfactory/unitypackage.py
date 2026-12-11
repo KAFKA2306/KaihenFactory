@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tarfile
 import tempfile
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from heapq import merge
+from itertools import chain
 
 GUID = re.compile(rb"\bguid:\s*([0-9a-fA-F]{32})\b")
 SCRIPT_GUID = re.compile(
@@ -259,49 +262,72 @@ def package_asset(unity, path):
 
 
 def _asset_pairs(unity, by_path=None):
-    """One validated walk for catalog indexing and import dependency lookup."""
-    seen_paths = set() if by_path is None else by_path.keys()
+    """Walk assets in casefolded path order, rejecting ambiguous paths and links."""
     scoped_roots = [
         ("assets", unity / "Assets"),
         ("packages", unity / "Packages"),
         *(("package_cache", root) for root in registry_package_roots(unity)),
     ]
-    for scope, root in scoped_roots:
-        if not root.is_dir() or not no_links(root):
-            raise ValueError("Missing or linked asset root")
-        stack = [root]
-        while stack:
-            current = stack.pop()
-            entries = []
-            with os.scandir(current) as it:
-                for entry in it:
-                    st = entry.stat(follow_symlinks=False)
-                    if _entry_is_link(entry, st):
-                        raise ValueError("Linked asset path")
-                    entries.append((entry, st, entry.is_dir(follow_symlinks=False)))
-            by_name = {entry.name: (entry, st, is_dir) for entry, st, is_dir in entries}
-            for entry, st, is_dir in entries:
-                rel = Path(entry.path).relative_to(unity).as_posix()
-                key = rel.casefold()
-                if key in seen_paths:
+    scoped_roots.sort(key=lambda pair: pair[1].as_posix().casefold() + "/")
+    root_keys = [root.as_posix().casefold() for _, root in scoped_roots]
+    overlapping = len(set(root_keys)) != len(root_keys)
+    seen_paths = set() if overlapping and by_path is None else None
+
+    def actions(scope, root):
+        entries, names = {}, set()
+        with os.scandir(root) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                if _entry_is_link(entry, st):
+                    raise ValueError("Linked asset path")
+                key = entry.name.casefold()
+                if key in names:
                     raise ValueError("Case-insensitive installed path collision")
-                if by_path is None:
-                    seen_paths.add(key)
-                else:
-                    by_path[key] = Path(entry.path)
-                if is_dir:
-                    stack.append(Path(entry.path))
-            for name, (meta_entry, meta_st, meta_is_dir) in sorted(by_name.items()):
-                if not name.endswith(".meta") or meta_is_dir:
-                    continue
+                names.add(key)
+                if by_path is not None or seen_paths is not None:
+                    path = Path(entry.path)
+                    rel = path.relative_to(unity).as_posix().casefold()
+                    index = by_path if by_path is not None else seen_paths
+                    if rel in index:
+                        raise ValueError("Case-insensitive installed path collision")
+                    if by_path is not None:
+                        by_path[rel] = path
+                    else:
+                        seen_paths.add(rel)
+                entries[entry.name] = (entry, st, stat.S_ISDIR(st.st_mode))
+        ordered = []
+        for name, (entry, st, is_dir) in entries.items():
+            if is_dir:
+                ordered.append((name.casefold() + "/", True, Path(entry.path)))
+            elif name.endswith(".meta"):
                 asset_name = name[:-5]
-                asset_info = by_name.get(asset_name)
-                asset_path_obj = current / asset_name
-                if asset_info is None:
+                asset = entries.get(asset_name)
+                if asset is None:
                     if scope in ("packages", "package_cache"):
                         continue
-                    raise ValueError("Orphan meta: " + asset_path_obj.relative_to(unity).as_posix())
-                yield scope, meta_entry, meta_st, *asset_info
+                    raise ValueError("Orphan meta: " + (root / asset_name).relative_to(unity).as_posix())
+                ordered.append((asset_name.casefold(), False, (scope, entry, st, *asset)))
+        ordered.sort(key=lambda item: item[0])
+        return iter(ordered)
+
+    def walk(scope, root):
+        if not root.is_dir() or not no_links(root):
+            raise ValueError("Missing or linked asset root")
+        stack = [actions(scope, root)]
+        while stack:
+            for _, is_dir, value in stack[-1]:
+                if is_dir:
+                    stack.append(actions(scope, value))
+                    break
+                yield value
+            else:
+                stack.pop()
+
+    walks = (walk(scope, root) for scope, root in scoped_roots)
+    if overlapping:
+        yield from merge(*walks, key=lambda pair: Path(pair[3].path).as_posix().casefold())
+    else:
+        yield from chain.from_iterable(walks)
 
 
 def installed(unity):
@@ -389,12 +415,9 @@ def classify_asset_type(relative_path, is_dir, importer_name):
 
 
 def _entry_is_link(entry, st):
-    if entry.is_symlink():
-        return True
-    attrs = getattr(st, "st_file_attributes", 0)
-    if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
-        return True
-    return not no_links(Path(entry.path))
+    return (stat.S_ISLNK(st.st_mode)
+            or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+            or (os.name == "nt" and entry.is_junction()))
 
 
 def _package_info_cache(unity):
@@ -426,86 +449,88 @@ def _package_info_cache(unity):
     return lookup
 
 
-def scan_unity_assets(unity, previous_assets_path=None):
-    """Incrementally index Unity project assets across Assets, Packages, and PackageCache."""
-    cached = {}
-    if previous_assets_path is not None and previous_assets_path.is_file():
+def _cached_asset_rows(path):
+    if path is not None and path.is_file():
         try:
-            with previous_assets_path.open(encoding="utf-8") as stream:
+            with path.open(encoding="utf-8") as stream:
                 for line in stream:
                     row = json.loads(line)
-                    key = row.get("asset_path")
-                    if isinstance(key, str):
-                        cached[key] = row
+                    if isinstance(row.get("asset_path"), str):
+                        yield row
         except (OSError, ValueError):
-            cached = {}
+            return
 
+
+def scan_unity_assets(unity, previous_assets_path=None):
+    """Merge the sorted prior catalog with the current validated asset walk."""
     pkg_lookup = _package_info_cache(unity)
     seen_guids = set()
-    rows = []
-    for scope, meta_entry, meta_st, asset_entry, asset_st, asset_is_dir in _asset_pairs(unity):
-        asset_path_obj = Path(asset_entry.path)
-        rel_asset = asset_path_obj.relative_to(unity).as_posix()
-        package_name, package_version = pkg_lookup(scope, rel_asset)
-        identity = [
-            asset_is_dir,
-            0 if asset_is_dir else asset_st.st_size,
-            0 if asset_is_dir else asset_st.st_mtime_ns,
-            meta_st.st_size,
-            meta_st.st_mtime_ns,
-        ]
-        prev = cached.get(rel_asset)
-        if (
-            prev is not None
-            and prev.get("identity") == identity
-            and prev.get("source_scope") == scope
-            and prev.get("package_name") == package_name
-            and prev.get("package_version") == package_version
-            and isinstance(prev.get("guid"), str)
-            and re.fullmatch(r"[0-9a-f]{32}", prev["guid"])
-        ):
-            row = prev
-        else:
-            meta_bytes = Path(meta_entry.path).read_bytes()
-            guid = meta_guid(meta_bytes)
-            try:
-                imp = importer(meta_bytes).decode("ascii")
-            except ValueError:
-                imp = "Unknown"
-            deps = references(meta_bytes) - {guid}
-            scripts = set()
-            asset_sha256 = None
-            if not asset_is_dir:
-                asset_file = Path(asset_entry.path)
-                if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
-                    payload = asset_file.read_bytes()
-                    asset_sha256 = hashlib.sha256(payload).hexdigest()
-                    if payload.startswith(b"%YAML"):
-                        deps |= references(payload) - {guid}
-                        scripts |= script_references(payload)
-                    del payload
-                else:
-                    asset_sha256 = hash_file(asset_file).hex()
-            row = {
-                "guid": guid,
-                "asset_path": rel_asset,
-                "asset_type": classify_asset_type(rel_asset, asset_is_dir, imp),
-                "importer": imp,
-                "source_scope": scope,
-                "package_name": package_name,
-                "package_version": package_version,
-                "asset_sha256": asset_sha256,
-                "dependency_guids": sorted(deps),
-                "script_guids": sorted(scripts),
-                "identity": identity,
-            }
-        guid = row["guid"]
-        if guid in seen_guids:
-            raise ValueError("Duplicate installed GUID: " + guid)
-        seen_guids.add(guid)
-        rows.append(row)
-    rows.sort(key=lambda item: (item["asset_path"].casefold(), item["guid"]))
-    return rows
+    with closing(_cached_asset_rows(previous_assets_path)) as prior:
+        prior_row = next(prior, None)
+        for scope, meta_entry, meta_st, asset_entry, asset_st, asset_is_dir in _asset_pairs(unity):
+            asset_path_obj = Path(asset_entry.path)
+            rel_asset = asset_path_obj.relative_to(unity).as_posix()
+            package_name, package_version = pkg_lookup(scope, rel_asset)
+            identity = [
+                asset_is_dir,
+                0 if asset_is_dir else asset_st.st_size,
+                0 if asset_is_dir else asset_st.st_mtime_ns,
+                meta_st.st_size,
+                meta_st.st_mtime_ns,
+            ]
+            key = rel_asset.casefold()
+            while prior_row is not None and prior_row["asset_path"].casefold() < key:
+                prior_row = next(prior, None)
+            prev = prior_row if prior_row is not None and prior_row["asset_path"] == rel_asset else None
+            if (
+                prev is not None
+                and prev.get("identity") == identity
+                and prev.get("source_scope") == scope
+                and prev.get("package_name") == package_name
+                and prev.get("package_version") == package_version
+                and isinstance(prev.get("guid"), str)
+                and re.fullmatch(r"[0-9a-f]{32}", prev["guid"])
+            ):
+                row = prev
+            else:
+                meta_bytes = Path(meta_entry.path).read_bytes()
+                guid = meta_guid(meta_bytes)
+                try:
+                    imp = importer(meta_bytes).decode("ascii")
+                except ValueError:
+                    imp = "Unknown"
+                deps = references(meta_bytes) - {guid}
+                scripts = set()
+                asset_sha256 = None
+                if not asset_is_dir:
+                    asset_file = Path(asset_entry.path)
+                    if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
+                        payload = asset_file.read_bytes()
+                        asset_sha256 = hashlib.sha256(payload).hexdigest()
+                        if payload.startswith(b"%YAML"):
+                            deps |= references(payload) - {guid}
+                            scripts |= script_references(payload)
+                        del payload
+                    else:
+                        asset_sha256 = hash_file(asset_file).hex()
+                row = {
+                    "guid": guid,
+                    "asset_path": rel_asset,
+                    "asset_type": classify_asset_type(rel_asset, asset_is_dir, imp),
+                    "importer": imp,
+                    "source_scope": scope,
+                    "package_name": package_name,
+                    "package_version": package_version,
+                    "asset_sha256": asset_sha256,
+                    "dependency_guids": sorted(deps),
+                    "script_guids": sorted(scripts),
+                    "identity": identity,
+                }
+            guid = row["guid"]
+            if guid in seen_guids:
+                raise ValueError("Duplicate installed GUID: " + guid)
+            seen_guids.add(guid)
+            yield row
 
 
 def read_member(tf, member, limit=16 * 1024 * 1024):
