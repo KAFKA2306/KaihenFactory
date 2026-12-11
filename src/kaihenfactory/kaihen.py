@@ -237,83 +237,138 @@ def booth_metadata():
 
 def product_rows(booth, sources):
     import tarfile
+    from contextlib import ExitStack
+
     metadata = booth_metadata()
     previous = safe(sources, "products.ndjson")
-    old, by_hash = {}, {}
-    if previous.exists():
-        with previous.open(encoding="utf-8") as stream:
-            for line in stream:
-                row = json.loads(line)
-                for package in row.get("packages") or []:
-                    old[(row["product_key"], package["package_path"])] = (
-                        package.get("identity"), package.get("sha256"))
-                    digest = package.get("sha256")
-                    prefabs = package.get("prefabs")
-                    if (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
-                            and isinstance(prefabs, list) and isinstance(package.get("assets"), list) and not package.get("inspection_error")
-                            and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
-                                    and "preview_png" in p and "role_hint" in p
-                                    and "has_mesh_hint" in p and "has_ma_or_vf_hint" in p
-                                    and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
-                                    for p in prefabs)):
-                        by_hash[digest] = (prefabs, package["assets"])
-    for folder in sorted(booth.iterdir()):
-        if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
-            continue
-        archives, saved = [], False
-        for directory, dirs, names in os.walk(folder, onerror=fail_walk):
-            root = Path(directory)
-            dirs[:] = sorted(d for d in dirs if no_links(root / d))
-            for name in sorted(names):
-                package = name.lower().endswith(".unitypackage")
-                if saved and not package:
-                    continue
-                path = root / name
-                if no_links(path) and path.is_file():
-                    saved = True
-                    if package:
-                        archives.append(path)
-        key = f"local:{folder.name}"
-        packages = []
-        product = {
-            "packages": packages,
-            "product_key": key, "booth_folder": folder.name,
-            "product_id": None, "name": folder.name, "product_type": None,
-            "image_uri": None,
-            **metadata.get(folder.name, {}),
-            "purchased": None, "saved": saved,
-            "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
-        }
-        for file in archives:
-            relative = file.relative_to(folder).as_posix()
-            stat = file.stat()
-            old_identity, old_digest = old.get((key, relative), (None, None))
-            identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
-            digest = old_digest if old_identity == identity else None
-            if not digest:
-                print(f"KAIHEN_PROGRESS: 新規・変更パッケージの解析: {file.name}", flush=True)
-                digest = hash_file(file).hex()
+
+    def cached_payload(package, digest):
+        prefabs, assets = package.get("prefabs"), package.get("assets")
+        if (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                and isinstance(prefabs, list) and isinstance(assets, list) and not package.get("inspection_error")
+                and all(isinstance(p.get("guid"), str) and re.fullmatch(r"[0-9a-f]{32}", p["guid"])
+                        and "preview_png" in p and "role_hint" in p
+                        and "has_mesh_hint" in p and "has_ma_or_vf_hint" in p
+                        and (not p["preview_png"] or safe(sources, f"previews/{digest}/{p['guid']}.png").is_file())
+                        for p in prefabs)):
+            return prefabs, assets
+        return None
+
+    with ExitStack() as stack:
+        prior = stack.enter_context(previous.open("rb")) if previous.exists() else None
+        rows = (json.loads(line) for line in prior) if prior is not None else iter(())
+        prior_row = next(rows, None)
+        offsets = None
+        random_access = None
+        new_offsets = {}
+        scratch = None
+
+        def lookup(digest):
+            nonlocal offsets, random_access
+            if digest in new_offsets:
+                scratch.seek(new_offsets[digest])
+                return json.loads(scratch.readline())
+            if prior is None:
+                return None
+            # Only moved/changed/new packages need a cross-product lookup.
+            if offsets is None:
+                offsets = {}
+                random_access = stack.enter_context(previous.open("rb"))
+                while True:
+                    pos = random_access.tell()
+                    line = random_access.readline()
+                    if not line:
+                        break
+                    for index, pkg in enumerate(json.loads(line).get("packages") or []):
+                        sha = pkg.get("sha256")
+                        if isinstance(sha, str):
+                            offsets.setdefault(sha, []).append((pos, index))
+            for pos, index in reversed(offsets.get(digest, ())):
+                random_access.seek(pos)
+                pkg = json.loads(random_access.readline())["packages"][index]
+                if (payload := cached_payload(pkg, digest)) is not None:
+                    return payload
+            return None
+
+        for folder in sorted(booth.iterdir()):
+            if not re.fullmatch(r"b[0-9]+", folder.name) or not no_links(folder) or not folder.is_dir():
+                continue
+            archives, saved = [], False
+            for directory, dirs, names in os.walk(folder, onerror=fail_walk):
+                root = Path(directory)
+                dirs[:] = sorted(d for d in dirs if no_links(root / d))
+                for name in sorted(names):
+                    package = name.lower().endswith(".unitypackage")
+                    if saved and not package:
+                        continue
+                    path = root / name
+                    if no_links(path) and path.is_file():
+                        saved = True
+                        if package:
+                            archives.append(path)
+            key = f"local:{folder.name}"
+            while prior_row is not None and prior_row["product_key"] < key:
+                prior_row = next(rows, None)
+            old = {p["package_path"]: p for p in prior_row.get("packages") or []} if (
+                prior_row is not None and prior_row["product_key"] == key
+            ) else {}
+            local_cache = {}
+            for pkg in old.values():
+                sha = pkg.get("sha256")
+                if (payload := cached_payload(pkg, sha)) is not None:
+                    local_cache[sha] = payload
+            packages = []
+            product = {
+                "packages": packages,
+                "product_key": key, "booth_folder": folder.name,
+                "product_id": None, "name": folder.name, "product_type": None,
+                "image_uri": None,
+                **metadata.get(folder.name, {}),
+                "purchased": None, "saved": saved,
+                "source": "BLM:registered_items/booth_items/sub_categories" if folder.name in metadata else folder.name,
+            }
+            for file in archives:
+                relative = file.relative_to(folder).as_posix()
+                stat = file.stat()
+                old_pkg = old.get(relative, {})
+                identity = [stat.st_size, stat.st_mtime_ns, stat.st_ino]
+                digest = old_pkg.get("sha256") if old_pkg.get("identity") == identity else None
+                if not digest:
+                    print(f"KAIHEN_PROGRESS: 新規・変更パッケージの解析: {file.name}", flush=True)
+                    digest = hash_file(file).hex()
+                    after = file.stat()
+                    if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
+                        raise RuntimeError("A package changed during extraction; retry")
+                cached = local_cache.get(digest)
+                if cached is None:
+                    cached = lookup(digest)
+                if cached is not None:
+                    (prefabs, assets), error = cached, None
+                else:
+                    try:
+                        assets = []
+                        prefabs, error = list_prefabs(file, safe(sources, "previews/" + digest), assets), None
+                    except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
+                        prefabs, assets, error = [], [], str(exc)
+                    if error is None:
+                        # Reuse identical new archives across products without retaining their payloads in RAM.
+                        if scratch is None:
+                            sources.mkdir(parents=True, exist_ok=True)
+                            scratch = stack.enter_context(tempfile.TemporaryFile(dir=sources))
+                        scratch.seek(0, os.SEEK_END)
+                        new_offsets[digest] = scratch.tell()
+                        scratch.write(json.dumps([prefabs, assets], ensure_ascii=True).encode() + b"\n")
+                if error is None:
+                    local_cache[digest] = (prefabs, assets)
                 after = file.stat()
                 if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
-                    raise RuntimeError("A package changed during extraction; retry")
-            if digest in by_hash:
-                (prefabs, assets), error = by_hash[digest], None
-            else:
-                try:
-                    assets = []
-                    prefabs, error = list_prefabs(file, safe(sources, "previews/" + digest), assets), None
-                    by_hash[digest] = (prefabs, assets)
-                except (tarfile.TarError, OSError, ValueError, UnicodeError) as exc:
-                    prefabs, assets, error = [], [], str(exc)
-            after = file.stat()
-            if [after.st_size, after.st_mtime_ns, after.st_ino] != identity:
-                raise RuntimeError("A package changed during inspection; retry")
-            packages.append({
-                "prefabs": prefabs, "assets": assets, "inspection_error": error,
-                "package_path": relative, "sha256": digest,
-                "source": file.relative_to(booth).as_posix(), "identity": identity,
-            })
-        yield product
+                    raise RuntimeError("A package changed during inspection; retry")
+                packages.append({
+                    "prefabs": prefabs, "assets": assets, "inspection_error": error,
+                    "package_path": relative, "sha256": digest,
+                    "source": file.relative_to(booth).as_posix(), "identity": identity,
+                })
+            yield product
 
 
 def history_rows(directory, *, request_source=False):
