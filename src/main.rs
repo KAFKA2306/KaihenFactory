@@ -448,7 +448,7 @@ struct Catalog {
     #[serde(default)]
     mod_bases: Vec<Value>,
     #[serde(default)]
-    outfit_suggestions: Vec<Value>,
+    outfit_suggestion_cards: Vec<Value>,
     #[serde(default)]
     update_targets: Vec<Value>,
     #[serde(default)]
@@ -4484,10 +4484,7 @@ impl eframe::App for App {
                     image_uri: Option<String>,
                     tier: String,
                     tier_label: String,
-                    fit_mode: String,
-                    source_character: String,
-                    target_character: String,
-                    profile_id: String,
+                    conversion: Option<(PreviousPrefab, ItemFitDraft)>,
                     evidence: String,
                     profiles_owned: bool,
                     profiles_free: bool,
@@ -4495,25 +4492,40 @@ impl eframe::App for App {
                 let av_key = self.avatar.as_deref();
                 let outfit_cards: Vec<OutfitSuggestionCard> = self
                     .catalog
-                    .outfit_suggestions
+                    .outfit_suggestion_cards
                     .iter()
-                    .filter(|row| row["avatar_product_key"].as_str() == av_key && row["used_before"].as_bool() == Some(false))
+                    .filter(|row| row["avatar_product_key"].as_str() == av_key)
                     .filter_map(|row| {
                         let key = row["item_product_key"].as_str()?;
                         let product = self.catalog.products.iter().find(|p| p.product_key == key && p.can_item())?;
+                        let route = &row["route"];
+                        let conversion = (|| {
+                            if route["fit_mode"].as_str()? != "mochifitter" {
+                                return None;
+                            }
+                            let binding: PreviousPrefab = serde_json::from_value(route["prefab"].clone()).ok()?;
+                            let fit = ItemFitDraft {
+                                fit_mode: FitMode::MochiFitter,
+                                source_character: route["source_character"].as_str()?.to_owned(),
+                                target_character: route["target_character"].as_str()?.to_owned(),
+                                profile_id: route["profile_id"].as_str()?.to_owned(),
+                            };
+                            [&binding.guid, &binding.source, &binding.sha256,
+                             &fit.source_character, &fit.target_character, &fit.profile_id]
+                                .iter().all(|s| !s.trim().is_empty()).then_some((binding, fit))
+                        })();
                         Some(OutfitSuggestionCard {
                             key: key.to_owned(),
                             name: product.name.clone(),
                             image_uri: product.image_uri.clone(),
                             tier: row["compatibility_tier"].as_str().unwrap_or("listed").to_owned(),
                             tier_label: row["compatibility_label"].as_str().unwrap_or("商品記載").to_owned(),
-                            fit_mode: row["fit_mode"].as_str().unwrap_or("native").to_owned(),
-                            source_character: row["source_character"].as_str().unwrap_or("").to_owned(),
-                            target_character: row["target_character"].as_str().unwrap_or("").to_owned(),
-                            profile_id: row["profile_id"].as_str().unwrap_or("").to_owned(),
-                            evidence: row["evidence"].as_str().unwrap_or("").to_owned(),
-                            profiles_owned: row["mochifitter_profiles_owned"].as_bool().unwrap_or(false),
-                            profiles_free: row["mochifitter_profiles_free"].as_bool().unwrap_or(false),
+                            conversion,
+                            evidence: if route.is_null() { String::new() } else {
+                                row["evidence"].as_str().unwrap_or("").to_owned()
+                            },
+                            profiles_owned: route["profiles_owned"].as_bool().unwrap_or(false),
+                            profiles_free: route["profiles_free"].as_bool().unwrap_or(false),
                         })
                     })
                     .collect();
@@ -4533,10 +4545,10 @@ impl eframe::App for App {
                                 .color(theme::MUTED_FOREGROUND),
                             );
                         } else {
-                            let mut add: Option<OutfitSuggestionCard> = None;
+                            let mut add = None;
                             egui::ScrollArea::horizontal().id_salt("unused-outfits-strip").show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    for card in &outfit_cards {
+                                    for (index, card) in outfit_cards.iter().enumerate() {
                                         let is_selected = self.items.iter().any(|item| item == &card.key);
                                         theme::card_frame(is_selected).show(ui, |ui| {
                                             ui.set_width(214.0);
@@ -4560,26 +4572,17 @@ impl eframe::App for App {
                                                         };
                                                         theme::badge(ui, tone, badge_txt);
                                                     });
+                                                    let needs_choice = card.tier == "convertible" && card.conversion.is_none();
+                                                    if needs_choice {
+                                                        ui.label("変換候補を1つに絞れません。商品一覧から衣装を追加し、アイテム詳細設定でMochiFitter変換を選んでください。");
+                                                    }
                                                     if ui.add_enabled(
-                                                        self.ready && self.child.is_none() && self.retry_at.is_none() && !is_selected,
+                                                        self.ready && !busy && !is_selected && !needs_choice,
                                                         egui::Button::new("コーデに追加"),
                                                     )
                                                     .on_hover_text(if card.evidence.is_empty() { "コーデに追加" } else { card.evidence.as_str() })
                                                     .clicked() {
-                                                        add = Some(OutfitSuggestionCard {
-                                                            key: card.key.clone(),
-                                                            name: card.name.clone(),
-                                                            image_uri: card.image_uri.clone(),
-                                                            tier: card.tier.clone(),
-                                                            tier_label: card.tier_label.clone(),
-                                                            fit_mode: card.fit_mode.clone(),
-                                                            source_character: card.source_character.clone(),
-                                                            target_character: card.target_character.clone(),
-                                                            profile_id: card.profile_id.clone(),
-                                                            evidence: card.evidence.clone(),
-                                                            profiles_owned: card.profiles_owned,
-                                                            profiles_free: card.profiles_free,
-                                                        });
+                                                        add = Some(index);
                                                     }
                                                     if is_selected {
                                                         theme::badge(ui, theme::Tone::Success, "コーデ内");
@@ -4591,23 +4594,19 @@ impl eframe::App for App {
                                 });
                             });
                             ui.label(
-                                egui::RichText::new("「商品記載」は公開対応表の一致、「変換可」はMochiFitterで異アバター間変換が可能です。")
+                                egui::RichText::new("「変換候補」は公開資料に基づく組み合わせです。Unityでの変換結果は未確認です。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
-                            if let Some(chosen) = add {
+                            if let Some(index) = add {
+                                let chosen = &outfit_cards[index];
                                 self.items.push(chosen.key.clone());
-                                let fit = if chosen.fit_mode == "mochifitter" {
-                                    ItemFitDraft {
-                                        fit_mode: FitMode::MochiFitter,
-                                        source_character: chosen.source_character,
-                                        target_character: chosen.target_character,
-                                        profile_id: chosen.profile_id,
-                                    }
+                                if let Some((binding, fit)) = &chosen.conversion {
+                                    self.selections.insert(chosen.key.clone(), SelectedPrefab::from(binding));
+                                    self.item_fits.insert(chosen.key.clone(), fit.clone());
                                 } else {
-                                    ItemFitDraft::default()
-                                };
-                                self.item_fits.insert(chosen.key, fit);
+                                    self.item_fits.remove(&chosen.key);
+                                }
                                 self.compatible = false;
                             }
                         }
