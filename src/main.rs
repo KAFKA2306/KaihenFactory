@@ -275,9 +275,19 @@ struct PreviousPrefab {
     sha256: String,
 }
 
+#[derive(Clone)]
 struct SelectedPrefab {
     guid: String,
     package: Option<Value>,
+}
+
+impl SelectedPrefab {
+    fn matches_archive(&self, archive: &PackageCandidate) -> bool {
+        self.package.as_ref().is_some_and(|package| {
+            package["source"].as_str() == Some(archive.source.as_str())
+                && package["sha256"].as_str() == Some(archive.sha256.as_str())
+        })
+    }
 }
 
 impl From<&PreviousPrefab> for SelectedPrefab {
@@ -1591,13 +1601,15 @@ impl App {
             return;
         };
         let total_prefabs: usize = product.packages.iter().map(|pkg| pkg.prefabs.len()).sum();
-        let current_selection = self.selections.get(key).map(|s| {
-            (
-                s.guid.clone(),
-                s.package.as_ref().and_then(|v| v["source"].as_str()).map(str::to_owned),
-            )
+        let current_selection = self.selections.get(key).cloned();
+        let archive_missing = current_selection.as_ref().is_some_and(|selection| {
+            selection.package.is_some() && !product.packages.iter().any(|pkg| {
+                selection.matches_archive(pkg) && pkg.prefabs.iter().any(|pf| pf.guid == selection.guid)
+            })
         });
-        let header_text = if current_selection.is_some() {
+        let header_text = if archive_missing {
+            format!("再選択が必要: {}（保存した版がありません）", product.name)
+        } else if current_selection.is_some() {
             format!("✓ {}（Prefab候補 {total_prefabs}件）", product.name)
         } else {
             format!("○ {}（Prefab候補 {total_prefabs}件）", product.name)
@@ -1605,7 +1617,7 @@ impl App {
         let mut selected = None;
         egui::CollapsingHeader::new(header_text)
             .id_salt((key, avatar))
-            .default_open(current_selection.is_none())
+            .default_open(archive_missing || current_selection.is_none())
             .show(ui, |ui| {
                 let filter_entry = self.prefab_search.entry(key.to_owned()).or_default();
                 ui.horizontal(|ui| {
@@ -1678,8 +1690,8 @@ impl App {
                         let preview_row_visible = ui.is_rect_visible(preview_row);
                         ui.horizontal_top(|ui| {
                             for prefab in row_chunk {
-                                let active = current_selection.as_ref().is_some_and(|(guid, src)| {
-                                    guid == &prefab.guid && src.as_deref() == Some(package.source.as_str())
+                                let active = current_selection.as_ref().is_some_and(|selection| {
+                                    selection.guid == prefab.guid && selection.matches_archive(package)
                                 });
                                 let preview = self.preview_loader.get_or_request(
                                     &package.sha256,
@@ -2289,17 +2301,13 @@ impl App {
     fn selected_prefab_info(&self, key: &str) -> Option<PrefabCandidate> {
         let sel = self.selections.get(key)?;
         let prod = self.catalog.products.iter().find(|p| p.product_key == key)?;
-        prod.packages
+        let mut candidates = prod.packages
             .iter()
-            .filter(|pkg| {
-                sel.package
-                    .as_ref()
-                    .and_then(|v| v["source"].as_str())
-                    .is_none_or(|src| src == pkg.source)
-            })
+            .filter(|pkg| sel.package.is_none() || sel.matches_archive(pkg))
             .flat_map(|pkg| pkg.prefabs.iter())
-            .find(|pf| pf.guid == sel.guid)
-            .cloned()
+            .filter(|pf| pf.guid == sel.guid);
+        let prefab = candidates.next()?;
+        candidates.next().is_none().then(|| prefab.clone())
     }
 
     fn apply_proposal(&mut self, row: &Value) -> Result<String, String> {
@@ -5013,6 +5021,40 @@ mod tests {
         assert!(serialize_modifications("../escape", false, 0.0, &[]).is_err());
         assert!(serialize_modifications("", true, 5.0, &[]).is_err());
         assert!(serialize_modifications("", false, 0.0, &[OverrideDraft::new(OverrideKind::BlendShape)]).is_err());
+    }
+
+    #[test]
+    fn restored_prefab_hints_follow_the_selected_archive_version() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        let mut product = sample_product("local:b1", "Versioned Outfit", "clothing", Some("1"), vec![]);
+        let older = &mut product.packages[0];
+        older.prefabs[0].blendshapes = vec!["OldShape".into()];
+        let mut newer = older.clone();
+        newer.sha256 = "c".repeat(64);
+        newer.prefabs[0].blendshapes = vec!["NewShape".into()];
+        let binding = SelectedPrefab {
+            guid: newer.prefabs[0].guid.clone(),
+            package: Some(json!({"source": newer.source, "sha256": newer.sha256})),
+        };
+        app.selections.insert(product.product_key.clone(), binding);
+        product.packages.push(newer);
+        product.package_count = 2;
+        app.catalog.products.push(product);
+
+        assert_eq!(app.selected_prefab_info("local:b1").unwrap().blendshapes, ["NewShape"]);
+        app.catalog.products[0].packages.reverse();
+        assert_eq!(app.selected_prefab_info("local:b1").unwrap().blendshapes, ["NewShape"]);
+        app.selections.get_mut("local:b1").unwrap().package = None;
+        assert!(app.selected_prefab_info("local:b1").is_none());
+        let selected_archive = &app.catalog.products[0].packages[0];
+        app.selections.get_mut("local:b1").unwrap().package =
+            Some(json!({"source": selected_archive.source, "sha256": selected_archive.sha256}));
+        app.catalog.products[0].packages.remove(0);
+        assert!(app.selected_prefab_info("local:b1").is_none());
+        app.selections.get_mut("local:b1").unwrap().package = None;
+        assert_eq!(app.selected_prefab_info("local:b1").unwrap().blendshapes, ["OldShape"]);
     }
 
     #[test]
