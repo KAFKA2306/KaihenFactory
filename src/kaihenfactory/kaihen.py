@@ -76,6 +76,23 @@ def ndjson(path, rows):
                                for row in rows))
 
 
+def catalog_chunks(catalog):
+    encode = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode
+    yield b"{"
+    for i, (key, value) in enumerate(sorted(catalog.items())):
+        if i:
+            yield b","
+        yield (encode(key) + ":").encode()
+        if isinstance(value, list):
+            yield b"["
+            for j, row in enumerate(value):
+                yield (("," if j else "") + encode(row)).encode()
+            yield b"]"
+        else:
+            yield encode(value).encode()
+    yield b"}"
+
+
 TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
 TEMPLATE_REV = "c3a3010067148a2cbfe045688330e988c1f18c25"
 
@@ -1928,14 +1945,11 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             db.execute("CHECKPOINT")
         catalog["sync_fingerprint"] = fingerprint
         catalog["database_stamp"] = database_stamp(db_path)
-        payload = json.dumps(
-            catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
-        ).encode()
         # Preserve the last published GUI catalog if Vault ownership or publication fails.
         print(f"KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中: {target}", flush=True)
         vault(unity, target, documents)
         print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
-        write_atomic(catalog_path, payload)
+        write_atomic(catalog_path, catalog_chunks(catalog))
         print(f"DuckDB: {db_path}", flush=True)
         print(f"Obsidian Vault: {target}", flush=True)
         print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
