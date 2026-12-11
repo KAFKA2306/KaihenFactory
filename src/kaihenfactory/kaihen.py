@@ -1516,7 +1516,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                     flush=True,
                 )
                 try:
-                    with stage_prefab_inspection_closures(booth, unity, b_pkgs) as staged_map:
+                    with stage_prefab_inspection_closures(booth, unity, b_pkgs, scratch_dir=data) as staged_map:
                         send_targets = []
                         missing_stage = []
                         for item in b_assets:
