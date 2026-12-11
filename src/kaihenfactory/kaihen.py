@@ -1377,7 +1377,68 @@ def _unity_output_dir_files(unity, selection_id):
     return rels
 
 
-def sync_prefab_inspections(booth, unity, data, db_dir, sources, product_rows_list, asset_rows_list):
+def collect_product_inspections(row, sources, targets):
+    ptype = row.get("product_type") or ""
+    high_prio = ptype in ("3Dモデル（その他）", "3D小道具")
+    for pkg in row.get("packages") or []:
+        if pkg.get("inspection_error"):
+            continue
+        sha = pkg.get("sha256")
+        src = pkg.get("source")
+        if not isinstance(sha, str) or not isinstance(src, str):
+            continue
+        for pf in pkg.get("prefabs") or []:
+            guid = str(pf.get("guid") or "").lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", guid):
+                continue
+            ck = f"pkg:{sha}:{guid}"
+            prev_file = safe(sources, f"previews/{sha}/{guid}.png")
+            need_prev = not prev_file.is_file()
+            existing = targets.get(ck)
+            if existing is None:
+                targets[ck] = {
+                    "cache_key": ck,
+                    "source_kind": "package",
+                    "source": src,
+                    "sha256": sha,
+                    "package_sha256": sha,
+                    "prefab_guid": guid,
+                    "prefab_path": pf.get("path") or "",
+                    "need_preview": need_prev,
+                    "preview_output_path": str(prev_file),
+                    "priority": 0 if (need_prev or high_prio) else 1,
+                }
+            elif high_prio and existing["priority"] > 0:
+                existing["priority"] = 0
+
+
+def collect_asset_inspections(arow, sources, targets):
+    if arow.get("source_scope") != "assets":
+        return
+    apath = str(arow.get("asset_path") or "")
+    if not apath.lower().endswith(".prefab") or apath.startswith("Assets/__KaihenInspect__/"):
+        return
+    guid = str(arow.get("guid") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", guid):
+        return
+    asha = str(arow.get("asset_sha256") or "")
+    ck = f"asset:{guid}:{asha}"
+    prev_file = safe(sources, f"previews/assets/{guid}.png")
+    targets[ck] = {
+        "cache_key": ck,
+        "source_kind": "asset",
+        "source": "assets",
+        "sha256": "",
+        "package_sha256": "",
+        "prefab_guid": guid,
+        "prefab_path": apath,
+        "need_preview": not prev_file.is_file(),
+        "preview_output_path": str(prev_file),
+        "priority": 0,
+    }
+
+
+def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
     """Incrementally inspect BOOTH package and local project prefabs in Unity Batchmode."""
     cache_path = safe(sources, "prefab_inspection_cache.json")
     ndjson_path = safe(sources, "prefab_inspections.ndjson")
@@ -1391,66 +1452,6 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, product_rows_li
                     cached_entries = dict(raw_entries)
         except (OSError, json.JSONDecodeError, ValueError):
             cached_entries = {}
-
-    targets = {}
-    for row in product_rows_list:
-        ptype = row.get("product_type") or ""
-        high_prio = ptype in ("3Dモデル（その他）", "3D小道具")
-        for pkg in row.get("packages") or []:
-            if pkg.get("inspection_error"):
-                continue
-            sha = pkg.get("sha256")
-            src = pkg.get("source")
-            if not isinstance(sha, str) or not isinstance(src, str):
-                continue
-            for pf in pkg.get("prefabs") or []:
-                guid = str(pf.get("guid") or "").lower()
-                if not re.fullmatch(r"[0-9a-f]{32}", guid):
-                    continue
-                ck = f"pkg:{sha}:{guid}"
-                prev_file = safe(sources, f"previews/{sha}/{guid}.png")
-                need_prev = not prev_file.is_file()
-                existing = targets.get(ck)
-                if existing is None:
-                    targets[ck] = {
-                        "cache_key": ck,
-                        "source_kind": "package",
-                        "source": src,
-                        "sha256": sha,
-                        "package_sha256": sha,
-                        "prefab_guid": guid,
-                        "prefab_path": pf.get("path") or "",
-                        "need_preview": need_prev,
-                        "preview_output_path": str(prev_file),
-                        "priority": 0 if (need_prev or high_prio) else 1,
-                    }
-                elif high_prio and existing["priority"] > 0:
-                    existing["priority"] = 0
-
-    for arow in asset_rows_list:
-        if arow.get("source_scope") != "assets":
-            continue
-        apath = str(arow.get("asset_path") or "")
-        if not apath.lower().endswith(".prefab") or apath.startswith("Assets/__KaihenInspect__/"):
-            continue
-        guid = str(arow.get("guid") or "").lower()
-        if not re.fullmatch(r"[0-9a-f]{32}", guid):
-            continue
-        asha = str(arow.get("asset_sha256") or "")
-        ck = f"asset:{guid}:{asha}"
-        prev_file = safe(sources, f"previews/assets/{guid}.png")
-        targets[ck] = {
-            "cache_key": ck,
-            "source_kind": "asset",
-            "source": "assets",
-            "sha256": "",
-            "package_sha256": "",
-            "prefab_guid": guid,
-            "prefab_path": apath,
-            "need_preview": not prev_file.is_file(),
-            "preview_output_path": str(prev_file),
-            "priority": 0,
-        }
 
     pending = []
     for ck, item in targets.items():
@@ -1652,6 +1653,18 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             path = safe(sources, name + ".ndjson")
             return str(path), ndjson(path, rows)
 
+        def extract_inspections(name, rows, collect):
+            targets = {}
+            def records():
+                for row in rows:
+                    collect(row, sources, targets)
+                    yield row
+            return extract(name, records()), targets
+
+        def extract_public(name, fetch, *args):
+            rows, error = fetch(*args)
+            return extract(name, rows), error
+
         def extract_history():
             req_rows = list(history_rows(local / "requests", request_source=True))
             return [
@@ -1666,35 +1679,34 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         with ThreadPoolExecutor(max_workers=6 if public_inputs is None else 3) as pool:
             if public_inputs is None:
                 dictionary_job = pool.submit(public_dictionary, db_dir)
-                profile_job = pool.submit(mochifitter_rows, db_dir)
-                free_job = pool.submit(boothitemmanager_free_rows, db_dir)
-                knowledge_job = pool.submit(public_knowledge_rows, unity, db_dir)
+                profile_job = pool.submit(extract_public, "mochifitter_profiles", mochifitter_rows, db_dir)
+                free_job = pool.submit(extract_public, "free_candidates", boothitemmanager_free_rows, db_dir)
+                knowledge_job = pool.submit(extract_public, "public_knowledge", public_knowledge_rows, unity, db_dir)
             history_job = pool.submit(extract_history)
             asset_job = pool.submit(
-                lambda: list(scan_unity_assets(unity, safe(sources, "assets.ndjson")))
+                lambda: extract_inspections("assets", scan_unity_assets(unity, safe(sources, "assets.ndjson")),
+                                            collect_asset_inspections)
             )
-            mf_local_job = pool.submit(lambda: local_mochifitter_configs(unity))
-            product_rows_list = list(product_rows(booth, sources))
-            asset_rows_list = asset_job.result()
-            product_hash = extract("products", product_rows_list)
-            asset_hash = extract("assets", asset_rows_list)
-            mf_local_hash = extract("local_mochifitter_configs", mf_local_job.result())
+            mf_local_job = pool.submit(lambda: extract("local_mochifitter_configs", local_mochifitter_configs(unity)))
+            product_hash, targets = extract_inspections("products", product_rows(booth, sources),
+                                                       collect_product_inspections)
+            asset_hash, asset_targets = asset_job.result()
+            targets.update(asset_targets)
+            asset_targets.clear()
+            mf_local_hash = mf_local_job.result()
             history_hashes, request_rows_list = history_job.result()
             source_hashes = [product_hash, asset_hash, mf_local_hash, *history_hashes]
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
-                profiles, profile_error = profile_job.result()
-                free_rows, free_catalog_error = free_job.result()
-                knowledge_rows, knowledge_error = knowledge_job.result()
+                profile_hash, profile_error = profile_job.result()
+                free_hash, free_catalog_error = free_job.result()
+                knowledge_hash, knowledge_error = knowledge_job.result()
                 public_inputs = (dictionary, dictionary_error, compatibility_error,
                                  profile_error, free_catalog_error, knowledge_error,
-                                 [extract("mochifitter_profiles", profiles),
-                                  extract("free_candidates", free_rows),
-                                  extract("public_knowledge", knowledge_rows)])
-        inspection_hash = sync_prefab_inspections(
-            booth, unity, data, db_dir, sources, product_rows_list, asset_rows_list
-        )
+                                 [profile_hash, free_hash, knowledge_hash])
+        inspection_hash = sync_prefab_inspections(booth, unity, data, db_dir, sources, targets)
+        targets.clear()
         source_hashes.append(inspection_hash)
         dictionary, dictionary_error, compatibility_error, profile_error, free_catalog_error, knowledge_error, public_hashes = public_inputs
         source_hashes.extend(public_hashes)
@@ -1854,7 +1866,9 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             ):
                 cursor = db.execute(sql)
                 columns = [column[0] for column in cursor.description]
-                catalog[name] = [dict(zip(columns, row)) for row in cursor.fetchall()]
+                catalog[name] = [dict(zip(columns, row))
+                                 for batch in iter(lambda: cursor.fetchmany(512), [])
+                                 for row in batch]
             documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
             db.execute("CHECKPOINT")
         catalog["sync_fingerprint"] = fingerprint
@@ -4047,22 +4061,21 @@ def vault(unity, target, documents):
     if previous is not None and previous.get("unity_project_root") != str(unity):
         raise ValueError(f"Vaultが別のUnityプロジェクトに属します: {target}")
     old = previous.get("files", {}) if previous else {}
-    payloads = {relative: text.encode() for relative, text in documents.items()}
-    hashes = {relative: digest(payload) for relative, payload in payloads.items()}
-    changes = {}
-    for relative in sorted(old.keys() | payloads.keys()):
+    hashes = {relative: digest(text.encode()) for relative, text in documents.items()}
+    changes = []
+    for relative in sorted(old.keys() | documents.keys()):
         path = safe(target, relative)
         current_hash = None
         if path.exists():
             current_hash = hash_file(path).hex()
             if relative not in old or current_hash != old[relative]:
                 raise ValueError(f"未管理または編集されたVaultファイルを保護して停止しました: {path}")
-        if relative in payloads and current_hash != hashes[relative]:
-            changes[relative] = payloads[relative]
-    for relative, payload in changes.items():
-        write_atomic(safe(target, relative), payload)
+        if relative in documents and current_hash != hashes[relative]:
+            changes.append(relative)
+    for relative in changes:
+        write_atomic(safe(target, relative), documents[relative].encode())
     resolved_target = target.resolve()
-    for relative in sorted(old.keys() - payloads.keys()):
+    for relative in sorted(old.keys() - documents.keys()):
         removed = safe(target, relative)
         removed.unlink(missing_ok=True)
         parent = removed.parent.resolve()
