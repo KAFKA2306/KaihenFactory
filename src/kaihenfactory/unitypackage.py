@@ -257,39 +257,59 @@ def package_asset(unity, path):
     return path.is_relative_to(unity / "Packages") or path.is_relative_to(unity / "Library/PackageCache")
 
 
-def installed(unity):
-    by_guid, by_path = {}, {}
-    for root in (unity / "Assets", unity / "Packages", *registry_package_roots(unity)):
+def _asset_pairs(unity, by_path=None):
+    """One validated walk for catalog indexing and import dependency lookup."""
+    seen_paths = set() if by_path is None else by_path.keys()
+    scoped_roots = [
+        ("assets", unity / "Assets"),
+        ("packages", unity / "Packages"),
+        *(("package_cache", root) for root in registry_package_roots(unity)),
+    ]
+    for scope, root in scoped_roots:
         if not root.is_dir() or not no_links(root):
             raise ValueError("Missing or linked asset root")
-        for directory, dirs, names in os.walk(root, onerror=fail_walk):
-            parent = Path(directory)
-            for name in dirs + names:
-                path = parent / name
-                if not no_links(path):
-                    raise ValueError("Linked asset path")
-                key = path.relative_to(unity).as_posix().casefold()
-                if key in by_path:
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            entries = []
+            with os.scandir(current) as it:
+                for entry in it:
+                    st = entry.stat(follow_symlinks=False)
+                    if _entry_is_link(entry, st):
+                        raise ValueError("Linked asset path")
+                    entries.append((entry, st, entry.is_dir(follow_symlinks=False)))
+            by_name = {entry.name: (entry, st, is_dir) for entry, st, is_dir in entries}
+            for entry, st, is_dir in entries:
+                rel = Path(entry.path).relative_to(unity).as_posix()
+                key = rel.casefold()
+                if key in seen_paths:
                     raise ValueError("Case-insensitive installed path collision")
-                by_path[key] = path
-            for name in names:
-                if not name.endswith(".meta"):
+                if by_path is None:
+                    seen_paths.add(key)
+                else:
+                    by_path[key] = Path(entry.path)
+                if is_dir:
+                    stack.append(Path(entry.path))
+            for name, (meta_entry, meta_st, meta_is_dir) in sorted(by_name.items()):
+                if not name.endswith(".meta") or meta_is_dir:
                     continue
-                path = parent / name
-                asset = path.with_suffix("")
-                if not asset.exists():
-                    # VPM-managed Packages can ship sidecar metadata for files
-                    # that are absent from the installed package. Such GUIDs
-                    # are not valid dependency targets; keep them unresolved
-                    # so an archive that actually references one still fails
-                    # closed in import_archives().
-                    if package_asset(unity, root):
+                asset_name = name[:-5]
+                asset_info = by_name.get(asset_name)
+                asset_path_obj = current / asset_name
+                if asset_info is None:
+                    if scope in ("packages", "package_cache"):
                         continue
-                    raise ValueError("Orphan meta: " + asset.relative_to(unity).as_posix())
-                guid = meta_guid(path.read_bytes())
-                if guid in by_guid:
-                    raise ValueError("Duplicate installed GUID: " + guid)
-                by_guid[guid] = asset
+                    raise ValueError("Orphan meta: " + asset_path_obj.relative_to(unity).as_posix())
+                yield scope, meta_entry, meta_st, *asset_info
+
+
+def installed(unity):
+    by_guid, by_path = {}, {}
+    for _, meta_entry, _, asset_entry, _, _ in _asset_pairs(unity, by_path):
+        guid = meta_guid(Path(meta_entry.path).read_bytes())
+        if guid in by_guid:
+            raise ValueError("Duplicate installed GUID: " + guid)
+        by_guid[guid] = Path(asset_entry.path)
     return by_guid, by_path
 
 
@@ -420,103 +440,66 @@ def scan_unity_assets(unity, previous_assets_path=None):
             cached = {}
 
     pkg_lookup = _package_info_cache(unity)
-    seen_guids, seen_paths = set(), set()
+    seen_guids = set()
     rows = []
-
-    scoped_roots = [
-        ("assets", unity / "Assets"),
-        ("packages", unity / "Packages"),
-        *(("package_cache", root) for root in registry_package_roots(unity)),
-    ]
-    for scope, root in scoped_roots:
-        if not root.is_dir() or not no_links(root):
-            raise ValueError("Missing or linked asset root")
-        stack = [root]
-        while stack:
-            current = stack.pop()
-            entries = []
-            with os.scandir(current) as it:
-                for entry in it:
-                    st = entry.stat(follow_symlinks=False)
-                    if _entry_is_link(entry, st):
-                        raise ValueError("Linked asset path")
-                    entries.append((entry, st, entry.is_dir(follow_symlinks=False)))
-            by_name = {entry.name: (entry, st, is_dir) for entry, st, is_dir in entries}
-            for entry, st, is_dir in entries:
-                rel = Path(entry.path).relative_to(unity).as_posix()
-                key = rel.casefold()
-                if key in seen_paths:
-                    raise ValueError("Case-insensitive installed path collision")
-                seen_paths.add(key)
-                if is_dir:
-                    stack.append(Path(entry.path))
-            for name, (meta_entry, meta_st, meta_is_dir) in sorted(by_name.items()):
-                if not name.endswith(".meta") or meta_is_dir:
-                    continue
-                asset_name = name[:-5]
-                asset_info = by_name.get(asset_name)
-                asset_path_obj = current / asset_name
-                if asset_info is None:
-                    if scope in ("packages", "package_cache"):
-                        continue
-                    raise ValueError("Orphan meta: " + asset_path_obj.relative_to(unity).as_posix())
-                asset_entry, asset_st, asset_is_dir = asset_info
-                rel_asset = asset_path_obj.relative_to(unity).as_posix()
-                package_name, package_version = pkg_lookup(scope, rel_asset)
-                identity = [
-                    asset_is_dir,
-                    0 if asset_is_dir else asset_st.st_size,
-                    0 if asset_is_dir else asset_st.st_mtime_ns,
-                    meta_st.st_size,
-                    meta_st.st_mtime_ns,
-                ]
-                prev = cached.get(rel_asset)
-                if (
-                    prev is not None
-                    and prev.get("identity") == identity
-                    and prev.get("source_scope") == scope
-                    and prev.get("package_name") == package_name
-                    and prev.get("package_version") == package_version
-                    and isinstance(prev.get("guid"), str)
-                    and re.fullmatch(r"[0-9a-f]{32}", prev["guid"])
-                ):
-                    row = prev
-                else:
-                    meta_bytes = Path(meta_entry.path).read_bytes()
-                    guid = meta_guid(meta_bytes)
-                    try:
-                        imp = importer(meta_bytes).decode("ascii")
-                    except ValueError:
-                        imp = "Unknown"
-                    deps = references(meta_bytes) - {guid}
-                    scripts = set()
-                    asset_sha256 = None
-                    if not asset_is_dir:
-                        asset_file = Path(asset_entry.path)
-                        asset_sha256 = hash_file(asset_file).hex()
-                        if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
-                            payload = asset_file.read_bytes()
-                            if payload.startswith(b"%YAML"):
-                                deps |= references(payload) - {guid}
-                                scripts |= script_references(payload)
-                    row = {
-                        "guid": guid,
-                        "asset_path": rel_asset,
-                        "asset_type": classify_asset_type(rel_asset, asset_is_dir, imp),
-                        "importer": imp,
-                        "source_scope": scope,
-                        "package_name": package_name,
-                        "package_version": package_version,
-                        "asset_sha256": asset_sha256,
-                        "dependency_guids": sorted(deps),
-                        "script_guids": sorted(scripts),
-                        "identity": identity,
-                    }
-                guid = row["guid"]
-                if guid in seen_guids:
-                    raise ValueError("Duplicate installed GUID: " + guid)
-                seen_guids.add(guid)
-                rows.append(row)
+    for scope, meta_entry, meta_st, asset_entry, asset_st, asset_is_dir in _asset_pairs(unity):
+        asset_path_obj = Path(asset_entry.path)
+        rel_asset = asset_path_obj.relative_to(unity).as_posix()
+        package_name, package_version = pkg_lookup(scope, rel_asset)
+        identity = [
+            asset_is_dir,
+            0 if asset_is_dir else asset_st.st_size,
+            0 if asset_is_dir else asset_st.st_mtime_ns,
+            meta_st.st_size,
+            meta_st.st_mtime_ns,
+        ]
+        prev = cached.get(rel_asset)
+        if (
+            prev is not None
+            and prev.get("identity") == identity
+            and prev.get("source_scope") == scope
+            and prev.get("package_name") == package_name
+            and prev.get("package_version") == package_version
+            and isinstance(prev.get("guid"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", prev["guid"])
+        ):
+            row = prev
+        else:
+            meta_bytes = Path(meta_entry.path).read_bytes()
+            guid = meta_guid(meta_bytes)
+            try:
+                imp = importer(meta_bytes).decode("ascii")
+            except ValueError:
+                imp = "Unknown"
+            deps = references(meta_bytes) - {guid}
+            scripts = set()
+            asset_sha256 = None
+            if not asset_is_dir:
+                asset_file = Path(asset_entry.path)
+                asset_sha256 = hash_file(asset_file).hex()
+                if asset_file.suffix.lower() in YAML and asset_st.st_size <= 128 * 1024 * 1024:
+                    payload = asset_file.read_bytes()
+                    if payload.startswith(b"%YAML"):
+                        deps |= references(payload) - {guid}
+                        scripts |= script_references(payload)
+            row = {
+                "guid": guid,
+                "asset_path": rel_asset,
+                "asset_type": classify_asset_type(rel_asset, asset_is_dir, imp),
+                "importer": imp,
+                "source_scope": scope,
+                "package_name": package_name,
+                "package_version": package_version,
+                "asset_sha256": asset_sha256,
+                "dependency_guids": sorted(deps),
+                "script_guids": sorted(scripts),
+                "identity": identity,
+            }
+        guid = row["guid"]
+        if guid in seen_guids:
+            raise ValueError("Duplicate installed GUID: " + guid)
+        seen_guids.add(guid)
+        rows.append(row)
     rows.sort(key=lambda item: (item["asset_path"].casefold(), item["guid"]))
     return rows
 
@@ -649,6 +632,17 @@ def member_hash(tf, member):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
+def _open_verified_archive(stack, package, expected):
+    """Read and index the exact selected archive without changing its contents."""
+    stream = stack.enter_context(package.open("rb"))
+    before = os.fstat(stream.fileno())
+    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+        return None
+    stream.seek(0)
+    tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
+    return stream, before, tf, inspect_archive(tf)
+
+
 def _open_selected_packages(booth, stack, package_specs):
     """Open package archives once, verify SHA-256, and detect GUID/path conflicts."""
     archives, entries, archive_paths, entry_sources = {}, {}, {}, {}
@@ -661,13 +655,10 @@ def _open_selected_packages(booth, stack, package_specs):
             if expected != original_expected:
                 raise ValueError("Different package versions selected")
             continue
-        stream = stack.enter_context(package.open("rb"))
-        before = os.fstat(stream.fileno())
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+        opened = _open_verified_archive(stack, package, expected)
+        if opened is None:
             raise ValueError("Selected BOOTH package changed; refresh and reselect")
-        stream.seek(0)
-        tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-        items, local_paths, prefabs = inspect_archive(tf)
+        stream, before, tf, (items, local_paths, prefabs) = opened
         if is_mochifitter_package(local_paths):
             mochifitter_sources.add(pkg_source)
         archives[package] = (stream, before, expected, prefabs)
@@ -714,13 +705,10 @@ def _make_dependency_resolver(
             if package in archives and package not in supplemental:
                 continue
             if package not in supplemental:
-                stream = stack.enter_context(package.open("rb"))
-                before = os.fstat(stream.fileno())
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                opened = _open_verified_archive(stack, package, expected)
+                if opened is None:
                     raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
-                stream.seek(0)
-                tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-                items, paths, prefabs = inspect_archive(tf)
+                stream, before, tf, (items, paths, prefabs) = opened
                 if is_mochifitter_package(paths):
                     mochifitter_sources.add(source)
                 archives[package] = (stream, before, expected, prefabs)
@@ -1375,12 +1363,10 @@ def stage_prefab_inspection_closures(booth, unity, items):
         with ExitStack() as stack:
             for (pkg_source, expected), pkg_items in sorted(by_pkg.items()):
                 pkg_file = package_path(booth, pkg_source)
-                stream = stack.enter_context(pkg_file.open("rb"))
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                opened = _open_verified_archive(stack, pkg_file, expected)
+                if opened is None:
                     continue
-                stream.seek(0)
-                tf = stack.enter_context(tarfile.open(fileobj=stream, mode="r:gz"))
-                entries, _, prefabs = inspect_archive(tf)
+                _, _, tf, (entries, _, prefabs) = opened
                 scope_tag = f"{run_tag}_{expected[:12]}"
                 for it in pkg_items:
                     pg = it["prefab_guid"].lower()
