@@ -10,7 +10,10 @@ import sys
 import tempfile
 import uuid
 from contextlib import closing, contextmanager
+from functools import cache
 from pathlib import Path
+
+from semver import Version
 
 from unitypackage import (
     ImportDependencyError,
@@ -985,44 +988,15 @@ PUBLIC_KNOWLEDGE_DOC_SOURCES = (
 )
 
 
-_CA_PEM_CACHE = None
-
-
-def _windows_ca_pem():
-    global _CA_PEM_CACHE
-    if _CA_PEM_CACHE is None:
-        import base64
-        import ssl
-        enum_certs = getattr(ssl, "enum_certificates", None)
-        pem_blocks = []
-        if callable(enum_certs):
-            for store in ("ROOT", "CA"):
-                try:
-                    for cert_bytes, enc, _ in enum_certs(store):
-                        if enc == "x509_asn":
-                            b64 = base64.encodebytes(cert_bytes).decode("ascii")
-                            pem_blocks.append(f"-----BEGIN CERTIFICATE-----\n{b64}-----END CERTIFICATE-----")
-                except OSError:
-                    continue
-        _CA_PEM_CACHE = "\n".join(pem_blocks)
-    return _CA_PEM_CACHE
-
-
+@cache
 def _ssl_context():
     import ssl
-    cafile = None
+    ctx = ssl.create_default_context()
     try:
         import certifi
-        cafile = certifi.where()
     except ImportError:
-        cafile = None
-    ctx = ssl.create_default_context(cafile=cafile)
-    pem = _windows_ca_pem()
-    if pem:
-        try:
-            ctx.load_verify_locations(cadata=pem)
-        except ssl.SSLError:
-            pass
+        return ctx
+    ctx.load_verify_locations(cafile=certifi.where())
     return ctx
 
 
@@ -1105,14 +1079,13 @@ def _normalize_knowledge_entry(raw, default_url=None):
     }
 
 
-def _semver_key(ver):
+def _semver(ver):
     if not isinstance(ver, str):
-        return ()
-    parts = re.findall(r"[0-9]+|[a-zA-Z]+", ver.lstrip("vV"))
-    out = []
-    for p in parts:
-        out.append((0, int(p)) if p.isdigit() else (1, p.lower()))
-    return tuple(out)
+        return None
+    try:
+        return Version.parse(ver.strip().removeprefix('=').lstrip('vV'))
+    except ValueError:
+        return None
 
 
 def public_knowledge_rows(unity, db_dir):
@@ -1137,7 +1110,7 @@ def public_knowledge_rows(unity, db_dir):
         except (OSError, json.JSONDecodeError):
             installed_versions = {}
 
-    _windows_ca_pem()
+    _ssl_context()
     headers = {"User-Agent": "KaihenFactory/0.1", "Accept": "application/json"}
 
     def fetch_json_public(url, max_bytes=6_000_000):
@@ -1171,10 +1144,10 @@ def public_knowledge_rows(unity, db_dir):
         try:
             vpm_data, vpm_last_mod = fetch_json_public(vpm_url)
             versions = ((vpm_data.get("packages") or {}).get(pkg_id) or {}).get("versions") or {}
-            stable = [v for v in versions if "-" not in v]
-            candidates = stable or list(versions.keys())
+            candidates = [(parsed, text) for text in versions if (parsed := _semver(text)) is not None]
+            stable = [item for item in candidates if item[0].prerelease is None]
             if candidates:
-                vpm_latest = max(candidates, key=_semver_key)
+                _, vpm_latest = max(stable or candidates)
                 vpm_changelog = (versions[vpm_latest] or {}).get("changelogUrl")
         except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
             errs.append(f"{vpm_url}: {exc}")
@@ -1312,11 +1285,14 @@ def public_knowledge_rows(unity, db_dir):
             inst = installed_versions[norm["tool_name"]]
             norm["installed_version"] = inst
             if norm["tool_version"]:
-                norm["update_available"] = _semver_key(norm["tool_version"]) > _semver_key(inst)
-                if norm["update_available"]:
+                latest, current = _semver(norm["tool_version"]), _semver(inst)
+                norm["update_available"] = latest is not None and current is not None and latest > current
+                if latest is None or current is None:
+                    norm["symptom"] = f"{norm['source_title']}: バージョン比較不能 ({inst} / {norm['tool_version']})"
+                elif norm["update_available"]:
                     norm["symptom"] = f"{norm['source_title']}: 更新候補あり ({inst} → {norm['tool_version']}, 手動確認用)"
                 else:
-                    norm["symptom"] = f"{norm['source_title']}: 導入済み {inst} は最新"
+                    norm["symptom"] = f"{norm['source_title']}: 導入済み {inst} は公開候補以上"
         key = (norm["source_url"], norm["content_hash"])
         dedup[key] = norm
 
@@ -2003,10 +1979,7 @@ def resolve_vpm(unity):
         actual = read_json(manifest_path).get("locked", {}).get(name, {}).get("version")
         if actual == version:
             continue
-        core = lambda v: tuple(map(int, v.split("+", 1)[0].split("-", 1)[0].split(".")))
-        command = ("downgrade" if actual and
-                   (core(actual), "-" not in actual.split("+", 1)[0]) >= (core(version), True)
-                   else "install")
+        command = "downgrade" if actual and Version.parse(actual) >= Version.parse(version) else "install"
         print(vrc_get(unity, command, name, version, "--yes"), flush=True)
     if vpm_missing(unity, expected, read_json(manifest_path)):
         rc, out = vrc_get(unity, "resolve", check=False)
