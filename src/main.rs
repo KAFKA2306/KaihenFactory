@@ -532,6 +532,111 @@ struct Catalog {
     vault_path: Option<PathBuf>,
 }
 
+#[derive(Clone, Default, Deserialize)]
+struct DownloadQueue {
+    #[serde(default)]
+    unfetched_registered: Vec<DownloadQueueRegisteredItem>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    free_candidates: Vec<DownloadQueueFreeCandidate>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    mochifitter_recommended: Vec<DownloadQueueMochiFitterItem>,
+    #[serde(default)]
+    summary: DownloadQueueSummary,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct DownloadQueueRegisteredItem {
+    #[serde(default)]
+    #[allow(dead_code)]
+    product_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    name: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    category: Option<String>,
+    #[serde(default)]
+    booth_url: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    reason: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct DownloadQueueFreeCandidate {
+    #[serde(default)]
+    #[allow(dead_code)]
+    product_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    title: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    booth_url: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    discovery_class: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    matched_avatar_names: Vec<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct DownloadQueueMochiFitterItem {
+    #[serde(default)]
+    #[allow(dead_code)]
+    profile_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    avatar_name: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    download_url: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    priority_reason: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct DownloadQueueSummary {
+    #[serde(default)]
+    #[allow(dead_code)]
+    unfetched_registered_total: usize,
+    #[serde(default)]
+    unfetched_registered_3d: usize,
+    #[serde(default)]
+    #[allow(dead_code)]
+    unfetched_registered_outfit: usize,
+    #[serde(default)]
+    #[allow(dead_code)]
+    free_candidates_total: usize,
+    #[serde(default)]
+    #[allow(dead_code)]
+    mochifitter_recommended_total: usize,
+    #[serde(default)]
+    #[allow(dead_code)]
+    generated_at_utc: Option<String>,
+}
+
+fn load_download_queue(project_root: &Path) -> Option<DownloadQueue> {
+    let path = project_root.join("Library/KaihenFactory/download-queue.json");
+    let raw = fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn unfetched_registered_booth_urls(queue: &DownloadQueue) -> Vec<String> {
+    queue
+        .unfetched_registered
+        .iter()
+        .filter_map(|item| {
+            let url = item.booth_url.trim();
+            is_safe_booth_item_url(url).then(|| url.to_owned())
+        })
+        .collect()
+}
+
 struct ProductSearchEntry {
     name_low: String,
     key_low: String,
@@ -1827,6 +1932,7 @@ struct App {
     config_error: bool,
     paths: [String; 2],
     catalog: Catalog,
+    download_queue: Option<DownloadQueue>,
     catalog_gen: u64,
     search_index: Vec<ProductSearchEntry>,
     filter_cache_key: FilterCacheKey,
@@ -1929,6 +2035,7 @@ impl App {
             config_error,
             paths,
             catalog: Catalog::default(),
+            download_queue: None,
             catalog_gen: 0,
             search_index: Vec::new(),
             filter_cache_key: FilterCacheKey::default(),
@@ -2028,10 +2135,12 @@ impl App {
     }
 
     fn load_catalog(&mut self) -> Result<(), String> {
-        let p = Path::new(&self.project_root()).join("Library/KaihenFactory/catalog.json");
+        let project_root = PathBuf::from(self.project_root());
+        let p = project_root.join("Library/KaihenFactory/catalog.json");
         let c: Catalog = serde_json::from_slice(&fs::read(p).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.catalog = c;
+        self.download_queue = load_download_queue(&project_root);
         self.catalog_gen = self.catalog_gen.wrapping_add(1);
         if !self.combo_rule_manual_edit {
             self.combo_rule_loaded_key = None;
@@ -5607,6 +5716,35 @@ impl App {
                                 .on_hover_text("Auto DL（任意）の配布ページを開く。導入・開始は本人が行います。");
                             ui.hyperlink_to("VRCatalogue", "https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data");
                         });
+                        if let Some(queue) = &self.download_queue {
+                            let unfetched_total = queue.unfetched_registered.len();
+                            let unfetched_3d = queue.summary.unfetched_registered_3d;
+                            let booth_urls = unfetched_registered_booth_urls(queue);
+                            ui.add_space(theme::SPACE_1);
+                            ui.horizontal_wrapped(|ui| {
+                                let label = if unfetched_3d > 0 && unfetched_3d != unfetched_total {
+                                    format!("BLM登録済み未DL: {unfetched_total}件（3D {unfetched_3d}件）")
+                                } else {
+                                    format!("BLM登録済み未DL: {unfetched_total}件")
+                                };
+                                ui.label(egui::RichText::new(label).small().color(theme::MUTED_FOREGROUND));
+                                if ui
+                                    .add_enabled(
+                                        !booth_urls.is_empty(),
+                                        egui::Button::new(format!("未DL BOOTH URL一括コピー ({}件)", booth_urls.len())),
+                                    )
+                                    .on_hover_text("BOOTH Library Manager登録済みで未ダウンロード商品のBOOTH URLをクリップボードへコピーします。")
+                                    .on_disabled_hover_text("BOOTH Library Manager登録済みの未ダウンロード商品はありません。")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(booth_urls.join("\n"));
+                                    self.status = format!(
+                                        "BLM登録済み未DL BOOTH URL {}件をクリップボードへコピーしました。",
+                                        booth_urls.len()
+                                    );
+                                }
+                            });
+                        }
                     });
                 if let Some(error) = &self.catalog.dictionary_error {
                     ui.label(egui::RichText::new("▲ 公開辞書未取得のためBOOTHカテゴリで分類").small().color(theme::WARNING_FG))
@@ -8302,5 +8440,99 @@ mod tests {
             "items": [{"product_key": "local:b2"}],
             "overrides": [{"kind": "toggle", "target_path": "Horn_L", "enabled": false}]
         })));
+    }
+
+    #[test]
+    fn download_queue_loads_gracefully_and_filters_booth_urls() {
+        let root = tempfile::tempdir().unwrap();
+        let unity_base = root.path().join("unity_base");
+        let unity_ws = unity_base.join("KaihenFactory/default");
+        let lib_dir = unity_ws.join("Library/KaihenFactory");
+        fs::create_dir_all(&lib_dir).unwrap();
+
+        // Missing file yields None gracefully.
+        assert!(load_download_queue(&unity_ws).is_none());
+
+        // Invalid JSON yields None gracefully.
+        let queue_path = lib_dir.join("download-queue.json");
+        fs::write(&queue_path, "{broken json").unwrap();
+        assert!(load_download_queue(&unity_ws).is_none());
+
+        // Valid download-queue.json deserializes cleanly and filters unsafe URLs.
+        let queue_json = json!({
+            "schema_version": 1,
+            "unfetched_registered": [
+                {
+                    "product_id": "1001",
+                    "name": "Pending Outfit",
+                    "category": "3D衣装",
+                    "booth_url": "https://booth.pm/ja/items/1001",
+                    "reason": "not_in_booth_dir"
+                },
+                {
+                    "product_id": "1002",
+                    "name": "No Package Hair",
+                    "category": "3D髪型",
+                    "booth_url": "https://booth.pm/ja/items/1002",
+                    "reason": "no_unitypackage"
+                },
+                {
+                    "product_id": "1003",
+                    "name": "Unsafe Link",
+                    "category": "TRPG",
+                    "booth_url": "javascript:alert(1)",
+                    "reason": "not_in_booth_dir"
+                }
+            ],
+            "free_candidates": [
+                {
+                    "product_id": "2001",
+                    "title": "Free Ribbon",
+                    "booth_url": "https://booth.pm/ja/items/2001",
+                    "discovery_class": "matched_owned_avatar",
+                    "matched_avatar_names": ["SampleAvatar"]
+                }
+            ],
+            "mochifitter_recommended": [
+                {
+                    "profile_id": "mf-1",
+                    "avatar_name": "SampleAvatar",
+                    "download_url": "https://booth.pm/ja/items/3001",
+                    "priority_reason": "所持アバター"
+                }
+            ],
+            "summary": {
+                "unfetched_registered_total": 3,
+                "unfetched_registered_3d": 2,
+                "unfetched_registered_outfit": 1,
+                "free_candidates_total": 1,
+                "mochifitter_recommended_total": 1,
+                "generated_at_utc": "2026-12-13T13:30:00+00:00"
+            }
+        });
+        fs::write(&queue_path, serde_json::to_vec(&queue_json).unwrap()).unwrap();
+        let queue = load_download_queue(&unity_ws).expect("valid download-queue.json should load");
+        assert_eq!(queue.unfetched_registered.len(), 3);
+        assert_eq!(queue.summary.unfetched_registered_total, 3);
+        assert_eq!(queue.summary.unfetched_registered_3d, 2);
+        assert_eq!(queue.summary.unfetched_registered_outfit, 1);
+        assert_eq!(queue.free_candidates.len(), 1);
+        assert_eq!(queue.mochifitter_recommended.len(), 1);
+        assert_eq!(
+            unfetched_registered_booth_urls(&queue),
+            vec![
+                "https://booth.pm/ja/items/1001".to_string(),
+                "https://booth.pm/ja/items/1002".to_string(),
+            ]
+        );
+
+        // App::load_catalog populates download_queue alongside catalog.json.
+        fs::write(lib_dir.join("catalog.json"), r#"{"products": []}"#).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.paths = [root.path().to_string_lossy().into_owned(), unity_base.to_string_lossy().into_owned()];
+        app.load_catalog().unwrap();
+        let app_queue = app.download_queue.as_ref().expect("App::load_catalog should load download_queue");
+        assert_eq!(app_queue.unfetched_registered.len(), 3);
     }
 }
