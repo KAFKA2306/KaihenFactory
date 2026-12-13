@@ -3619,6 +3619,22 @@ fn format_check_setup_output(output: &str) -> String {
                 "未導入（非対応衣装の変換時に必要）"
             };
             lines.push(format!("MochiFitter本体: {mf}"));
+            if let Some(pm) = v.get("cau_playmode_settings").and_then(Value::as_object) {
+                let disabled = pm.get("reload_domain_disabled").and_then(Value::as_bool) == Some(true);
+                let found = pm.get("editor_settings_found").and_then(Value::as_bool) == Some(true);
+                let repaired = pm.get("repaired").and_then(Value::as_bool) == Some(true);
+                lines.push(if disabled {
+                    if repaired {
+                        "CAU PlayMode設定 (Reload Domain無効): OK（自動修復済み）".to_owned()
+                    } else {
+                        "CAU PlayMode設定 (Reload Domain無効): OK".to_owned()
+                    }
+                } else if found {
+                    "▲ CAU PlayMode設定: Reload Domainが有効（check-setup --fix で修復可）".to_owned()
+                } else {
+                    "CAU PlayMode設定: EditorSettings.asset 未検出".to_owned()
+                });
+            }
             if let Some(up) = v.get("unipeek").and_then(Value::as_object) {
                 let up_avail = up.get("available").and_then(Value::as_bool) == Some(true);
                 let up_src = up.get("source").and_then(Value::as_str).unwrap_or("optional");
@@ -7267,6 +7283,48 @@ mod tests {
         assert!(formatted.contains("Windows=OK / Quest=OK / iOS=未導入"));
         assert!(formatted.contains("VPM依存: OK"));
         assert!(formatted.contains("unipeek（任意）: 利用可能 (PATH)"));
+    }
+
+    #[test]
+    fn format_check_setup_output_surfaces_cau_playmode_settings() {
+        let raw_warn = r#"{
+  "unity_editor": "C:/Unity/Editor/Unity.exe",
+  "platform_support": {"windows": true, "quest": false, "ios": false},
+  "vpm_missing": [],
+  "vpm_ok": true,
+  "mochifitter_core_installed": true,
+  "cau_playmode_settings": {
+    "editor_settings_found": true,
+    "enter_play_mode_options_enabled": 0,
+    "enter_play_mode_options": 0,
+    "reload_domain_disabled": false,
+    "repaired": false,
+    "ok": false
+  },
+  "ok": true
+}"#;
+        let formatted_warn = format_check_setup_output(raw_warn);
+        assert!(formatted_warn.contains("Reload Domainが有効"));
+        assert!(formatted_warn.contains("check-setup --fix"));
+
+        let raw_ok = r#"{
+  "unity_editor": "C:/Unity/Editor/Unity.exe",
+  "platform_support": {"windows": true, "quest": false, "ios": false},
+  "vpm_missing": [],
+  "vpm_ok": true,
+  "mochifitter_core_installed": true,
+  "cau_playmode_settings": {
+    "editor_settings_found": true,
+    "enter_play_mode_options_enabled": 1,
+    "enter_play_mode_options": 3,
+    "reload_domain_disabled": true,
+    "repaired": false,
+    "ok": true
+  },
+  "ok": true
+}"#;
+        let formatted_ok = format_check_setup_output(raw_ok);
+        assert!(formatted_ok.contains("CAU PlayMode設定 (Reload Domain無効): OK"));
     }
 
     #[test]

@@ -379,6 +379,104 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 rc_fail = kaihen.main(["save-combination-rule", av_only_id])
             self.assertEqual(rc_fail, 1)
 
+    def test_check_setup_cau_playmode_settings_inspect_and_fix(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library" / "KaihenFactory"
+            (unity / "Packages").mkdir(parents=True)
+            (unity / "ProjectSettings").mkdir(parents=True)
+            data.mkdir(parents=True)
+            fake_editor = root / "Unity.exe"
+            fake_editor.write_text("stub", encoding="utf-8")
+
+            editor_settings = unity / "ProjectSettings" / "EditorSettings.asset"
+            editor_settings.write_text(
+                "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!159 &1\n"
+                "EditorSettings:\n"
+                "  m_SerializationMode: 2\n"
+                "  m_EnterPlayModeOptionsEnabled: 0\n"
+                "  m_EnterPlayModeOptions: 2\n",
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(kaihen, "vpm_missing", return_value=[]),
+                mock.patch.object(kaihen, "editor", return_value=fake_editor),
+                mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True, "quest": False, "ios": False}),
+                mock.patch.object(kaihen, "deploy") as mock_deploy,
+            ):
+                # Read-only check warns when EnterPlayModeOptions / ReloadDomain is not disabled.
+                buf = StringIO()
+                with mock.patch.object(sys, "stdout", buf):
+                    ok = kaihen.run_check_setup(unity, data, fix=False)
+                self.assertTrue(ok)
+                payload = json.loads(buf.getvalue())
+                pm = payload["cau_playmode_settings"]
+                self.assertTrue(pm["editor_settings_found"])
+                self.assertEqual(pm["enter_play_mode_options_enabled"], 0)
+                self.assertEqual(pm["enter_play_mode_options"], 2)
+                self.assertFalse(pm["reload_domain_disabled"])
+                self.assertFalse(pm["repaired"])
+                self.assertTrue(payload["warnings"])
+                mock_deploy.assert_not_called()
+
+                # check-setup --fix enables EnterPlayModeOptions and sets DisableDomainReload bit (preserving bit 1 -> 3).
+                buf_fix = StringIO()
+                with mock.patch.object(sys, "stdout", buf_fix):
+                    ok_fix = kaihen.run_check_setup(unity, data, fix=True)
+                self.assertTrue(ok_fix)
+                mock_deploy.assert_called_once()
+                payload_fix = json.loads(buf_fix.getvalue())
+                pm_fix = payload_fix["cau_playmode_settings"]
+                self.assertTrue(pm_fix["reload_domain_disabled"])
+                self.assertEqual(pm_fix["enter_play_mode_options_enabled"], 1)
+                self.assertEqual(pm_fix["enter_play_mode_options"], 3)
+                self.assertTrue(pm_fix["repaired"])
+                self.assertEqual(payload_fix["warnings"], [])
+
+            # Repair also inserts missing keys safely under EditorSettings:.
+            editor_settings.write_text(
+                "%YAML 1.1\n--- !u!159 &1\nEditorSettings:\n  m_SerializationMode: 2\n",
+                encoding="utf-8",
+            )
+            before_missing = kaihen.inspect_cau_playmode_settings(unity)
+            self.assertFalse(before_missing["reload_domain_disabled"])
+            self.assertTrue(kaihen.repair_cau_playmode_settings(unity))
+            after_missing = kaihen.inspect_cau_playmode_settings(unity)
+            self.assertTrue(after_missing["reload_domain_disabled"])
+            self.assertEqual(after_missing["enter_play_mode_options_enabled"], 1)
+            self.assertEqual(after_missing["enter_play_mode_options"], 1)
+
+            # Binary EditorSettings.asset is never corrupted.
+            editor_settings.write_bytes(b"\x00\x01binary-unity-asset")
+            binary_info = kaihen.inspect_cau_playmode_settings(unity)
+            self.assertFalse(binary_info["reload_domain_disabled"])
+            self.assertFalse(kaihen.repair_cau_playmode_settings(unity))
+
+    def test_unity_batch_cs_cau_review_and_headless_sdk_invariants(self):
+        batch_cs = (Path(__file__).resolve().parents[1] / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        # 1. OpenReview / SelectPendingUploads opens Control Panel + CAU and populates settingsOrGroups without uploading.
+        self.assertIn('EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel")', batch_cs)
+        self.assertIn("ContinuousAvatarUploader.OpenWindow()", batch_cs)
+        self.assertIn('so.FindProperty("settingsOrGroups")', batch_cs)
+        self.assertIn("cauWindow.Focus()", batch_cs)
+        self.assertNotIn("StartUpload(", batch_cs)
+        self.assertNotIn("DoStartUpload(", batch_cs)
+        # 2. Non-destructive Scene inspection helper and Prefab Mode warning.
+        self.assertIn('[MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder")]', batch_cs)
+        self.assertIn("HideFlags.DontSaveInEditor", batch_cs)
+        # 3. Headless batchmode VRChat SDK & Performance diagnostics.
+        self.assertIn("VRC.SDKBase.Validation.Performance.AvatarPerformance", batch_cs)
+        self.assertIn("CalculatePerformanceStats", batch_cs)
+        self.assertIn("Physics Collider Count", batch_cs)
+        self.assertIn("Phys Bone Transform Count", batch_cs)
+        self.assertIn("floor_adjust_offset", batch_cs)
+        self.assertIn("VisemeSkinnedMesh", batch_cs)
+        self.assertIn("Headless VRChat SDK diagnostics ran in batchmode", batch_cs)
+
 
 if __name__ == "__main__":
     unittest.main()
