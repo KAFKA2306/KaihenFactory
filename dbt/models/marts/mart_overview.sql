@@ -1,14 +1,16 @@
 with filter_keys(category) as (
     select * from (values
         ('candidates'), ('avatar'), ('clothing'), ('hair'),
-        ('accessory'), ('item'), ('unknown'), ('tool'), ('excluded')
+        ('accessory'), ('item'), ('wait'), ('unknown'), ('tool'), ('excluded')
     ) as filters(category)
 ),
 product_filters as (
     select 'product_filter' as metric, f.category,
         count(p.product_key) filter (where
-            (f.category = 'candidates' and p.selection_action in ('select_avatar', 'toggle_item'))
-            or p.selection_role = f.category
+            (f.category = 'candidates' and (p.can_select_avatar or p.can_add_item))
+            or (f.category = 'wait' and p.selection_action != 'none' and not p.can_select_avatar and not p.can_add_item)
+            or (f.category in ('avatar', 'clothing', 'hair', 'accessory', 'item') and p.selection_role = f.category and (p.can_select_avatar or p.can_add_item))
+            or (f.category in ('unknown', 'tool', 'excluded') and p.selection_role = f.category)
         ) as count
     from filter_keys f
     left join {{ ref('mart_products') }} p on true
@@ -26,8 +28,9 @@ upload_groups as (
             or (groups.category = 'attention' and u.state in ('stopped', 'compatibility_unconfirmed', 'output_missing', 'upload_review_required'))
             or (groups.category = 'cau_registered' and u.state = 'cau_registered')
             or (groups.category = 'confirmed' and u.state in ('upload_confirmed_cau', 'upload_confirmed_manual'))
+            or (groups.category = 'tryon_rendered' and u.has_complete_previews and u.state not in ('cancelled', 'dismissed'))
         ) as count
-    from (values ('pending'), ('attention'), ('cau_registered'), ('confirmed')) as groups(category)
+    from (values ('pending'), ('attention'), ('cau_registered'), ('confirmed'), ('tryon_rendered')) as groups(category)
     left join {{ ref('mart_uploads') }} u on true
     group by groups.category
 ),

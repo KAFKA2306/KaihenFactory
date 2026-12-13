@@ -116,8 +116,45 @@ select selection_id, platform, avatar_name, state,
     visual_qa_status, visual_qa_summary, visual_qa_checks,
     mod_base_applied_removals, mod_base_remaining_active,
     visual_approved,
+    has_complete_previews,
     (state = 'upload_review_required' and registered and not prefab_missing and not cau_missing
      and not historical_upload and has_complete_previews) as can_approve_visual,
+    (state in ('cau_registered', 'output_missing', 'upload_review_required', 'stopped')) as can_dismiss,
+    (state in ('pending', 'stopped', 'compatibility_unconfirmed')) as can_cancel,
+    case state
+        when 'cau_registered' then 'CAU準備完了'
+        when 'upload_confirmed_cau' then 'アップロード済み'
+        when 'upload_confirmed_manual' then 'アップロード済み'
+        when 'upload_review_required' then case when historical_upload then 'Unityで確認' else '外観要確認' end
+        when 'pending' then '試着作成待ち'
+        when 'stopped' then '作成停止'
+        when 'compatibility_unconfirmed' then '試着確認待ち'
+        when 'output_missing' then '出力要確認'
+        when 'dismissed' then 'Upload対象外'
+        when 'cancelled' then '取消済み'
+        else '状態不明'
+    end as display_status_label,
+    case
+        when state = 'cau_registered'
+            then '4アングル確認とCAU準備が完了しています（VRChatのアップロード権限取得後にUnityのCAUから送信できます）。'
+        when state in ('upload_confirmed_cau', 'upload_confirmed_manual')
+            then 'VRChatへのアップロードを確認済みです。'
+        when state = 'upload_review_required' and has_complete_previews and not historical_upload
+            then '4アングル画像を確認し、問題なければ「外観OK」でCAU準備完了へ進めます。'
+        when state = 'upload_review_required' and historical_upload
+            then '過去アップロード後に構成が変わっています。Unityで内容を確認してください。'
+        when state = 'upload_review_required'
+            then '4アングル画像が未作成の旧履歴です。「このコーデで再編集」から作り直せます。'
+        when state = 'pending'
+            then '「保存済みを実行」で4アングル試着とCAU準備を作成できます。'
+        when state = 'compatibility_unconfirmed'
+            then '試着確認が未チェックです。予約を取り消して選び直してください。'
+        when state = 'stopped'
+            then '原因を確認し、条件を整えてから「保存済みを実行」で再開できます。'
+        when state = 'dismissed'
+            then 'Upload対象から除外済みです（生成アバターと履歴は保持されています）。'
+        else ''
+    end as action_hint,
     scale_compensation, sdk_autofix_applied, validation_warnings,
     case when state = 'dismissed' then null
          when registered and prefab_missing

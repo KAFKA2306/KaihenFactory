@@ -1510,8 +1510,50 @@ def collect_asset_inspections(arow, sources, targets):
     }
 
 
+def _find_unipeek_bin():
+    configured = os.environ.get("KAIHEN_UNIPEEK_BIN")
+    if configured:
+        candidate = Path(configured)
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("unipeek")
+
+
+def _try_unipeek_thumbnail(unipeek_bin, package_file, prefab_path, output_path):
+    """Delegate pre-selection prefab thumbnail rendering to unipeek (0 Unity launches)."""
+    if not unipeek_bin or not prefab_path or not package_file.is_file():
+        return False
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=out_path.parent, suffix=".png", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        proc = subprocess.run(
+            [unipeek_bin, "thumb", f"{package_file}#{prefab_path}", "-o", str(tmp_path), "--size", "256"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=20,
+        )
+        if proc.returncode not in (0, 1) or not tmp_path.is_file():
+            return False
+        raw = tmp_path.read_bytes()
+        if (len(raw) < 24 or len(raw) > 4 * 1024 * 1024
+                or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
+                or not all(0 < int.from_bytes(raw[i:i + 4], "big") <= 2048 for i in (16, 20))):
+            return False
+        os.replace(tmp_path, out_path)
+        tmp_path = None
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
-    """Incrementally inspect BOOTH package and local project prefabs in Unity Batchmode."""
+    """Incrementally inspect BOOTH package and local project prefabs in Unity Batchmode (delegating missing package thumbnails to unipeek when installed)."""
     cache_path = safe(sources, "prefab_inspection_cache.json")
     ndjson_path = safe(sources, "prefab_inspections.ndjson")
     cached_entries = {}
@@ -1525,6 +1567,8 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
         except (OSError, json.JSONDecodeError, ValueError):
             cached_entries = {}
 
+    unipeek_bin = _find_unipeek_bin()
+    unipeek_updated = False
     pending = []
     for ck, item in targets.items():
         cached = cached_entries.get(ck)
@@ -1535,14 +1579,35 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
         if err_str and not err_str.startswith("Prefab not found"):
             pending.append(item)
             continue
-        if item["need_preview"] and not cached.get("preview_png") and cached.get("preview_source") == "none" and not cached.get("preview_reason"):
-            pending.append(item)
-            continue
-        if cached.get("preview_png") and not Path(item["preview_output_path"]).is_file():
+        preview_missing_only = (
+            (item["need_preview"] and not cached.get("preview_png") and cached.get("preview_source") == "none" and not cached.get("preview_reason"))
+            or (cached.get("preview_png") and not Path(item["preview_output_path"]).is_file())
+        )
+        if preview_missing_only:
+            if (unipeek_bin and item["source_kind"] == "package"
+                    and _try_unipeek_thumbnail(unipeek_bin, safe(booth, item["source"]), item["prefab_path"], item["preview_output_path"])):
+                cached["preview_png"] = True
+                cached["preview_source"] = "unipeek"
+                cached["preview_reason"] = ""
+                unipeek_updated = True
+                continue
             pending.append(item)
             continue
 
+    if unipeek_updated and not pending:
+        save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
+
     if pending:
+        if unipeek_bin:
+            for item in pending:
+                if item["source_kind"] == "package" and item["need_preview"]:
+                    try:
+                        pkg_file = safe(booth, item["source"])
+                    except ValueError:
+                        continue
+                    if _try_unipeek_thumbnail(unipeek_bin, pkg_file, item["prefab_path"], item["preview_output_path"]):
+                        item["need_preview"] = False
+                        item["unipeek_rendered"] = True
         if (unity / "Temp/UnityLockfile").exists():
             print("KAIHEN_PROGRESS: Unity起動中のため未検査PrefabのUnity解析をスキップします", flush=True)
         else:
@@ -1591,6 +1656,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                     with stage_prefab_inspection_closures(booth, unity, b_pkgs, scratch_dir=data) as staged_map:
                         send_targets = []
                         missing_stage = []
+                        unipeek_keys = {item["cache_key"] for item in b_pkgs if item.get("unipeek_rendered")}
                         for item in b_assets:
                             send_targets.append({
                                 "cache_key": item["cache_key"],
@@ -1633,10 +1699,10 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                 "has_mesh_renderer": False,
                                 "has_modular_avatar": False,
                                 "has_vrcfury": False,
-                                "preview_png": False,
+                                "preview_png": bool(item.get("unipeek_rendered")),
                                 "missing_scripts": 0,
-                                "preview_source": "none",
-                                "preview_reason": "検査用ステージング対象外のPrefabです",
+                                "preview_source": "unipeek" if item.get("unipeek_rendered") else "none",
+                                "preview_reason": "" if item.get("unipeek_rendered") else "検査用ステージング対象外のPrefabです",
                                 "error": "staging_skipped",
                                 "source_prefab_chain": [],
                                 "nested_prefabs": [],
@@ -1672,6 +1738,10 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                 for entry in res_obj.get("items") or []:
                                     ck = entry.get("cache_key")
                                     if ck:
+                                        if ck in unipeek_keys and not entry.get("preview_png"):
+                                            entry["preview_png"] = True
+                                            entry["preview_source"] = "unipeek"
+                                            entry["preview_reason"] = ""
                                         cached_entries[ck] = entry
                                 save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
                             else:
@@ -1837,8 +1907,8 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                        )}
             for name, sql in (
                 ("products", """select product_key, name, product_id, product_type, selection_role,
-                    selection_action, can_select_avatar, can_add_item, can_remove_item, selection_block_reason,
-                    selection_status, selectable_prefab_count, listed_outfit_count,
+                    selection_action, can_select_avatar, can_add_item, can_remove_item, is_selectable,
+                    selection_block_reason, selection_status, card_subtitle, selectable_prefab_count, listed_outfit_count,
                     image_uri, package_count,
                     [struct_pack(
                         package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256,
@@ -1848,9 +1918,9 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     single_prefab, known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
-                ("mochifitter_profiles", """select m.*,
-                    coalesce(t.avatar_name, '') as avatar_name,
-                    coalesce(t.avatar_name_key, '') as avatar_name_key,
+                ("mochifitter_profiles", """select m.* exclude (avatar_name, avatar_name_key),
+                    coalesce(nullif(t.avatar_name, ''), m.avatar_name, '') as avatar_name,
+                    coalesce(nullif(t.avatar_name_key, ''), m.avatar_name_key, '') as avatar_name_key,
                     (
                         coalesce(t.product_saved, false)
                         or exists (
@@ -2768,25 +2838,35 @@ def resolve_mochifitter_package_specs(unity, db, source_character, target_charac
             resume_condition="元アバター・変換先アバターの文字キーを確認してください。",
         )
 
-    raw_pid = str(profile_id or "").strip()
-    if "->" in raw_pid:
-        src_pref_id, dst_pref_id = (part.strip() for part in raw_pid.split("->", 1))
-    else:
-        src_pref_id, dst_pref_id = raw_pid, raw_pid
-    want_src_fc = "fc" in src_key or "fc" in src_pref_id.lower()
-    want_dst_fc = "fc" in dst_key or "fc" in dst_pref_id.lower()
-
     profile_lookup = {}
     for prof_row in db.execute("""
-        select profile_id, download_product_id, profile_version
+        select profile_id, download_product_id, profile_version, forward, reverse
         from main.stg_mochifitter__profiles
     """).fetchall():
-        pid_val, dl_id, p_ver = prof_row
+        pid_val, dl_id, p_ver, fwd, rev = prof_row
         if pid_val:
             profile_lookup[str(pid_val).strip()] = {
                 "download_product_id": str(dl_id or "").strip(),
                 "profile_version": str(p_ver or "").strip(),
+                "forward": bool(fwd),
+                "reverse": bool(rev),
             }
+
+    raw_pid = str(profile_id or "").strip()
+    if "->" in raw_pid:
+        src_pref_id, dst_pref_id = (part.strip() for part in raw_pid.split("->", 1))
+    elif raw_pid:
+        single_meta = profile_lookup.get(raw_pid)
+        if single_meta and single_meta["reverse"] and not single_meta["forward"]:
+            src_pref_id, dst_pref_id = raw_pid, ""
+        elif single_meta and single_meta["forward"] and not single_meta["reverse"]:
+            src_pref_id, dst_pref_id = "", raw_pid
+        else:
+            src_pref_id, dst_pref_id = raw_pid, raw_pid
+    else:
+        src_pref_id, dst_pref_id = "", ""
+    want_src_fc = "fc" in src_key or "fc" in src_pref_id.lower()
+    want_dst_fc = "fc" in dst_key or "fc" in dst_pref_id.lower()
 
     src_pref_meta = profile_lookup.get(src_pref_id) if src_pref_id else None
     dst_pref_meta = profile_lookup.get(dst_pref_id) if dst_pref_id else None

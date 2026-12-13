@@ -50,6 +50,12 @@ namespace KaihenFactory {
             public string fit_mode, source_character, target_character, profile_id;
             public string expected_stage1_config, expected_stage2_config;
         }
+        [Serializable] public class ItemFitResult {
+            public int item_index;
+            public string fit_mode, source_character, target_character, profile_id;
+            public string stage1_config, stage2_config;
+            public string converted_prefab_path, converted_prefab_guid;
+        }
         [Serializable] public class RendererNode {
             public string path, name, renderer_type;
             public bool active;
@@ -80,6 +86,7 @@ namespace KaihenFactory {
             public string fit_mode, source_character, target_character, profile_id;
             public string mochifitter_stage1_config, mochifitter_stage2_config;
             public string[] converted_outfit_prefab_paths, converted_outfit_prefab_guids;
+            public ItemFitResult[] item_fit_results;
             public string[] platforms;
             public string scale_compensation;
             public float retarget_max_pos_delta, retarget_max_rot_delta;
@@ -2204,7 +2211,8 @@ namespace KaihenFactory {
 
         static void FinalizeAvatarVariant(
             Job job, string data, GameObject avatar, GameObject[] items, List<string> createdAssets,
-            string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids) {
+            string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids,
+            ItemFitResult[] itemFitResults = null) {
             var projectRoot = Directory.GetParent(Application.dataPath).FullName;
             var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
             var cau = SettingDirectory + "/" + job.selection_id + ".asset";
@@ -2317,6 +2325,7 @@ namespace KaihenFactory {
                         mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
                         converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
                         converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
+                        item_fit_results = itemFitResults ?? Array.Empty<ItemFitResult>(),
                         scale_compensation = scaleSummary,
                         retarget_max_pos_delta = maxPosDelta,
                         retarget_max_rot_delta = maxRotDelta,
@@ -2371,6 +2380,7 @@ namespace KaihenFactory {
                     mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
                     converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
                     converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
+                    item_fit_results = itemFitResults ?? Array.Empty<ItemFitResult>(),
                     scale_compensation = scaleSummary,
                     retarget_max_pos_delta = maxPosDelta,
                     retarget_max_rot_delta = maxRotDelta,
@@ -2437,10 +2447,11 @@ namespace KaihenFactory {
         static void RunMochiFitterSequence(
             Job job, string data, GameObject avatar, GameObject[] sourceItems, int idx,
             GameObject[] convertedItems, string[] convertedPaths, string[] convertedGuids,
+            ItemFitResult[] itemFitResults,
             List<string> createdAssets, string stage1Cfg, string stage2Cfg) {
             if (idx >= sourceItems.Length) {
                 FinalizeAvatarVariant(job, data, avatar, convertedItems, createdAssets,
-                    stage1Cfg, stage2Cfg, convertedPaths, convertedGuids);
+                    stage1Cfg, stage2Cfg, convertedPaths, convertedGuids, itemFitResults);
                 if (Application.isBatchMode) EditorApplication.Exit(0);
                 return;
             }
@@ -2449,8 +2460,19 @@ namespace KaihenFactory {
                 convertedItems[idx] = sourceItems[idx];
                 convertedPaths[idx] = "";
                 convertedGuids[idx] = "";
+                itemFitResults[idx] = new ItemFitResult {
+                    item_index = idx,
+                    fit_mode = "native",
+                    source_character = "",
+                    target_character = "",
+                    profile_id = "",
+                    stage1_config = "",
+                    stage2_config = "",
+                    converted_prefab_path = "",
+                    converted_prefab_guid = "",
+                };
                 RunMochiFitterSequence(job, data, avatar, sourceItems, idx + 1,
-                    convertedItems, convertedPaths, convertedGuids, createdAssets, stage1Cfg, stage2Cfg);
+                    convertedItems, convertedPaths, convertedGuids, itemFitResults, createdAssets, stage1Cfg, stage2Cfg);
                 return;
             }
             if (string.IsNullOrWhiteSpace(itemFit.source_character) || string.IsNullOrWhiteSpace(itemFit.target_character))
@@ -2535,6 +2557,17 @@ namespace KaihenFactory {
                 var srcDisplay = ReflectedValue(matchedConv, "displayName") as string ?? srcName;
                 var convStage1 = ReflectedValue(matchedConv, "templateStage1Config") as string ?? "";
                 var convStage2 = ReflectedValue(matchedConv, "templateStage2Config") as string ?? ReflectedValue(matchedConv, "configFilePath") as string ?? "";
+                itemFitResults[idx] = new ItemFitResult {
+                    item_index = idx,
+                    fit_mode = "mochifitter",
+                    source_character = itemFit.source_character ?? "",
+                    target_character = itemFit.target_character ?? "",
+                    profile_id = itemFit.profile_id ?? "",
+                    stage1_config = convStage1,
+                    stage2_config = convStage2,
+                    converted_prefab_path = "",
+                    converted_prefab_guid = "",
+                };
                 if (!string.IsNullOrEmpty(convStage1)) {
                     stage1Cfg = string.IsNullOrEmpty(stage1Cfg) ? convStage1 : (stage1Cfg + " | " + convStage1);
                 }
@@ -2635,9 +2668,13 @@ namespace KaihenFactory {
                     convertedItems[idx] = convPrefab;
                     convertedPaths[idx] = normalizedOutPath;
                     convertedGuids[idx] = outGuid;
+                    if (itemFitResults[idx] != null) {
+                        itemFitResults[idx].converted_prefab_path = normalizedOutPath;
+                        itemFitResults[idx].converted_prefab_guid = outGuid;
+                    }
                     createdAssets.Add(normalizedOutPath);
                     RunMochiFitterSequence(job, data, avatar, sourceItems, idx + 1,
-                        convertedItems, convertedPaths, convertedGuids, createdAssets, stage1Cfg, stage2Cfg);
+                        convertedItems, convertedPaths, convertedGuids, itemFitResults, createdAssets, stage1Cfg, stage2Cfg);
                 } catch (Exception ex) {
                     EditorApplication.update -= poller;
                     Debug.LogException(ex);
@@ -2687,6 +2724,7 @@ namespace KaihenFactory {
                     RunMochiFitterSequence(
                         job, data, avatar, items, 0,
                         new GameObject[items.Length], new string[items.Length], new string[items.Length],
+                        new ItemFitResult[items.Length],
                         createdAssets, "", "");
                     return;
                 } catch (Exception ex) {
@@ -2696,7 +2734,18 @@ namespace KaihenFactory {
                 }
             }
             try {
-                FinalizeAvatarVariant(job, data, avatar, items, createdAssets, "", "", Array.Empty<string>(), Array.Empty<string>());
+                var nativeFitResults = Enumerable.Range(0, items.Length).Select(i => new ItemFitResult {
+                    item_index = i,
+                    fit_mode = "native",
+                    source_character = "",
+                    target_character = "",
+                    profile_id = "",
+                    stage1_config = "",
+                    stage2_config = "",
+                    converted_prefab_path = "",
+                    converted_prefab_guid = "",
+                }).ToArray();
+                FinalizeAvatarVariant(job, data, avatar, items, createdAssets, "", "", Array.Empty<string>(), Array.Empty<string>(), nativeFitResults);
             } catch (Exception ex) {
                 Debug.LogException(ex);
                 if (Application.isBatchMode) {

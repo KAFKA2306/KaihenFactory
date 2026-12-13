@@ -587,54 +587,137 @@ def inspect_archive(tf, *, retain_meta=True):
     return entries, archive_paths, prefabs
 
 
+def _valid_png_bytes(raw):
+    return (
+        len(raw) >= 24
+        and raw[:8] == b"\x89PNG\r\n\x1a\n"
+        and raw[12:16] == b"IHDR"
+        and all(0 < int.from_bytes(raw[i:i + 4], "big") <= 2048 for i in (16, 20))
+    )
+
+
+def _prefab_yaml_hints(payload):
+    has_mesh = re.search(rb"(?m)^--- !u!(?:137|23)\b", payload) is not None
+    has_ma = b"ModularAvatar" in payload or b"VRCFury" in payload
+    role_hint = None
+    # A serialized descriptor is only a candidate hint. Unity
+    # resolves inherited/stripped components and actual SDK types.
+    for block in re.split(rb"(?m)^--- !u!", payload):
+        if not block.startswith(b"114 "):
+            continue
+        if (re.search(rb"(?m)^  m_EditorClassIdentifier: .*VRCAvatarDescriptor\s*$", block)
+                or (re.search(rb"(?m)^  ViewPosition:", block)
+                    and re.search(rb"(?m)^  baseAnimationLayers:", block)
+                    and re.search(rb"(?m)^  specialAnimationLayers:", block))):
+            role_hint = "descriptor_candidate"
+            break
+    return has_mesh, has_ma, role_hint
+
+
+def _write_preview_png(preview_dir, guid, raw):
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    target = safe(preview_dir, guid + ".png")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=preview_dir, delete=False) as out:
+            temporary = Path(out.name)
+            out.write(raw)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def list_prefabs(package, preview_dir=None, asset_index=None):
+    """Single-pass sequential scan of a .unitypackage: validates safety, extracts prefab hints & previews without gzip re-seeks."""
     previews, hints, mesh_hints, ma_hints = set(), {}, set(), set()
+    members, paths, metas = {}, {}, {}
+    preview_buffers = {}
+    preview_buffered_bytes = 0
+    overflow_previews = []
+    preview_budget = 32 * 1024 * 1024
     with tarfile.open(package, "r:gz") as tf:
-        entries, _, prefabs = inspect_archive(tf, retain_meta=False)
+        for member in tf:
+            name = member.name.rstrip("/")
+            if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
+                continue
+            if not member.isfile() or not re.fullmatch(r"[0-9a-fA-F]{32}/(?:asset|asset\.meta|pathname|preview\.png)", name):
+                raise ValueError("Unsafe or unsupported archive member")
+            name = name.lower()
+            if name in members:
+                raise ValueError("Duplicate archive member")
+            members[name] = member
+            guid, _, leaf = name.partition("/")
+            if leaf == "pathname":
+                paths[name] = pathname(read_member(tf, member, 65536))
+            elif leaf == "asset.meta":
+                meta = read_member(tf, member)
+                if meta_guid(meta) != guid:
+                    raise ValueError("Archive GUID mismatch")
+                is_folder = re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M) is not None
+                metas[name] = (None, is_folder)
+            elif leaf == "asset" and member.size <= 16 * 1024 * 1024:
+                known_path = paths.get(guid + "/pathname")
+                if known_path is None or known_path.lower().endswith(".prefab"):
+                    with tf.extractfile(member) as f:
+                        head = f.read(5)
+                        if head == b"%YAML":
+                            payload = head + f.read()
+                            has_mesh, has_ma, role_hint = _prefab_yaml_hints(payload)
+                            del payload
+                            if has_mesh:
+                                mesh_hints.add(guid)
+                            if has_ma:
+                                ma_hints.add(guid)
+                            if role_hint is not None:
+                                hints[guid] = role_hint
+            elif leaf == "preview.png" and preview_dir is not None and member.size <= 4 * 1024 * 1024:
+                known_path = paths.get(guid + "/pathname")
+                if known_path is None or known_path.lower().endswith(".prefab"):
+                    if preview_buffered_bytes + member.size <= preview_budget:
+                        raw = read_member(tf, member, 4 * 1024 * 1024)
+                        if _valid_png_bytes(raw):
+                            preview_buffers[guid] = raw
+                            preview_buffered_bytes += len(raw)
+                    else:
+                        overflow_previews.append((guid, member))
+
+        entries, archive_paths = {}, {}
+        for name, member in members.items():
+            if not name.endswith("/pathname"):
+                continue
+            guid = name.split("/")[0]
+            path = paths[name]
+            if path.casefold() in archive_paths:
+                raise ValueError("Duplicate package path")
+            meta_member = members.get(guid + "/asset.meta")
+            if meta_member is None:
+                raise ValueError("Missing archive meta")
+            meta, is_folder = metas[guid + "/asset.meta"]
+            asset = members.get(guid + "/asset")
+            if asset is None and not is_folder:
+                raise ValueError("Missing archive asset")
+            entries[guid] = (path, meta, asset)
+            archive_paths[path.casefold()] = guid
+        if any(name.split("/")[0] not in entries for name in members):
+            raise ValueError("Archive member without pathname")
+        prefabs = {g: p for g, (p, _, a) in entries.items() if a and p.lower().endswith(".prefab")}
         if asset_index is not None:
             asset_index.extend({"guid": guid, "path": entry[0]} for guid, entry in sorted(entries.items()))
-        for member in tf.getmembers():
-            guid, _, name = member.name.lower().partition("/")
-            if guid not in prefabs:
-                continue
-            if name == "asset" and member.size <= 16 * 1024 * 1024:
-                payload = read_member(tf, member)
-                if payload.startswith(b"%YAML"):
-                    if re.search(rb"(?m)^--- !u!(?:137|23)\b", payload):
-                        mesh_hints.add(guid)
-                    if b"ModularAvatar" in payload or b"VRCFury" in payload:
-                        ma_hints.add(guid)
-                    # A serialized descriptor is only a candidate hint. Unity
-                    # resolves inherited/stripped components and actual SDK types.
-                    for block in re.split(rb"(?m)^--- !u!", payload):
-                        if not block.startswith(b"114 "):
-                            continue
-                        if (re.search(rb"(?m)^  m_EditorClassIdentifier: .*VRCAvatarDescriptor\s*$", block)
-                                or (re.search(rb"(?m)^  ViewPosition:", block)
-                                    and re.search(rb"(?m)^  baseAnimationLayers:", block)
-                                    and re.search(rb"(?m)^  specialAnimationLayers:", block))):
-                            hints[guid] = "descriptor_candidate"
-                            break
-            if name == "preview.png" and preview_dir is not None:
-                if member.size > 4 * 1024 * 1024:
+        if preview_dir is not None:
+            for guid in prefabs:
+                raw = preview_buffers.pop(guid, None)
+                if raw is not None:
+                    _write_preview_png(preview_dir, guid, raw)
+                    previews.add(guid)
+            preview_buffers.clear()
+            for guid, member in overflow_previews:
+                if guid not in prefabs or guid in previews:
                     continue
                 raw = read_member(tf, member, 4 * 1024 * 1024)
-                # Bound decoded image dimensions as well as the archived byte size.
-                if (len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
-                        or not all(0 < int.from_bytes(raw[i:i+4], "big") <= 2048 for i in (16, 20))):
-                    continue
-                preview_dir.mkdir(parents=True, exist_ok=True)
-                target = safe(preview_dir, guid + ".png")
-                temporary = None
-                try:
-                    with tempfile.NamedTemporaryFile(dir=preview_dir, delete=False) as out:
-                        temporary = Path(out.name)
-                        out.write(raw)
-                    os.replace(temporary, target)
-                finally:
-                    if temporary is not None:
-                        temporary.unlink(missing_ok=True)
-                previews.add(guid)
+                if _valid_png_bytes(raw):
+                    _write_preview_png(preview_dir, guid, raw)
+                    previews.add(guid)
     return [{"guid": guid, "path": path, "preview_png": guid in previews,
              "role_hint": hints.get(guid, "unknown"),
              "has_mesh_hint": guid in mesh_hints,
