@@ -158,33 +158,130 @@ def paths(create=False):
 
 
 class WriterBusy(Exception):
-    pass
+    def __init__(self, owner=None, alive=None):
+        self.owner = owner if isinstance(owner, dict) else {}
+        self.alive = alive
+        super().__init__(self.format_message())
+
+    def format_message(self):
+        pid = self.owner.get("pid")
+        cmd = self.owner.get("command")
+        started = self.owner.get("started_at_utc")
+        parts = []
+        if pid is not None:
+            if self.alive is True:
+                state = "running"
+            elif self.alive is False:
+                state = "not running"
+            else:
+                state = "liveness unknown"
+            parts.append(f"pid={pid} ({state})")
+        if cmd:
+            parts.append(f"command={cmd}")
+        if started:
+            parts.append(f"started_at_utc={started}")
+        if parts:
+            return "another local writer holds the lock (" + ", ".join(parts) + ")"
+        return "another local writer holds the lock"
+
+
+def _pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return None
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _read_lock_owner(stream):
+    try:
+        stream.seek(1)
+        raw = stream.read(4096)
+    except OSError:
+        return {}
+    text = raw.strip(b"\x00 \t\r\n").decode("utf-8", errors="replace")
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 @contextmanager
-def writer_lock(path):
-    with path.open("a+b") as stream:
+def writer_lock(path, *, command=None):
+    import datetime as dt
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+b") as stream:
         if os.name == "nt":
             import msvcrt
-            if path.stat().st_size == 0:
-                stream.write(b"\0")
+            if os.fstat(stream.fileno()).st_size == 0:
+                stream.write(b"\n")
                 stream.flush()
             stream.seek(0)
             try:
                 msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
                 if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise WriterBusy from exc
+                    owner = _read_lock_owner(stream)
+                    raise WriterBusy(owner=owner, alive=_pid_alive(owner.get("pid"))) from exc
                 raise
         else:
             import fcntl
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise WriterBusy from exc
+                owner = _read_lock_owner(stream)
+                raise WriterBusy(owner=owner, alive=_pid_alive(owner.get("pid"))) from exc
+            if os.fstat(stream.fileno()).st_size == 0:
+                stream.write(b"\n")
+                stream.flush()
+        payload = json.dumps(
+            {
+                "pid": os.getpid(),
+                "command": command or (" ".join(sys.argv[1:2]) if len(sys.argv) > 1 else "kaihen"),
+                "started_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8") + b"\n"
+        try:
+            stream.seek(1)
+            stream.truncate(1)
+            stream.write(payload)
+            stream.flush()
+        except OSError:
+            pass
         try:
             yield
         finally:
+            try:
+                stream.seek(1)
+                stream.truncate(1)
+                stream.flush()
+            except OSError:
+                pass
             if os.name == "nt":
                 stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
@@ -3683,6 +3780,28 @@ def _unpack_issue_row(row):
     return issue_id, event_id, stage, error_code, missing_guids or (), target_guid, condition_hash, resume_condition
 
 
+def parse_create_avatar_args(args):
+    review = False
+    selection_ids = []
+    idx = 1
+    while idx < len(args):
+        token = args[idx]
+        if token == "--review":
+            review = True
+            idx += 1
+        elif token == "--selection-id":
+            if idx + 1 >= len(args):
+                raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]")
+            selection_ids.append(identity({"selection_id": args[idx + 1]}))
+            idx += 2
+        elif token.startswith("--selection-id="):
+            selection_ids.append(identity({"selection_id": token.split("=", 1)[1]}))
+            idx += 1
+        else:
+            raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]")
+    return review, selection_ids
+
+
 def run(
     booth,
     unity,
@@ -3696,10 +3815,15 @@ def run(
     lookup_mochifitter=None,
     lookup_mod_base=None,
     verify_mochifitter_routes=None,
+    selection_ids=None,
+    mutated_out=None,
 ):
     import datetime as dt
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
+    def mark_mutated():
+        if isinstance(mutated_out, dict):
+            mutated_out["mutated"] = True
     def attempt_logs(attempt):
         return safe(unity, ".kaihenfactory/logs/" + str(uuid.UUID(attempt["attempt_id"])))
 
@@ -3726,6 +3850,7 @@ def run(
                         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                         "stage": effective_stage, "symptom": message,
                         "source": source, **details})
+            mark_mutated()
             if source is not None:
                 print("診断ログの保存先:", source, file=sys.stderr, flush=True)
     def record_import_warning(attempt, warning):
@@ -3767,6 +3892,7 @@ def run(
         if referenced_by_rows:
             payload["referenced_by"] = referenced_by_rows
         save(path, payload)
+        mark_mutated()
         if error_code == "missing_non_script_dependency_guids":
             print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
         else:
@@ -3785,6 +3911,7 @@ def run(
                 "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
                 "resolution_result": "success", "source": "completed_batch",
                 "evidence": str(result_path.relative_to(unity)) + " / attempt " + attempt["attempt_id"]})
+            mark_mutated()
             resolved = True
         return resolved
     changed = False
@@ -3801,6 +3928,7 @@ def run(
                 if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
                     raise ValueError("Original selection changed")
                 save(result, completed_batch(unity, response, old))
+                mark_mutated()
                 cleanup_checkpoint(old_cp)
                 resolve_previous(old, result)
                 changed = True
@@ -3843,6 +3971,20 @@ def run(
     superseded = {r.get("supersedes_selection_id") for r in requests
                   if r.get("decision") in ("accepted", "cancelled", "dismissed")}
     failed = False
+    if selection_ids:
+        selected_filter = list(dict.fromkeys(identity({"selection_id": sid}) for sid in selection_ids))
+        current_accepted_ids = {identity(r) for r in accepted if identity(r) not in superseded}
+        missing_ids = [sid for sid in selected_filter if sid not in current_accepted_ids]
+        if missing_ids:
+            failed = True
+            for sid in missing_ids:
+                print(
+                    f"stopped: {sid} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        selected_set = set(selected_filter)
+        accepted = [r for r in accepted if identity(r) in selected_set]
     deployed = False
     for row in accepted:
         id_ = identity(row)
@@ -3931,6 +4073,7 @@ def run(
                     ),
                 )
             save(active, attempt)
+            mark_mutated()
             if not deployed:
                 stage = "VPM依存・Unity拡張の準備"
                 deploy(unity, data)
@@ -4102,6 +4245,7 @@ def run(
                                    stdout=launch, stderr=subprocess.STDOUT, check=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
+            mark_mutated()
             active.unlink()
             cleanup_checkpoint(cp_dir)
             resolve_previous(attempt, result_path)
@@ -4628,7 +4772,7 @@ if __name__ == "__main__":
                 "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
-                "  create-avatar [--review]        Create saved avatar modifications\n"
+                "  create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
                 "  approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n"
@@ -4640,7 +4784,7 @@ if __name__ == "__main__":
             _, unity, _, _ = paths(create=False)
             data = safe(unity, "Library/KaihenFactory")
             data.mkdir(parents=True, exist_ok=True)
-            with writer_lock(safe(data, "writer.lock")):
+            with writer_lock(safe(data, "writer.lock"), command=" ".join(args)):
                 ok = run_check_setup(unity, data, fix=("--fix" in args))
             raise SystemExit(0 if ok else 2)
         if args[0] == "propose-edit":
@@ -4648,21 +4792,24 @@ if __name__ == "__main__":
                 raise ValueError("Usage: kaihen.py propose-edit <selection_id> <instruction>")
             _, unity, _, _ = paths(create=False)
             data = safe(unity, "Library/KaihenFactory")
-            with writer_lock(safe(data, "writer.lock")):
+            with writer_lock(safe(data, "writer.lock"), command="propose-edit"):
                 propose_edit(unity, data, args[1], args[2])
             raise SystemExit(0)
         is_propose = len(args) >= 1 and args[0] == "propose"
         if is_propose and args != ["propose"]:
             raise ValueError("Usage: kaihen.py propose")
-        review = args == ["create-avatar", "--review"]
-        if review:
+        review = False
+        selection_ids = []
+        raw_command = " ".join(args)
+        if args[0] == "create-avatar":
+            review, selection_ids = parse_create_avatar_args(args)
             args = ["create-avatar"]
         if args == ["refresh-catalog"]:
             print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
         booth, unity, db_dir, target = paths(create=args == ["refresh-catalog"])
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
-        with writer_lock(safe(data, "writer.lock")):
+        with writer_lock(safe(data, "writer.lock"), command=raw_command):
             if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancelled = cancel_pending(unity, data, args[1])
                 if cancelled:
@@ -4774,6 +4921,7 @@ if __name__ == "__main__":
                                 "keep_objects": list(keep or ()),
                             }
                         return {"strip_base_clothing": bool(strip_clothing), "remove_objects": [], "keep_objects": []}
+                    mutated_state = {"mutated": False}
                     ok = run(
                         booth,
                         unity,
@@ -4786,8 +4934,11 @@ if __name__ == "__main__":
                         lookup_mochifitter=lookup_mochifitter,
                         lookup_mod_base=lookup_mod_base,
                         verify_mochifitter_routes=verify_mf_routes,
+                        selection_ids=selection_ids or None,
+                        mutated_out=mutated_state,
                     )
-            refresh_locked(booth, unity, data, db_dir, target, public_inputs)
+            if args != ["create-avatar"] or mutated_state["mutated"]:
+                refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:
                     deploy(unity, data)
@@ -4795,16 +4946,16 @@ if __name__ == "__main__":
                     # The published catalog remains usable even if Unity preparation fails.
                     print(f"stopped: Unity・VPMの準備: {exc}", file=sys.stderr, flush=True)
                     ok = False
-            if review:
-                try:
-                    open_review(unity, data)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
+        if review:
+            try:
+                open_review(unity, data)
+            except (OSError, ValueError, RuntimeError) as exc:
+                print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
         # Only the CLI can attest that both publications completed.
         print("KAIHEN_SYNC_COMPLETE", flush=True)
         raise SystemExit(0 if ok else 2)
-    except WriterBusy:
-        print("blocked: another local writer holds the lock", file=sys.stderr)
+    except WriterBusy as exc:
+        print(f"blocked: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(75)
     except Exception as exc:
         import traceback
