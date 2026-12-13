@@ -3854,13 +3854,16 @@ impl App {
                             let mut removed = false;
                             theme::card_frame(false).show(ui, |ui| {
                                 ui.set_max_width(ui.available_width());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("外す").on_hover_text("この衣装を今回のコーデから外す").clicked() {
-                                        removed = true;
-                                    }
-                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate())
-                                            .on_hover_text(name);
+                                ui.horizontal(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("外す").on_hover_text("この衣装を今回のコーデから外す").clicked() {
+                                            removed = true;
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate())
+                                                .on_hover_text(name);
+                                        });
                                     });
                                 });
                                 ui.horizontal_wrapped(|ui| {
@@ -6511,6 +6514,7 @@ mod tests {
     #[test]
     fn paper_theme_forces_light_fills_and_left_panel_never_overflows() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         theme::apply(&ctx);
         let _ = install_japanese_font(&ctx);
         for variant in [egui::Theme::Light, egui::Theme::Dark] {
@@ -6547,9 +6551,16 @@ mod tests {
             Some("2001"),
             vec!["1001"],
         );
-        app.catalog.products = vec![av, dress];
+        let ribbon = sample_product(
+            "local:b3",
+            "リボン",
+            "clothing",
+            Some("2002"),
+            vec!["1001"],
+        );
+        app.catalog.products = vec![av, dress, ribbon];
         app.avatar = Some("local:b1".into());
-        app.items = vec!["local:b2".into()];
+        app.items = vec!["local:b2".into(), "local:b3".into()];
         app.catalog.public_knowledge = vec![json!({
             "kind": "remedy",
             "source_title": "長い公開知見タイトルのテスト記事（日本語ラップ確認用）",
@@ -6594,10 +6605,19 @@ mod tests {
             ..Default::default()
         };
         // Run two frames so PanelState settles across frames just like a live window.
+        let mut nodes_by_id: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node> =
+            std::collections::HashMap::new();
+        let mut last_shapes = Vec::new();
         for _ in 0..2 {
-            let _ = ctx.run(raw_input.clone(), |ctx| {
+            let output = ctx.run(raw_input.clone(), |ctx| {
                 app.draw_ui(ctx);
             });
+            if let Some(update) = output.platform_output.accesskit_update {
+                for (id, node) in update.nodes {
+                    nodes_by_id.insert(id, node);
+                }
+            }
+            last_shapes = output.shapes;
         }
 
         let left_state = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("selection-tools"))
@@ -6606,6 +6626,98 @@ mod tests {
         assert!(
             left_max_x <= 293.0,
             "Real App left panel overflowed default width 292.0: got {left_max_x}"
+        );
+
+        // Verify Step 2 outfit cards stay 1-row tall (never vertically stretched) and keep
+        // truncated titles on the left, "外す" flush right, and Step 3 visible on screen.
+        let find_all_bounds = |needle: &str| {
+            let mut rects: Vec<egui::accesskit::Rect> = nodes_by_id
+                .values()
+                .filter_map(|node| {
+                    let label = node.label().unwrap_or("");
+                    if label.contains(needle) {
+                        node.bounds()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            rects.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+            assert!(!rects.is_empty(), "missing accesskit node containing {needle:?}");
+            rects
+        };
+        let mut text_rects: Vec<(String, egui::Rect)> = Vec::new();
+        fn collect_text_rects(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_owned(), ts.visual_bounding_rect()));
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for child in shapes {
+                        collect_text_rects(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &last_shapes {
+            collect_text_rects(&clipped.shape, &mut text_rects);
+        }
+        let find_text_rect = |needle: &str| {
+            text_rects
+                .iter()
+                .find(|(text, rect)| text.contains(needle) && rect.min.x < left_max_x)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("missing rendered text in left panel containing {needle:?}"))
+        };
+
+        let remove_buttons = find_all_bounds("外す");
+        assert_eq!(remove_buttons.len(), 2, "expected 2 Step 2 外す buttons");
+        let apply_details = find_all_bounds("適用方式・詳細");
+        assert_eq!(apply_details.len(), 2, "expected 2 Step 2 適用方式・詳細 headers");
+        let step3_bounds = find_all_bounds("Step 3")[0];
+        let advanced_bounds = find_all_bounds("詳細オプション")[0];
+
+        let long_title_rect = find_text_rect("とても長い衣装");
+        let short_title_rect = find_text_rect("リボン");
+        let normal_badge_rect = find_text_rect("通常適用");
+
+        // Long outfit title stays 1-row tall, does not overlap 外す, and is clipped inside sidebar.
+        assert!(
+            long_title_rect.height() <= 24.0,
+            "Step 2 long outfit title wrapped or stretched vertically: {long_title_rect:?}"
+        );
+        assert!(
+            (long_title_rect.min.y as f64 - remove_buttons[0].y0).abs() <= 10.0,
+            "Step 2 long title and 外す button not aligned on same row: title={long_title_rect:?}, remove={:?}",
+            remove_buttons[0]
+        );
+        assert!(
+            (long_title_rect.max.x as f64) <= remove_buttons[0].x0 + 1.0,
+            "Step 2 long title overlapped 外す button: title={long_title_rect:?}, remove={:?}",
+            remove_buttons[0]
+        );
+        assert!(
+            (short_title_rect.min.y as f64 - remove_buttons[1].y0).abs() <= 10.0,
+            "Step 2 short title and 外す button not aligned on same row: title={short_title_rect:?}, remove={:?}",
+            remove_buttons[1]
+        );
+        assert!(
+            (remove_buttons[0].x1 - remove_buttons[1].x1).abs() <= 1.0
+                && remove_buttons[0].x1 <= left_max_x as f64,
+            "Step 2 外す buttons should stay flush right within sidebar: {:?}",
+            remove_buttons
+        );
+        assert!(
+            (normal_badge_rect.min.y as f64) - remove_buttons[0].y1 <= 24.0
+                && apply_details[0].y0 - remove_buttons[0].y1 <= 60.0,
+            "Step 2 card stretched vertically: remove={:?}, badge={normal_badge_rect:?}, details={:?}",
+            remove_buttons[0],
+            apply_details[0]
+        );
+        assert!(
+            step3_bounds.y1 <= 700.0 && advanced_bounds.y1 <= 760.0,
+            "Step 3 / 詳細オプション pushed off viewport: step3={step3_bounds:?}, advanced={advanced_bounds:?}"
         );
         // Verify public knowledge collapsing header is closed by default.
         let pk_id = egui::Id::new("selection-tools")
