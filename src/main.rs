@@ -19,6 +19,7 @@ const PREVIEW_UPLOAD_BUDGET_PER_FRAME: usize = 24;
 const MAX_PREVIEW_CACHE_ENTRIES: usize = 128;
 const MAX_PENDING_PREVIEWS: usize = 16;
 const PREVIEW_THUMBNAIL_SIZE: (u32, u32) = (360, 360);
+const MAX_LOCK_RETRIES: u8 = 5;
 
 /// Tokens aligned with KAFKA2306/design `paper` theme (`foundation.tokens.json`).
 mod theme {
@@ -1287,7 +1288,9 @@ struct App {
     issue_evidence: String,
     child: Option<(Child, tempfile::NamedTempFile, &'static str, Vec<String>)>,
     ready: bool,
-    retry_at: Option<(Instant, &'static str, Vec<String>)>,
+    retry_at: Option<(Instant, &'static str, Vec<String>, u8)>,
+    retry_attempt: u8,
+    blocked_retry: Option<(&'static str, Vec<String>, String)>,
     input_watch: Option<InputWatch>,
     watch_error: Option<String>,
     status: String,
@@ -1311,6 +1314,7 @@ struct App {
     active_proposal_id: Option<String>,
     active_proposal_origin: Option<String>,
     active_proposal_key: Option<String>,
+    superseding_selection_id: Option<String>,
     mod_base_strip_clothing: bool,
     mod_base_strip_manual: bool,
     mod_base_strip_paths: HashSet<String>,
@@ -1384,6 +1388,8 @@ impl App {
             child: None,
             ready: false,
             retry_at: None,
+            retry_attempt: 0,
+            blocked_retry: None,
             input_watch: None,
             watch_error: None,
             status,
@@ -1407,6 +1413,7 @@ impl App {
             active_proposal_id: None,
             active_proposal_origin: None,
             active_proposal_key: None,
+            superseding_selection_id: None,
             mod_base_strip_clothing: false,
             mod_base_strip_manual: false,
             mod_base_strip_paths: HashSet::new(),
@@ -1563,6 +1570,10 @@ impl App {
     }
 
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
+        self.start_task_with_retry(task, args, 0)
+    }
+
+    fn start_task_with_retry(&mut self, task: &'static str, args: &[&str], retry_attempt: u8) -> Result<(), String> {
         // Changes after task start are retained for the next sync.
         if let Some(watch) = &self.input_watch {
             watch.changes.lock().map_err(|e| e.to_string())?.changed_at = None;
@@ -1587,6 +1598,8 @@ impl App {
                 )
             })?;
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
+        self.retry_attempt = retry_attempt;
+        self.blocked_retry = None;
         self.ready = false;
         self.last_log_poll = Instant::now() - Duration::from_secs(1);
         self.refresh_cached_flags();
@@ -1957,6 +1970,7 @@ impl App {
         self.active_proposal_id = None;
         self.active_proposal_origin = None;
         self.active_proposal_key = None;
+        self.superseding_selection_id = None;
         self.selected_proposal_id = None;
         if keep_avatar_selection {
             if let Some(av) = self.avatar.as_deref() {
@@ -2269,6 +2283,21 @@ impl App {
         Ok("コーデ設定を左側の「コーデ構成」に読み込みました。内容・対象を確認のうえ実行してください。".into())
     }
 
+    fn restore_selection_for_reedit(&mut self, row: &Value, upload_state: Option<&str>) -> Result<String, String> {
+        let mut msg = self.restore_selection_from_request(row, true, false, false)?;
+        let should_supersede = matches!(
+            upload_state,
+            Some("compatibility_unconfirmed" | "stopped" | "pending")
+        );
+        if should_supersede {
+            if let Some(old_id) = row["selection_id"].as_str() {
+                self.superseding_selection_id = Some(old_id.to_owned());
+                msg.push_str("（保存すると元の未完了予約を自動的に置き換えます）");
+            }
+        }
+        Ok(msg)
+    }
+
     fn apply_known_combination(&mut self, row: &Value) -> Result<(), String> {
         self.restore_selection_from_request(row, false, false, false).map(|_| ())
     }
@@ -2491,7 +2520,7 @@ impl App {
         None
     }
 
-    fn save_selection(&mut self) -> Result<String, String> {
+    fn save_selection(&mut self) -> Result<(String, String), String> {
         if !self.ready {
             return Err("Refresh first".into());
         }
@@ -2584,7 +2613,7 @@ impl App {
             "blueprint_id": null,
             "overrides": overrides,
             "decision": "accepted",
-            "supersedes_selection_id": self.active_proposal_id,
+            "supersedes_selection_id": self.active_proposal_id.as_deref().or(self.superseding_selection_id.as_deref()),
             "compatibility_confirmed": matches!(source, "previous_upload" | "manual" | "mochifitter"),
             "compatibility_source": source
         });
@@ -2609,8 +2638,28 @@ impl App {
             .join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
         self.clear_draft_selection(true);
-        Ok(format!("改変予約を保存しました: {id}"))
+        Ok((id.clone(), format!("改変予約を保存しました: {id}")))
     }
+}
+
+fn extract_lock_owner_diagnostics(output: &str) -> String {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("blocked:"))
+        .collect();
+    if lines.is_empty() {
+        "他プロセスが書き込みロックを保持しています".to_owned()
+    } else {
+        lines.join(" / ")
+    }
+}
+
+fn is_action_required_upload_state(state: &str) -> bool {
+    matches!(
+        state,
+        "compatibility_unconfirmed" | "stopped" | "output_missing" | "upload_review_required"
+    )
 }
 
 fn pick_prefab(project: &str) -> Result<Option<String>, String> {
@@ -2684,14 +2733,39 @@ impl eframe::App for App {
                             }
                         }
                     } else if status.code() == Some(75) {
-                        self.status = format!("他プロセスが書き込み中のため再試行します ({task})...");
-                        self.retry_at = Some((Instant::now() + Duration::from_secs(2), task, args));
+                        let diag = extract_lock_owner_diagnostics(&output);
+                        let next_attempt = self.retry_attempt.saturating_add(1);
+                        if next_attempt <= MAX_LOCK_RETRIES {
+                            self.status = format!(
+                                "書き込みロック待機中 ({task}: 自動再試行 {next_attempt}/{MAX_LOCK_RETRIES}) — {diag}"
+                            );
+                            self.retry_at = Some((
+                                Instant::now() + Duration::from_secs(2),
+                                task,
+                                args,
+                                next_attempt,
+                            ));
+                        } else {
+                            self.retry_at = None;
+                            self.retry_attempt = 0;
+                            self.blocked_retry = Some((task, args, diag.clone()));
+                            self.status = format!(
+                                "書き込みロックが解放されないため自動再試行を停止しました ({task}, 上限 {MAX_LOCK_RETRIES}回): {diag}"
+                            );
+                        }
                         self.refresh_cached_flags();
                     } else {
+                        self.retry_attempt = 0;
                         self.refresh_cached_flags();
                         self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}");
                     }
-                    if status.code() != Some(75) && (!status.success() || !self.ready) {
+                    if published && (status.success() || status.code() == Some(2)) {
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                    }
+                    let persist_log = (status.code() != Some(75) || self.retry_at.is_none())
+                        && (!status.success() || !self.ready);
+                    if persist_log {
                         if let Err(e) = log.reopen().and_then(|mut file| {
                             file.seek(SeekFrom::End(0))?;
                             writeln!(file, "\nTask {task} ended: {status}; catalog ready: {}", self.ready)
@@ -2723,11 +2797,11 @@ impl eframe::App for App {
                 }
             }
         }
-        if let Some((at, _, _)) = &self.retry_at {
+        if let Some((at, _, _, _)) = &self.retry_at {
             if self.child.is_none() && Instant::now() >= *at {
-                let (_, task, args) = self.retry_at.take().expect("due retry");
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                if let Err(e) = self.start_task(task, &args) {
+                let (_, task, args, attempt) = self.retry_at.take().expect("due retry");
+                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Err(e) = self.start_task_with_retry(task, &args_ref, attempt) {
                     self.status = e;
                 }
             } else {
@@ -2857,12 +2931,49 @@ impl eframe::App for App {
                 ui.label(
                     egui::RichText::new(summary_line)
                         .small()
-                        .color(if self.paths.iter().any(|p| p.is_empty()) || self.cached_flags.active_attempt_exists {
+                        .color(if self.paths.iter().any(|p| p.is_empty()) || self.cached_flags.active_attempt_exists || self.blocked_retry.is_some() {
                             theme::WARNING_FG
                         } else {
                             theme::MUTED_FOREGROUND
                         }),
                 );
+            }
+            if let Some((_, retry_task, retry_args, retry_attempt)) = self.retry_at.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(
+                        ui,
+                        theme::Tone::Warning,
+                        &format!("ロック待機 {retry_attempt}/{MAX_LOCK_RETRIES}"),
+                    );
+                    if ui.button("今すぐ再試行").clicked() {
+                        self.retry_at = None;
+                        let args_ref: Vec<&str> = retry_args.iter().map(String::as_str).collect();
+                        if let Err(e) = self.start_task_with_retry(retry_task, &args_ref, retry_attempt) {
+                            self.status = e;
+                        }
+                    }
+                    if ui.button("待機をキャンセル").clicked() {
+                        self.retry_at = None;
+                        self.retry_attempt = 0;
+                        let diag = self.status.clone();
+                        self.blocked_retry = Some((retry_task, retry_args, diag));
+                        self.status = "書き込みロック待機をキャンセルしました。ロック解放後に「再試行」できます。".into();
+                    }
+                });
+            } else if let Some((blocked_task, blocked_args, blocked_diag)) = self.blocked_retry.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(ui, theme::Tone::Danger, "ロック競合で停止");
+                    ui.label(egui::RichText::new(&blocked_diag).small().color(theme::DANGER_FG));
+                    if ui.add_enabled(self.child.is_none(), egui::Button::new("再試行")).clicked() {
+                        let args_ref: Vec<&str> = blocked_args.iter().map(String::as_str).collect();
+                        if let Err(e) = self.start_task(blocked_task, &args_ref) {
+                            self.status = e;
+                        }
+                    }
+                    if ui.button("閉じる").clicked() {
+                        self.blocked_retry = None;
+                    }
+                });
             }
 
             if self.show_env_drawer {
@@ -2998,9 +3109,12 @@ impl eframe::App for App {
                         .clicked()
                     {
                         match self.save_selection() {
-                            Ok(saved) => {
+                            Ok((saved_id, saved)) => {
                                 self.center_tab = CenterTab::Gallery;
-                                self.status = match self.start_task("create-avatar", &["--", "--review"]) {
+                                self.status = match self.start_task(
+                                    "create-avatar",
+                                    &["--", "--review", "--selection-id", saved_id.as_str()],
+                                ) {
                                     Ok(()) => format!("{saved}。4アングル試着を作成中"),
                                     Err(e) => format!("{saved}; 作成を開始できませんでした。「{resume_saved_label}」で再開してください。{e}"),
                                 };
@@ -3014,7 +3128,7 @@ impl eframe::App for App {
                         .clicked()
                     {
                         self.status = match self.save_selection() {
-                            Ok(saved) => saved,
+                            Ok((_, saved)) => saved,
                             Err(e) => e,
                         };
                     }
@@ -4322,7 +4436,8 @@ impl eframe::App for App {
                         let mut cancel_requested = None;
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
-                        let mut load_request_row: Option<Value> = None;
+                        let mut rerun_selection_requested: Option<String> = None;
+                        let mut load_request_row: Option<(Value, Option<String>)> = None;
 
                         // Warm milestone banner for 4-angle fitting + CAU readiness (even when VRChat upload permission is pending)
                         theme::card_frame(self.cached_flags.upload_counts[2] > 0).show(ui, |ui| {
@@ -4344,6 +4459,7 @@ impl eframe::App for App {
                         });
                         ui.add_space(theme::SPACE_2);
 
+                        let mut action_required_rows: Vec<&Value> = Vec::new();
                         let mut rendered_rows: Vec<&Value> = Vec::new();
                         let mut other_rows: Vec<&Value> = Vec::new();
                         for row in &self.catalog.uploads {
@@ -4352,9 +4468,98 @@ impl eframe::App for App {
                                 || matches!(row["preview_status"].as_str(), Some("rendered" | "partial"));
                             if has_prev && !matches!(st, "cancelled" | "dismissed") {
                                 rendered_rows.push(row);
+                            } else if is_action_required_upload_state(st) {
+                                action_required_rows.push(row);
                             } else {
                                 other_rows.push(row);
                             }
+                        }
+
+                        if !action_required_rows.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                theme::badge(
+                                    ui,
+                                    theme::Tone::Danger,
+                                    &format!("要対応 {}件", action_required_rows.len()),
+                                );
+                                ui.label(
+                                    egui::RichText::new("未確認・停止中の予約があります。再編集（保存時に旧予約を自動置換）・再実行・取消で解消できます。")
+                                        .small()
+                                        .color(theme::WARNING_FG),
+                                );
+                            });
+                            ui.add_space(theme::SPACE_1);
+                            for row in &action_required_rows {
+                                let st = row["state"].as_str().unwrap_or("");
+                                theme::card_frame(false).show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new(row["avatar_name"].as_str().unwrap_or("要対応の予約")).strong());
+                                        theme::badge(
+                                            ui,
+                                            upload_state_tone(Some(st)),
+                                            row["display_status_label"]
+                                                .as_str()
+                                                .or_else(|| row["progress_label"].as_str())
+                                                .unwrap_or("状態不明"),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(row["platform"].as_str().unwrap_or("windows").to_uppercase())
+                                                .small()
+                                                .color(theme::MUTED_FOREGROUND),
+                                        );
+                                    });
+                                    let reason = row["stop_reason"]
+                                        .as_str()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .or_else(|| row["action_hint"].as_str().filter(|s| !s.trim().is_empty()));
+                                    if let Some(text) = reason {
+                                        ui.label(
+                                            egui::RichText::new(text)
+                                                .small()
+                                                .color(if st == "stopped" { theme::DANGER_FG } else { theme::WARNING_FG }),
+                                        );
+                                    }
+                                    let can_dismiss = row["can_dismiss"].as_bool().unwrap_or(false);
+                                    let can_cancel = row["can_cancel"].as_bool().unwrap_or(false);
+                                    let sel_id = row["selection_id"].as_str();
+                                    let found_req = sel_id.and_then(|id| {
+                                        self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(id))
+                                    });
+                                    ui.add_space(theme::SPACE_1);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.add_enabled(idle && found_req.is_some(), egui::Button::new("このコーデで再編集"))
+                                            .on_hover_text("この予約を左の「コーデ構成」へ読み込みます。保存すると元の未完了予約を置き換えます。")
+                                            .clicked()
+                                        {
+                                            if let Some(req) = found_req {
+                                                load_request_row = Some((req.clone(), Some(st.to_owned())));
+                                            }
+                                        }
+                                        if st == "stopped" {
+                                            if ui.add_enabled(idle && sel_id.is_some(), egui::Button::new("この予約だけ再実行"))
+                                                .on_hover_text("他の予約を巻き込まず、この選択だけを再実行します。")
+                                                .clicked()
+                                            {
+                                                if let Some(id) = sel_id {
+                                                    rerun_selection_requested = Some(id.to_owned());
+                                                }
+                                            }
+                                        }
+                                        if ui.add_enabled(idle && can_cancel, egui::Button::new("予約を取り消す")).clicked() {
+                                            if let Some(id) = sel_id {
+                                                cancel_requested = Some(id.to_owned());
+                                            }
+                                        }
+                                        if ui.add_enabled(idle && can_dismiss, egui::Button::new("Upload対象から外す")).clicked() {
+                                            if let Some(id) = sel_id {
+                                                dismiss_requested = Some(id.to_owned());
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(theme::SPACE_1);
+                            }
+                            ui.add_space(theme::SPACE_2);
                         }
 
                         if rendered_rows.is_empty() {
@@ -4456,13 +4661,10 @@ impl eframe::App for App {
                                     }
 
                                     let can_approve_visual = row["can_approve_visual"].as_bool() == Some(true);
-                                    let can_dismiss = row["can_dismiss"].as_bool().unwrap_or_else(|| {
-                                        matches!(row["state"].as_str().unwrap_or(""), "cau_registered" | "output_missing" | "upload_review_required" | "stopped")
-                                    });
-                                    let can_cancel = row["can_cancel"].as_bool().unwrap_or_else(|| {
-                                        matches!(row["state"].as_str().unwrap_or(""), "pending" | "stopped" | "compatibility_unconfirmed")
-                                    });
+                                    let can_dismiss = row["can_dismiss"].as_bool().unwrap_or(false);
+                                    let can_cancel = row["can_cancel"].as_bool().unwrap_or(false);
                                     let sel_id = row["selection_id"].as_str();
+                                    let row_state = row["state"].as_str().map(str::to_owned);
                                     let found_req = sel_id.and_then(|id| {
                                         self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(id))
                                     });
@@ -4485,7 +4687,7 @@ impl eframe::App for App {
                                             .clicked()
                                         {
                                             if let Some(req) = found_req {
-                                                load_request_row = Some(req.clone());
+                                                load_request_row = Some((req.clone(), row_state.clone()));
                                             }
                                         }
                                         if ui.add_enabled(idle && can_dismiss, egui::Button::new("Upload対象から外す"))
@@ -4557,13 +4759,14 @@ impl eframe::App for App {
                                             let can_dismiss = row["can_dismiss"].as_bool().unwrap_or(false);
                                             let can_cancel = row["can_cancel"].as_bool().unwrap_or(false);
                                             let sel_id = row["selection_id"].as_str();
+                                            let row_state = row["state"].as_str().map(str::to_owned);
                                             let found_req = sel_id.and_then(|id| {
                                                 self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(id))
                                             });
                                             ui.horizontal_wrapped(|ui| {
                                                 if ui.add_enabled(idle && found_req.is_some(), egui::Button::new("このコーデで再編集")).clicked() {
                                                     if let Some(req) = found_req {
-                                                        load_request_row = Some(req.clone());
+                                                        load_request_row = Some((req.clone(), row_state.clone()));
                                                     }
                                                 }
                                                 if ui.add_enabled(idle && can_dismiss, egui::Button::new("Upload対象から外す")).clicked() {
@@ -4589,8 +4792,14 @@ impl eframe::App for App {
                                 Err(e) => self.status = e,
                             }
                         }
-                        if let Some(req) = load_request_row {
-                            match self.restore_selection_from_request(&req, true, false, false) {
+                        if let Some(id) = rerun_selection_requested {
+                            match self.start_task("create-avatar", &["--", "--review", "--selection-id", id.as_str()]) {
+                                Ok(()) => self.status = format!("選択 {id} のみ再実行中…"),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if let Some((req, row_state)) = load_request_row {
+                            match self.restore_selection_for_reedit(&req, row_state.as_deref()) {
                                 Ok(msg) => self.status = msg,
                                 Err(e) => self.status = e,
                             }
@@ -5323,5 +5532,80 @@ mod tests {
         let legacy_fit = resolve_restored_item_fit(&legacy_item, false, "mochifitter", "shinano", "milltina", "520->911");
         assert_eq!(legacy_fit.fit_mode, FitMode::MochiFitter);
         assert_eq!(legacy_fit.profile_id, "520->911");
+    }
+
+    #[test]
+    fn lock_diagnostics_and_action_required_classification_work() {
+        let diag = extract_lock_owner_diagnostics(
+            "KaihenFactory 0.1.0 | task: create-avatar\nblocked: another local writer holds the lock (pid=1234 (running), command=refresh-catalog)\n",
+        );
+        assert!(diag.contains("pid=1234 (running)"));
+        assert!(diag.contains("command=refresh-catalog"));
+
+        assert!(is_action_required_upload_state("compatibility_unconfirmed"));
+        assert!(is_action_required_upload_state("stopped"));
+        assert!(is_action_required_upload_state("output_missing"));
+        assert!(is_action_required_upload_state("upload_review_required"));
+        assert!(!is_action_required_upload_state("cau_registered"));
+        assert!(!is_action_required_upload_state("pending"));
+        assert!(!is_action_required_upload_state("cancelled"));
+        assert!(!is_action_required_upload_state("dismissed"));
+    }
+
+    #[test]
+    fn reedit_of_unconfirmed_request_preserves_supersedes_selection_id() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_parent = root.path().join("ws");
+        let unity_proj = workspace_parent.join("KaihenFactory/default");
+        fs::create_dir_all(unity_proj.join(".kaihenfactory/requests")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": workspace_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        app.ready = true;
+        let av = sample_product("local:b1", "Avatar A", "avatar", Some("1001"), vec![]);
+        let cloth = sample_product("local:b2", "Outfit B", "clothing", Some("2001"), vec!["1001"]);
+        app.catalog.products = vec![av, cloth];
+
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let old_req = json!({
+            "selection_id": old_id,
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "b".repeat(32),
+            "avatar_package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "b".repeat(32),
+                "package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "avatar_name": "Retry Me",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native"
+        });
+
+        app.restore_selection_for_reedit(&old_req, Some("cau_registered")).unwrap();
+        assert_eq!(app.superseding_selection_id, None);
+
+        app.restore_selection_for_reedit(&old_req, Some("compatibility_unconfirmed")).unwrap();
+        assert_eq!(app.superseding_selection_id.as_deref(), Some(old_id));
+        app.compatible = true;
+        let (new_id, _) = app.save_selection().unwrap();
+        let saved_raw = fs::read_to_string(
+            unity_proj.join(".kaihenfactory/requests").join(format!("{new_id}.json")),
+        )
+        .unwrap();
+        let saved_json: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved_json["supersedes_selection_id"].as_str(), Some(old_id));
+        assert_eq!(app.superseding_selection_id, None);
     }
 }
