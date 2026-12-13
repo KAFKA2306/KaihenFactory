@@ -283,6 +283,40 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                         "assets": [{"guid": item_guid, "path": "Assets/Outfit/Dress.prefab"}],
                     }],
                 }),
+                json.dumps({
+                    "product_key": "local:b4", "booth_folder": "b4", "product_id": "200002",
+                    "name": "Test Hair", "product_type": "3D髪型",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "h.unitypackage", "source": "synthetic/h.unitypackage",
+                        "sha256": "d" * 64, "inspection_error": None,
+                        "prefabs": [{"guid": "7" * 32, "path": "Assets/Hair/LongHair.prefab", "preview_png": True,
+                                     "role_hint": "wearable", "has_mesh_hint": True, "has_ma_or_vf_hint": True}],
+                        "assets": [{"guid": "7" * 32, "path": "Assets/Hair/LongHair.prefab"}],
+                    }],
+                }),
+                json.dumps({
+                    "product_key": "local:b5", "booth_folder": "b5", "product_id": "100005",
+                    "name": "Multi Prefab Avatar", "product_type": "3Dキャラクター",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "m.unitypackage", "source": "synthetic/m.unitypackage",
+                        "sha256": "e" * 64, "inspection_error": None,
+                        "prefabs": [
+                            {"guid": "8" * 32, "path": "Assets/MultiAv/A_Normal.prefab", "preview_png": True,
+                             "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                            {"guid": "9" * 32, "path": "Assets/MultiAv/B_Mukuchi_kisekae.prefab", "preview_png": True,
+                             "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                            {"guid": "a" * 32, "path": "Assets/MultiAv/C_Av_kisekae.prefab", "preview_png": True,
+                             "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                        ],
+                        "assets": [
+                            {"guid": "8" * 32, "path": "Assets/MultiAv/A_Normal.prefab"},
+                            {"guid": "9" * 32, "path": "Assets/MultiAv/B_Mukuchi_kisekae.prefab"},
+                            {"guid": "a" * 32, "path": "Assets/MultiAv/C_Av_kisekae.prefab"},
+                        ],
+                    }],
+                }),
             ]) + "\n", encoding="utf-8")
 
             (sources / "prefab_inspections.ndjson").write_text(json.dumps({
@@ -424,6 +458,62 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 forward_row, = [line for line in vault.splitlines() if "| `196` |" in line]
                 self.assertIn("順方向の設定あり", forward_row)
                 self.assertNotIn("逆方向の設定あり", forward_row)
+
+                prod_defaults = {
+                    row[0]: (row[1], row[2], row[3], list(row[4] or ()))
+                    for row in con.execute(
+                        "select product_key, default_avatar_prefab, default_item_prefab, "
+                        "triggers_base_clothing_strip, strip_trigger_prefab_guids from main.mart_products"
+                    ).fetchall()
+                }
+                self.assertEqual(prod_defaults["local:b5"][0]["guid"], "a" * 32)
+                self.assertEqual(prod_defaults["local:b3"][1]["guid"], item_guid)
+                self.assertTrue(prod_defaults["local:b3"][2])
+                self.assertIn(item_guid.lower(), prod_defaults["local:b3"][3])
+                self.assertFalse(prod_defaults["local:b4"][2])
+                self.assertEqual(prod_defaults["local:b4"][3], [])
+                self.assertFalse(prod_defaults["local:b1"][2])
+
+    def test_run_check_setup_surfaces_optional_unipeek_without_failing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library" / "KaihenFactory"
+            (unity / "Packages").mkdir(parents=True)
+            data.mkdir(parents=True)
+            fake_editor = root / "Unity.exe"
+            fake_editor.write_text("stub", encoding="utf-8")
+            fake_unipeek = root / "unipeek.exe"
+            fake_unipeek.write_text("stub", encoding="utf-8")
+
+            with (
+                mock.patch.object(kaihen, "vpm_missing", return_value=[]),
+                mock.patch.object(kaihen, "editor", return_value=fake_editor),
+                mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True, "quest": False, "ios": False}),
+                mock.patch.object(kaihen.shutil, "which", return_value=None),
+                mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("KAIHEN_UNIPEEK_BIN", None)
+                from io import StringIO
+                buf = StringIO()
+                with mock.patch.object(sys, "stdout", buf):
+                    ok_absent = kaihen.run_check_setup(unity, data, fix=False)
+                self.assertTrue(ok_absent)
+                payload_absent = json.loads(buf.getvalue())
+                self.assertEqual(payload_absent["unipeek"]["available"], False)
+                self.assertEqual(payload_absent["unipeek"]["optional"], True)
+
+                buf2 = StringIO()
+                with (
+                    mock.patch.dict(os.environ, {"KAIHEN_UNIPEEK_BIN": str(fake_unipeek)}),
+                    mock.patch.object(sys, "stdout", buf2),
+                ):
+                    ok_present = kaihen.run_check_setup(unity, data, fix=False)
+                self.assertTrue(ok_present)
+                payload_present = json.loads(buf2.getvalue())
+                self.assertEqual(payload_present["unipeek"]["available"], True)
+                self.assertEqual(payload_present["unipeek"]["source"], "KAIHEN_UNIPEEK_BIN")
+                self.assertEqual(payload_present["unipeek"]["optional"], True)
 
 
 class MixedMochiFitterRoutingTests(unittest.TestCase):

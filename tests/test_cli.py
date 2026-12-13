@@ -68,9 +68,10 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertTrue(ready_file.exists(), "lock holder did not acquire lock in time")
                 holder_pid = int(ready_file.read_text(encoding="utf-8").strip())
-                with self.assertRaises(kaihen.WriterBusy) as ctx:
-                    with kaihen.writer_lock(lock_path, command="create-avatar"):
-                        pass
+                with self.assertRaises(kaihen.WriterBusy) as ctx, kaihen.writer_lock(
+                    lock_path, command="create-avatar"
+                ):
+                    pass
                 busy = ctx.exception
                 self.assertEqual(busy.owner.get("pid"), holder_pid)
                 self.assertEqual(busy.owner.get("command"), "refresh-catalog")

@@ -112,8 +112,14 @@ all_package_prefabs as (
         p.source,
         p.sha256,
         prefab.guid,
+        prefab.path,
+        prefab.role_hint,
         prefab.prefab_role,
         prefab.has_avatar_descriptor,
+        prefab.is_mod_base_variant,
+        prefab.preview_png,
+        prefab.has_skinned_mesh,
+        prefab.is_humanoid,
         prefab.inspected
     from packages p, unnest(p.prefabs) as t(prefab)
     where p.inspection_error is null
@@ -177,6 +183,52 @@ unique_prefabs as (
     where not exists (select 1 from packages bad
         where bad.product_key = candidate.product_key and bad.inspection_error is not null)
     group by candidate.product_key having count(*) = 1
+),
+ranked_avatar_prefabs as (
+    select product_key,
+        struct_pack(guid := guid, source := source, sha256 := sha256) as binding
+    from all_package_prefabs
+    qualify row_number() over (
+        partition by product_key
+        order by
+            case
+                when (has_avatar_descriptor or prefab_role = 'avatar' or role_hint = 'descriptor_candidate')
+                     and prefab_role <> 'utility' then 0
+                when prefab_role <> 'utility' then 1
+                else 2
+            end,
+            case when is_mod_base_variant then 0 else 1 end,
+            case when strpos(lower(coalesce(path, '')), 'mukuchi') > 0 then 1 else 0 end,
+            case when preview_png then 0 else 1 end,
+            coalesce(path, ''), guid, source, sha256
+    ) = 1
+),
+ranked_item_prefabs as (
+    select product_key,
+        struct_pack(guid := guid, source := source, sha256 := sha256) as binding
+    from all_package_prefabs
+    qualify row_number() over (
+        partition by product_key
+        order by
+            case
+                when not (has_avatar_descriptor or prefab_role = 'avatar' or role_hint = 'descriptor_candidate')
+                     and prefab_role <> 'utility' then 0
+                when prefab_role <> 'utility' then 1
+                else 2
+            end,
+            case when preview_png then 0 else 1 end,
+            coalesce(path, ''), guid, source, sha256
+    ) = 1
+),
+prefab_strip_candidates as (
+    select product_key,
+        coalesce(list(distinct lower(guid)) filter (where guid is not null), cast([] as varchar[])) as all_prefab_guids,
+        coalesce(
+            list(distinct lower(guid)) filter (where guid is not null and coalesce(has_skinned_mesh, false) and coalesce(is_humanoid, false)),
+            cast([] as varchar[])
+        ) as humanoid_skinned_guids
+    from all_package_prefabs
+    group by product_key
 ),
 requested_items as (
     select r.selection_id, unnest(r.items) as item
@@ -246,8 +298,12 @@ select p.* exclude (packages),
        a.binding as previous_avatar,
        i.binding as previous_item,
        u.binding as single_prefab,
+       coalesce(a.binding, recent.binding, u.binding, rav.binding) as default_avatar_prefab,
+       coalesce(i.binding, u.binding, rit.binding) as default_item_prefab,
        c.bindings as known_combinations,
        recent.binding as last_avatar,
+       coalesce(psc.all_prefab_guids, cast([] as varchar[])) as all_prefab_guids,
+       coalesce(psc.humanoid_skinned_guids, cast([] as varchar[])) as humanoid_skinned_guids,
        coalesce(d.roles, []) as dictionary_roles,
        coalesce(l.avatar_product_ids, []) as listed_avatar_product_ids,
        case
@@ -276,6 +332,9 @@ left join mochifitter_data_products mfd on mfd.product_key = p.product_key
 left join dictionary_roles d on d.product_id = p.product_id
 left join listed_compatibility l on l.product_id = p.product_id
 left join unique_prefabs u on u.product_key = p.product_key
+left join ranked_avatar_prefabs rav on rav.product_key = p.product_key
+left join ranked_item_prefabs rit on rit.product_key = p.product_key
+left join prefab_strip_candidates psc on psc.product_key = p.product_key
 left join last_avatar recent on recent.product_key = p.product_key
 left join combinations c on c.avatar_product_key = p.product_key
 left join preferred a on a.product_key = p.product_key and a.role = 'avatar'
@@ -297,7 +356,7 @@ readiness as (
     left join listed_outfit_counts loc on loc.avatar_product_id = p.product_id
 ),
 actions as (
-    select *,
+    select * exclude (all_prefab_guids, humanoid_skinned_guids),
         case
             when selection_role = 'avatar' then 'select_avatar'
             when selection_role in ('clothing', 'hair', 'accessory', 'item') then 'toggle_item'
@@ -305,7 +364,19 @@ actions as (
         end as selection_action,
         selection_role = 'avatar' and selectable_prefab_count > 0 as can_select_avatar,
         selection_role in ('clothing', 'hair', 'accessory', 'item') and selectable_prefab_count > 0 as can_add_item,
-        true as can_remove_item
+        true as can_remove_item,
+        (
+            selection_role = 'clothing'
+            or (
+                selection_role not in ('avatar', 'hair', 'accessory', 'tool', 'excluded')
+                and len(humanoid_skinned_guids) > 0
+            )
+        ) as triggers_base_clothing_strip,
+        case
+            when selection_role = 'clothing' then all_prefab_guids
+            when selection_role not in ('avatar', 'hair', 'accessory', 'tool', 'excluded') then humanoid_skinned_guids
+            else cast([] as varchar[])
+        end as strip_trigger_prefab_guids
     from readiness
 )
 select *,
