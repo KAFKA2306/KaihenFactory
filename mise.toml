@@ -28,6 +28,16 @@ env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新し、Unityを準備する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} refresh-catalog"
 
+[tasks.background-sync]
+description = "Unity/GUI未使用時のみ0トークンでカタログ・Vault・未取得キューを差分更新する"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} background-sync"
+
+[tasks.background-sync-install]
+description = "Windowsタスクスケジューラに0トークン定期同期タスク（ログイン時＋60分毎）を登録する"
+run = "echo background-sync-install is supported on Windows via Task Scheduler"
+run_windows = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} background-sync-install'
+env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
+
 [tasks.create-avatar]
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"

@@ -1976,6 +1976,344 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
     return str(ndjson_path), ndjson(ndjson_path, active_rows)
 
 
+_OUTFIT_CATEGORIES = frozenset({"3D衣装", "3D靴", "3D衣装・装飾品"})
+_NON_AVATAR_3D_CATEGORIES = frozenset({"3D環境・ワールド"})
+_BACKGROUND_BLOCKING_PROCESSES = frozenset({"kaihenfactory.exe", "unity.exe"})
+BACKGROUND_SYNC_TASK_NAME = "KaihenFactory-ZeroToken-Sync"
+
+
+def _is_3d_category(category):
+    return (
+        isinstance(category, str)
+        and category.strip().upper().startswith("3D")
+        and category.strip() not in _NON_AVATAR_3D_CATEGORIES
+    )
+
+
+def _is_outfit_category(category):
+    return isinstance(category, str) and category.strip() in _OUTFIT_CATEGORIES
+
+
+def _folder_has_unitypackage(folder):
+    if not no_links(folder) or not folder.is_dir():
+        return False
+    for directory, dirs, names in os.walk(folder, onerror=fail_walk):
+        root = Path(directory)
+        dirs[:] = sorted(d for d in dirs if no_links(root / d))
+        for name in names:
+            if name.lower().endswith(".unitypackage"):
+                path = root / name
+                if no_links(path) and path.is_file():
+                    return True
+    return False
+
+
+def build_download_queue(booth, catalog, metadata=None):
+    """Build zero-token download queue from BOOTH Library Manager + catalog."""
+    import datetime as dt
+
+    meta = booth_metadata() if metadata is None else metadata
+    unfetched_registered = []
+    for folder_name, rec in sorted(meta.items()):
+        if not isinstance(folder_name, str) or not re.fullmatch(r"b[0-9]+", folder_name):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        product_id = str(rec.get("product_id") or "")
+        if not re.fullmatch(r"[0-9]+", product_id):
+            continue
+        folder = booth / folder_name
+        if not no_links(folder) or not folder.is_dir():
+            reason = "not_in_booth_dir"
+        elif not _folder_has_unitypackage(folder):
+            reason = "no_unitypackage"
+        else:
+            continue
+        raw_cat = rec.get("product_type")
+        category = raw_cat if isinstance(raw_cat, str) and raw_cat.strip() else None
+        raw_name = rec.get("name")
+        name = raw_name if isinstance(raw_name, str) and raw_name.strip() else folder_name
+        unfetched_registered.append({
+            "product_id": product_id,
+            "name": name,
+            "category": category,
+            "booth_url": f"https://booth.pm/ja/items/{product_id}",
+            "reason": reason,
+        })
+    unfetched_registered.sort(
+        key=lambda item: (
+            not _is_outfit_category(item["category"]),
+            not _is_3d_category(item["category"]),
+            item["reason"] != "not_in_booth_dir",
+            int(item["product_id"]),
+        )
+    )
+
+    raw_free = catalog.get("free_booth_candidates") if isinstance(catalog, dict) else []
+    free_candidates = []
+    for row in (raw_free or ()):
+        if not isinstance(row, dict):
+            continue
+        discovery_class = str(row.get("discovery_class") or "")
+        matched_names = [
+            str(n) for n in (row.get("matched_avatar_names") or ())
+            if isinstance(n, str) and n.strip()
+        ]
+        if discovery_class not in ("free_avatar", "matched_owned_avatar") and not matched_names:
+            continue
+        product_id = str(row.get("product_id") or "")
+        booth_url = str(row.get("booth_url") or "")
+        if not product_id or not booth_url:
+            continue
+        free_candidates.append({
+            "product_id": product_id,
+            "title": str(row.get("title") or ""),
+            "booth_url": booth_url,
+            "discovery_class": discovery_class,
+            "matched_avatar_names": matched_names,
+        })
+
+    raw_mf = catalog.get("mochifitter_free_targets") if isinstance(catalog, dict) else []
+    mochifitter_recommended = []
+    for row in (raw_mf or ()):
+        if not isinstance(row, dict):
+            continue
+        if row.get("owned_avatar") is not True or row.get("missing_local") is not True:
+            continue
+        mochifitter_recommended.append({
+            "profile_id": str(row.get("profile_id") or ""),
+            "avatar_name": str(row.get("avatar_name") or ""),
+            "download_url": row.get("download_url") if isinstance(row.get("download_url"), str) else None,
+            "priority_reason": str(row.get("priority_reason") or ""),
+        })
+
+    three_d_count = sum(1 for item in unfetched_registered if _is_3d_category(item["category"]))
+    outfit_count = sum(1 for item in unfetched_registered if _is_outfit_category(item["category"]))
+    return {
+        "schema_version": 1,
+        "unfetched_registered": unfetched_registered,
+        "free_candidates": free_candidates,
+        "mochifitter_recommended": mochifitter_recommended,
+        "summary": {
+            "unfetched_registered_total": len(unfetched_registered),
+            "unfetched_registered_3d": three_d_count,
+            "unfetched_registered_outfit": outfit_count,
+            "free_candidates_total": len(free_candidates),
+            "mochifitter_recommended_total": len(mochifitter_recommended),
+            "generated_at_utc": dt.datetime.now(dt.UTC).isoformat(),
+        },
+    }
+
+
+def write_download_queue(booth, data, catalog, metadata=None):
+    queue = build_download_queue(booth, catalog, metadata=metadata)
+    queue_path = safe(data, "download-queue.json")
+    write_atomic(
+        queue_path,
+        json.dumps(queue, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8"),
+    )
+    return queue
+
+
+def _running_blocking_processes():
+    """Return sorted names of running GUI/Unity processes that should defer background sync."""
+    if os.name != "nt":
+        return []
+    import csv
+    try:
+        kwargs = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 5,
+            "check": False,
+        }
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            kwargs["creationflags"] = create_no_window
+        proc = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    found = set()
+    for row in csv.reader(proc.stdout.splitlines()):
+        if not row:
+            continue
+        image = row[0].strip().lower()
+        if image in _BACKGROUND_BLOCKING_PROCESSES:
+            found.add(image)
+    return sorted(found)
+
+
+def _background_busy_reason(unity):
+    """Read-only check whether Unity or the GUI is currently active."""
+    if (unity / "Temp/UnityLockfile").exists():
+        return "Temp/UnityLockfile"
+    procs = _running_blocking_processes()
+    if procs:
+        return ",".join(procs)
+    return None
+
+
+def run_background_sync():
+    """Zero-token background refresh: exits 0 with 'noop: busy' if GUI/Unity/lock is active."""
+    booth, unity, db_dir, target = paths(create=False)
+    busy = _background_busy_reason(unity)
+    if busy is not None:
+        print(f"noop: busy ({busy})", flush=True)
+        return 0
+    data = safe(unity, "Library/KaihenFactory")
+    data.mkdir(parents=True, exist_ok=True)
+    try:
+        with writer_lock(safe(data, "writer.lock"), command="background-sync"):
+            busy = _background_busy_reason(unity)
+            if busy is not None:
+                print(f"noop: busy ({busy})", flush=True)
+                return 0
+            refresh_locked(booth, unity, data, db_dir, target)
+    except WriterBusy as exc:
+        print(f"noop: busy (writer.lock: {exc})", flush=True)
+        return 0
+    print("KAIHEN_SYNC_COMPLETE", flush=True)
+    return 0
+
+
+def _ps_single_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _current_windows_user_id():
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    username = os.environ.get("USERNAME", "").strip()
+    if domain and username:
+        return f"{domain}\\{username}"
+    if username:
+        return username
+    proc = subprocess.run(["whoami"], capture_output=True, text=True, timeout=5, check=True)
+    return proc.stdout.strip()
+
+
+def build_windows_task_xml(*, repo_root, mise_bin, uv_bin=None, user_id=None, interval_minutes=60, start_boundary=None):
+    """Build a least-privilege Windows Task Scheduler 1.2 XML for logon + periodic 0-token sync."""
+    import datetime as dt
+    from xml.sax.saxutils import escape as xml_escape
+
+    if interval_minutes < 1:
+        raise ValueError("interval_minutes must be >= 1")
+    resolved_user = user_id or _current_windows_user_id()
+    if not start_boundary:
+        start_dt = dt.datetime.now().replace(microsecond=0) + dt.timedelta(minutes=interval_minutes)
+        start_boundary = start_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    extra_dirs = []
+    for candidate in (mise_bin, uv_bin):
+        if candidate:
+            parent = str(Path(candidate).parent)
+            if parent and parent != "." and parent not in extra_dirs:
+                extra_dirs.append(parent)
+    path_prefix = ";".join(extra_dirs)
+    ps_parts = ["$ErrorActionPreference = 'Stop'"]
+    if path_prefix:
+        ps_parts.append(f"$env:Path = {_ps_single_quote(path_prefix + ';')} + $env:Path")
+    ps_parts.append(f"Set-Location -LiteralPath {_ps_single_quote(str(repo_root))}")
+    ps_parts.append(f"& {_ps_single_quote(str(mise_bin))} run background-sync")
+    ps_parts.append("exit $LASTEXITCODE")
+    ps_script = "& { " + "; ".join(ps_parts) + " }"
+    arguments = f'-NoProfile -NonInteractive -WindowStyle Hidden -Command "{ps_script}"'
+    interval_iso = f"PT{int(interval_minutes)}M"
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\r\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\r\n'
+        '  <RegistrationInfo>\r\n'
+        '    <Description>KaihenFactory zero-token periodic catalog and download queue sync</Description>\r\n'
+        '  </RegistrationInfo>\r\n'
+        '  <Triggers>\r\n'
+        '    <LogonTrigger>\r\n'
+        '      <Repetition>\r\n'
+        f'        <Interval>{xml_escape(interval_iso)}</Interval>\r\n'
+        '        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n'
+        '      </Repetition>\r\n'
+        '      <Enabled>true</Enabled>\r\n'
+        f'      <UserId>{xml_escape(resolved_user)}</UserId>\r\n'
+        '      <Delay>PT2M</Delay>\r\n'
+        '    </LogonTrigger>\r\n'
+        '    <TimeTrigger>\r\n'
+        '      <Repetition>\r\n'
+        f'        <Interval>{xml_escape(interval_iso)}</Interval>\r\n'
+        '        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n'
+        '      </Repetition>\r\n'
+        f'      <StartBoundary>{xml_escape(start_boundary)}</StartBoundary>\r\n'
+        '      <Enabled>true</Enabled>\r\n'
+        '    </TimeTrigger>\r\n'
+        '  </Triggers>\r\n'
+        '  <Principals>\r\n'
+        '    <Principal id="Author">\r\n'
+        f'      <UserId>{xml_escape(resolved_user)}</UserId>\r\n'
+        '      <LogonType>InteractiveToken</LogonType>\r\n'
+        '      <RunLevel>LeastPrivilege</RunLevel>\r\n'
+        '    </Principal>\r\n'
+        '  </Principals>\r\n'
+        '  <Settings>\r\n'
+        '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n'
+        '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n'
+        '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n'
+        '    <AllowHardTerminate>true</AllowHardTerminate>\r\n'
+        '    <StartWhenAvailable>true</StartWhenAvailable>\r\n'
+        '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n'
+        '    <IdleSettings>\r\n'
+        '      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n'
+        '      <RestartOnIdle>false</RestartOnIdle>\r\n'
+        '    </IdleSettings>\r\n'
+        '    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n'
+        '    <Enabled>true</Enabled>\r\n'
+        '    <Hidden>true</Hidden>\r\n'
+        '    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n'
+        '    <WakeToRun>false</WakeToRun>\r\n'
+        '    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>\r\n'
+        '    <Priority>7</Priority>\r\n'
+        '  </Settings>\r\n'
+        '  <Actions Context="Author">\r\n'
+        '    <Exec>\r\n'
+        '      <Command>powershell.exe</Command>\r\n'
+        f'      <Arguments>{xml_escape(arguments)}</Arguments>\r\n'
+        f'      <WorkingDirectory>{xml_escape(str(repo_root))}</WorkingDirectory>\r\n'
+        '    </Exec>\r\n'
+        '  </Actions>\r\n'
+        '</Task>\r\n'
+    )
+
+
+def install_background_sync_task(*, task_name=BACKGROUND_SYNC_TASK_NAME, interval_minutes=60):
+    """Register the zero-token periodic sync task in Windows Task Scheduler (current user, no elevation)."""
+    if os.name != "nt":
+        raise RuntimeError("background-sync-install is supported on Windows only")
+    mise_bin = os.environ.get("KAIHEN_MISE_BIN") or shutil.which("mise") or "mise"
+    uv_bin = shutil.which("uv")
+    xml_text = build_windows_task_xml(
+        repo_root=ROOT,
+        mise_bin=mise_bin,
+        uv_bin=uv_bin,
+        interval_minutes=interval_minutes,
+    )
+    with tempfile.NamedTemporaryFile(mode="wb", suffix=".xml", prefix="kaihen-task-", delete=False) as tmp:
+        tmp.write(xml_text.encode("utf-16"))
+        xml_path = Path(tmp.name)
+    try:
+        proc = subprocess.run(
+            ["schtasks.exe", "/Create", "/TN", task_name, "/XML", str(xml_path), "/F"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"schtasks.exe /Create failed (exit {proc.returncode}): {detail}")
+    finally:
+        xml_path.unlink(missing_ok=True)
+    print(f"Registered Windows Task Scheduler task: {task_name} (at logon + every {interval_minutes}m, Hidden)", flush=True)
+    return 0
+
+
 def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         from concurrent.futures import ThreadPoolExecutor
         platform_support = check_platform_support_for_unity(unity)
@@ -2091,6 +2429,11 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         cached = unchanged_publication(catalog_path, db_path, unity, target, fingerprint)
         if cached is not None:
             products, documents = cached
+            try:
+                cached_catalog = read_json(catalog_path)
+            except (OSError, ValueError):
+                cached_catalog = {}
+            write_download_queue(booth, data, cached_catalog)
             print(f"DuckDB: {db_path}\nObsidian Vault: {target}", flush=True)
             print(f"KAIHEN_SYNC_RESULT: 変更なし：商品 {products}件・Vault {documents}ファイル（dbt再構築なし）", flush=True)
             return public_inputs
@@ -2240,6 +2583,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         vault(unity, target, documents)
         print("KAIHEN_PROGRESS: GUIカタログを更新中", flush=True)
         write_atomic(catalog_path, catalog_chunks(catalog))
+        write_download_queue(booth, data, catalog)
         print(f"DuckDB: {db_path}", flush=True)
         print(f"Obsidian Vault: {target}", flush=True)
         print(f"GUI catalog: {data / 'catalog.json'}", flush=True)
@@ -5458,6 +5802,8 @@ def main(argv=None):
                 "Usage: kaihen.py <command> [options]\n"
                 "Commands:\n"
                 "  refresh-catalog                 Refresh the local catalog and Vault\n"
+                "  background-sync                 Zero-token catalog/queue refresh (noop if Unity/GUI/lock is busy)\n"
+                "  background-sync-install         Register Windows Task Scheduler periodic background-sync task\n"
                 "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
@@ -5495,6 +5841,14 @@ def main(argv=None):
             with writer_lock(safe(data, "writer.lock"), command="propose-edit"):
                 propose_edit(unity, data, args[1], args[2])
             return 0
+        if args[0] == "background-sync":
+            if args != ["background-sync"]:
+                raise ValueError("Usage: kaihen.py background-sync")
+            return run_background_sync()
+        if args[0] == "background-sync-install":
+            if args != ["background-sync-install"]:
+                raise ValueError("Usage: kaihen.py background-sync-install")
+            return install_background_sync_task()
         is_propose = len(args) >= 1 and args[0] == "propose"
         if is_propose and args != ["propose"]:
             raise ValueError("Usage: kaihen.py propose")

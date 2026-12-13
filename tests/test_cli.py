@@ -478,5 +478,238 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("Headless VRChat SDK diagnostics ran in batchmode", batch_cs)
 
 
+class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
+    def test_build_and_write_download_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            data = root / "unity" / "Library" / "KaihenFactory"
+            booth.mkdir(parents=True)
+            data.mkdir(parents=True)
+
+            # b100: fetched (contains a nested .unitypackage)
+            fetched_sub = booth / "b100" / "v1"
+            fetched_sub.mkdir(parents=True)
+            (fetched_sub / "outfit.unitypackage").write_bytes(b"pkg")
+
+            # b200: folder present, no .unitypackage (準備中)
+            pending_dir = booth / "b200"
+            pending_dir.mkdir(parents=True)
+            (pending_dir / "README.txt").write_text("docs", encoding="utf-8")
+
+            # b300 & b400: absent from booth directory
+            metadata = {
+                "b100": {"product_id": "100", "name": "Fetched Outfit", "product_type": "3D衣装"},
+                "b200": {"product_id": "200", "name": "Pending Hair", "product_type": "3D髪型"},
+                "b300": {"product_id": "300", "name": "Missing Dress", "product_type": "3D衣装"},
+                "b400": {"product_id": "400", "name": "TRPG Book", "product_type": "TRPG"},
+            }
+            catalog = {
+                "free_booth_candidates": [
+                    {
+                        "product_id": "5001",
+                        "title": "Matched Free Coat",
+                        "booth_url": "https://booth.pm/ja/items/5001",
+                        "discovery_class": "matched_owned_avatar",
+                        "matched_avatar_names": ["SampleAvatar"],
+                    },
+                    {
+                        "product_id": "5002",
+                        "title": "Free Base Avatar",
+                        "booth_url": "https://booth.pm/ja/items/5002",
+                        "discovery_class": "free_avatar",
+                        "matched_avatar_names": [],
+                    },
+                    {
+                        "product_id": "5003",
+                        "title": "General Unmatched Item",
+                        "booth_url": "https://booth.pm/ja/items/5003",
+                        "discovery_class": "general",
+                        "matched_avatar_names": [],
+                    },
+                ],
+                "mochifitter_free_targets": [
+                    {
+                        "profile_id": "mf-owned-missing",
+                        "avatar_name": "SampleAvatar",
+                        "download_url": "https://booth.pm/ja/items/7001",
+                        "priority_reason": "所持アバター",
+                        "owned_avatar": True,
+                        "missing_local": True,
+                    },
+                    {
+                        "profile_id": "mf-owned-installed",
+                        "avatar_name": "SampleAvatar",
+                        "download_url": "https://booth.pm/ja/items/7002",
+                        "priority_reason": "所持アバター",
+                        "owned_avatar": True,
+                        "missing_local": False,
+                    },
+                    {
+                        "profile_id": "mf-unowned-missing",
+                        "avatar_name": "OtherAvatar",
+                        "download_url": "https://booth.pm/ja/items/7003",
+                        "priority_reason": "無料",
+                        "owned_avatar": False,
+                        "missing_local": True,
+                    },
+                ],
+            }
+
+            written = kaihen.write_download_queue(booth, data, catalog, metadata=metadata)
+            queue_path = data / "download-queue.json"
+            self.assertTrue(queue_path.is_file())
+            loaded = json.loads(queue_path.read_text(encoding="utf-8"))
+            self.assertEqual(written, loaded)
+
+            # b100 excluded; remaining sorted outfit -> other 3D -> non-3D
+            self.assertEqual([item["product_id"] for item in loaded["unfetched_registered"]], ["300", "200", "400"])
+            self.assertEqual(loaded["unfetched_registered"][0]["reason"], "not_in_booth_dir")
+            self.assertEqual(loaded["unfetched_registered"][0]["booth_url"], "https://booth.pm/ja/items/300")
+            self.assertEqual(loaded["unfetched_registered"][1]["reason"], "no_unitypackage")
+            self.assertEqual(loaded["unfetched_registered"][2]["category"], "TRPG")
+
+            # Free candidates keep matched_owned_avatar + free_avatar only
+            self.assertEqual([c["product_id"] for c in loaded["free_candidates"]], ["5001", "5002"])
+            self.assertEqual(loaded["free_candidates"][0]["matched_avatar_names"], ["SampleAvatar"])
+
+            # MochiFitter recommended keeps owned_avatar=True and missing_local=True only
+            self.assertEqual([m["profile_id"] for m in loaded["mochifitter_recommended"]], ["mf-owned-missing"])
+            self.assertEqual(loaded["mochifitter_recommended"][0]["priority_reason"], "所持アバター")
+
+            summary = loaded["summary"]
+            self.assertEqual(summary["unfetched_registered_total"], 3)
+            self.assertEqual(summary["unfetched_registered_3d"], 2)
+            self.assertEqual(summary["unfetched_registered_outfit"], 1)
+            self.assertEqual(summary["free_candidates_total"], 2)
+            self.assertEqual(summary["mochifitter_recommended_total"], 1)
+            self.assertTrue(summary["generated_at_utc"])
+
+    def test_background_sync_busy_noop_on_unity_lockfile(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            (unity / "Temp").mkdir(parents=True)
+            (unity / "Temp" / "UnityLockfile").write_bytes(b"")
+
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "_running_blocking_processes", return_value=[]),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["background-sync"])
+            self.assertEqual(rc, 0)
+            self.assertIn("noop: busy", buf.getvalue())
+            mock_refresh.assert_not_called()
+            self.assertFalse((unity / "Library" / "KaihenFactory" / "writer.lock").exists())
+
+    def test_background_sync_busy_noop_on_running_process(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            unity.mkdir()
+
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "_running_blocking_processes", return_value=["kaihenfactory.exe"]),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["background-sync"])
+            self.assertEqual(rc, 0)
+            self.assertIn("noop: busy", buf.getvalue())
+            self.assertIn("kaihenfactory.exe", buf.getvalue())
+            mock_refresh.assert_not_called()
+            self.assertFalse((unity / "Library" / "KaihenFactory" / "writer.lock").exists())
+
+    def test_background_sync_busy_noop_on_writer_lock(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            unity.mkdir()
+
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "_running_blocking_processes", return_value=[]),
+                mock.patch.object(kaihen, "writer_lock", side_effect=kaihen.WriterBusy(owner={"pid": 9999, "command": "refresh-catalog"}, alive=True)),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["background-sync"])
+            self.assertEqual(rc, 0)
+            self.assertIn("noop: busy", buf.getvalue())
+            mock_refresh.assert_not_called()
+
+    def test_background_sync_runs_refresh_when_idle(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            unity.mkdir()
+
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "_running_blocking_processes", return_value=[]),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["background-sync"])
+            self.assertEqual(rc, 0)
+            mock_refresh.assert_called_once()
+            self.assertIn("KAIHEN_SYNC_COMPLETE", buf.getvalue())
+
+    def test_build_windows_task_xml_is_valid_hidden_logon_and_hourly(self):
+        import xml.etree.ElementTree as ET
+
+        xml_text = kaihen.build_windows_task_xml(
+            repo_root=Path(r"C:\Work\Kaihen's Factory"),
+            mise_bin=Path(r"C:\Tools\mise.exe"),
+            uv_bin=Path(r"C:\Tools\uv.exe"),
+            user_id=r"DESKTOP\tester",
+            interval_minutes=60,
+            start_boundary="2026-12-13T23:00:00",
+        )
+        root = ET.fromstring(xml_text)
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertEqual(root.findtext(".//t:LogonTrigger/t:Repetition/t:Interval", namespaces=ns), "PT60M")
+        self.assertEqual(root.findtext(".//t:LogonTrigger/t:UserId", namespaces=ns), r"DESKTOP\tester")
+        self.assertEqual(root.findtext(".//t:TimeTrigger/t:Repetition/t:Interval", namespaces=ns), "PT60M")
+        self.assertEqual(root.findtext(".//t:Principal/t:RunLevel", namespaces=ns), "LeastPrivilege")
+        self.assertEqual(root.findtext(".//t:Settings/t:MultipleInstancesPolicy", namespaces=ns), "IgnoreNew")
+        self.assertEqual(root.findtext(".//t:Settings/t:Hidden", namespaces=ns), "true")
+        args = root.findtext(".//t:Actions/t:Exec/t:Arguments", namespaces=ns)
+        self.assertIn("-WindowStyle Hidden", args)
+        self.assertIn("run background-sync", args)
+        self.assertIn("Kaihen''s Factory", args)
+
+
 if __name__ == "__main__":
     unittest.main()
