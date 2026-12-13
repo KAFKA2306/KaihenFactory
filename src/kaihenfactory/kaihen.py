@@ -3913,8 +3913,110 @@ def verify_mochifitter_item_routes(unity, db, job, row):
         entry["expected_stage2_config"] = resolve_side("stage2", dst_char, dst_pid, want_dst_fc, item_label)
 
 
+def inspect_cau_playmode_settings(unity):
+    """Read-only inspection of Unity EditorSettings.asset for CAU PlayMode ReloadDomain requirements."""
+    path = safe(unity, "ProjectSettings/EditorSettings.asset")
+    if not path.is_file():
+        return {
+            "editor_settings_found": False,
+            "enter_play_mode_options_enabled": None,
+            "enter_play_mode_options": None,
+            "reload_domain_disabled": False,
+            "ok": False,
+            "warning": (
+                "ProjectSettings/EditorSettings.asset が見つかりません。"
+                "Unity でプロジェクトを開いた後、Enter Play Mode Settings で 'Reload Domain' を無効化してください。"
+            ),
+        }
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return {
+            "editor_settings_found": True,
+            "enter_play_mode_options_enabled": None,
+            "enter_play_mode_options": None,
+            "reload_domain_disabled": False,
+            "ok": False,
+            "warning": (
+                "ProjectSettings/EditorSettings.asset がテキストYAML形式ではないため自動検証できません。"
+                "Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化してください。"
+            ),
+        }
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    enabled_match = re.search(r"^[ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*(-?\d+)[ \t]*$", text, re.M)
+    options_match = re.search(r"^[ \t]*m_EnterPlayModeOptions:[ \t]*(-?\d+)[ \t]*$", text, re.M)
+    enabled_val = int(enabled_match.group(1)) if enabled_match else None
+    options_val = int(options_match.group(1)) if options_match else None
+    reload_domain_disabled = (
+        enabled_val == 1 and options_val is not None and (options_val & 1) != 0
+    )
+    warning = None
+    if not reload_domain_disabled:
+        warning = (
+            "CAU (Continuous Avatar Uploader) で PlayMode サムネイル撮影を行うには、"
+            "Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります "
+            f"(現在: m_EnterPlayModeOptionsEnabled={enabled_val}, m_EnterPlayModeOptions={options_val})。"
+            "check-setup --fix で安全に修復できます。"
+        )
+    return {
+        "editor_settings_found": True,
+        "enter_play_mode_options_enabled": enabled_val,
+        "enter_play_mode_options": options_val,
+        "reload_domain_disabled": reload_domain_disabled,
+        "ok": reload_domain_disabled,
+        "warning": warning,
+    }
+
+
+def repair_cau_playmode_settings(unity):
+    """Safely enable EnterPlayModeOptions with DisableDomainReload (bit 0) in YAML EditorSettings.asset."""
+    path = safe(unity, "ProjectSettings/EditorSettings.asset")
+    if not path.is_file():
+        return False
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return False
+    raw_text = raw.decode("utf-8", errors="replace")
+    if "EditorSettings:" not in raw_text:
+        return False
+    eol = "\r\n" if "\r\n" in raw_text else "\n"
+    norm = raw_text.replace("\r\n", "\n")
+    updated = norm
+
+    enabled_re = re.compile(r"^([ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*)(-?\d+)([ \t]*)$", re.M)
+    options_re = re.compile(r"^([ \t]*m_EnterPlayModeOptions:[ \t]*)(-?\d+)([ \t]*)$", re.M)
+
+    if enabled_re.search(updated):
+        updated = enabled_re.sub(r"\g<1>1\g<3>", updated, count=1)
+    else:
+        header_re = re.compile(r"^([ \t]*EditorSettings:[ \t]*)$", re.M)
+        if not header_re.search(updated):
+            return False
+        updated = header_re.sub(
+            lambda m: m.group(1) + "\n  m_EnterPlayModeOptionsEnabled: 1",
+            updated,
+            count=1,
+        )
+
+    opt_match = options_re.search(updated)
+    if opt_match:
+        new_opts = int(opt_match.group(2)) | 1
+        updated = options_re.sub(rf"\g<1>{new_opts}\g<3>", updated, count=1)
+    else:
+        updated = enabled_re.sub(
+            lambda m: m.group(0) + "\n  m_EnterPlayModeOptions: 1",
+            updated,
+            count=1,
+        )
+
+    if updated == norm:
+        return False
+    final_text = updated.replace("\n", eol) if eol == "\r\n" else updated
+    write_atomic(path, final_text.encode("utf-8"))
+    return True
+
+
 def run_check_setup(unity, data, *, fix=False):
-    """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, and MochiFitter readiness."""
+    """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, CAU PlayMode, and MochiFitter readiness."""
     expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
     expected = {"com.vrchat.base": expected["com.vrchat.avatars"], **expected}
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
@@ -3923,6 +4025,15 @@ def run_check_setup(unity, data, *, fix=False):
         deploy(unity, data)
         manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     missing = vpm_missing(unity, expected, manifest)
+    cau_playmode = inspect_cau_playmode_settings(unity)
+    repaired_playmode = False
+    if fix and cau_playmode["editor_settings_found"] and not cau_playmode["reload_domain_disabled"]:
+        repaired_playmode = repair_cau_playmode_settings(unity)
+        cau_playmode = inspect_cau_playmode_settings(unity)
+    cau_playmode["repaired"] = repaired_playmode
+    warnings = []
+    if not cau_playmode["reload_domain_disabled"] and cau_playmode.get("warning"):
+        warnings.append(cau_playmode["warning"])
     try:
         ed = editor(unity)
         ed_path = str(ed)
@@ -3948,6 +4059,8 @@ def run_check_setup(unity, data, *, fix=False):
         "vpm_missing": missing,
         "vpm_ok": len(missing) == 0,
         "mochifitter_core_installed": mf_core,
+        "cau_playmode_settings": cau_playmode,
+        "warnings": warnings,
         "unipeek": _unipeek_status(),
         "ok": len(missing) == 0 and ed_error is None,
     }

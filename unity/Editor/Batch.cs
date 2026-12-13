@@ -10,6 +10,7 @@ using UnityEditor;
 using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Anatawa12.ContinuousAvatarUploader.Editor;
 
 namespace KaihenFactory {
@@ -384,12 +385,99 @@ namespace KaihenFactory {
             }
         }
         [Serializable] sealed class CatalogUpload {
-            public string selection_id, state, platform, upload_setting_id, output_prefab_guid;
+            public string selection_id, state, platform, avatar_name, upload_setting_id, output_prefab_guid;
         }
         [Serializable] sealed class UploadCatalog {
             public int schema_version;
             public CatalogUpload[] uploads;
         }
+        [Serializable] sealed class HistoryRef {
+            public string selection_id, supersedes_selection_id, event_type, decision;
+        }
+        const string SceneInspectPrefix = "[KaihenFactory Inspect] ";
+
+        static bool EnsureControlPanelOpen() {
+            try {
+                var panelType = FindTypeInLoadedAssemblies("VRCSdkControlPanel");
+                if (panelType == null) return false;
+                var panelWindow = panelType.GetField("window", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) as UnityEngine.Object;
+                if (panelWindow != null) return true;
+                return EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel");
+            } catch (Exception ex) {
+                Debug.LogWarning("KaihenFactory: could not open VRChat SDK Control Panel automatically: " + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        static bool IsCauUploadInProgress() {
+            try {
+                var orchestrator = typeof(AvatarUploadSetting).Assembly.GetType(
+                    "Anatawa12.ContinuousAvatarUploader.Editor.UploadOrchestrator", false);
+                var method = orchestrator?.GetMethod("IsUploadInProgress", BindingFlags.Static | BindingFlags.Public);
+                return method != null && (bool)method.Invoke(null, null);
+            } catch {
+                return false;
+            }
+        }
+
+        static bool PopulateCauWindow(AvatarUploadSetting[] settings) {
+            var cauWindow = ContinuousAvatarUploader.OpenWindow();
+            if (cauWindow == null) return false;
+            if (IsCauUploadInProgress()) {
+                Debug.LogWarning("KaihenFactory: CAU upload is already in progress; focused Continuous Avatar Uploader without modifying its list.");
+                cauWindow.Focus();
+                return false;
+            }
+            var so = new SerializedObject(cauWindow);
+            so.Update();
+            var prop = so.FindProperty("settingsOrGroups");
+            if (prop != null && prop.isArray) {
+                prop.ClearArray();
+                prop.arraySize = settings.Length;
+                for (var i = 0; i < settings.Length; i++) {
+                    prop.GetArrayElementAtIndex(i).objectReferenceValue = settings[i];
+                }
+                prop.isExpanded = true;
+                so.ApplyModifiedPropertiesWithoutUndo();
+            }
+            EditorUtility.SetDirty(cauWindow);
+            cauWindow.Repaint();
+            cauWindow.Focus();
+            return true;
+        }
+
+        static List<string> FindActiveSceneAvatarNames(GameObject excludeRoot = null) {
+            var names = new List<string>();
+            for (var i = 0; i < SceneManager.sceneCount; i++) {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var rootGo in scene.GetRootGameObjects()) {
+                    if (rootGo == null || rootGo == excludeRoot) continue;
+                    foreach (var comp in Components(rootGo, DescriptorType)) {
+                        if (comp != null && comp.gameObject.activeInHierarchy) {
+                            names.Add(comp.gameObject.name);
+                        }
+                    }
+                }
+            }
+            return names;
+        }
+
+        static int ClearSceneInspectPreviews() {
+            var removed = 0;
+            for (var i = 0; i < SceneManager.sceneCount; i++) {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var rootGo in scene.GetRootGameObjects().ToArray()) {
+                    if (rootGo != null && rootGo.name.StartsWith(SceneInspectPrefix, StringComparison.Ordinal)) {
+                        UnityEngine.Object.DestroyImmediate(rootGo);
+                        removed++;
+                    }
+                }
+            }
+            return removed;
+        }
+
         // Explicit launch from the selector, never an automatic upload or a startup hook.
         public static void OpenReview() {
             if (Application.isBatchMode) return;
@@ -404,39 +492,113 @@ namespace KaihenFactory {
                 if (!File.Exists(path))
                     throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
                 var catalogTime = File.GetLastWriteTimeUtc(path);
-                foreach (var name in new[] { "requests", "results", "events" }) {
-                    var dir = Path.Combine(root, ".kaihenfactory", name);
-                    if (Directory.Exists(dir) &&
-                        (Directory.GetLastWriteTimeUtc(dir) > catalogTime ||
-                         Directory.EnumerateFiles(dir, "*.json").Any(f => File.GetLastWriteTimeUtc(f) > catalogTime)))
-                        throw new InvalidOperationException("History has changed. Refresh the KaihenFactory catalog first.");
-                }
                 var catalog = JsonUtility.FromJson<UploadCatalog>(File.ReadAllText(path));
                 if (catalog == null || catalog.schema_version != 1 || catalog.uploads == null)
                     throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+
                 // A CAU setting may enable several platforms. Do not auto-select
                 // a partially uploaded setting, because CAU could upload an
                 // already confirmed platform again. Review that setting manually.
-                var settings = catalog.uploads.GroupBy(row => row.selection_id)
-                    .Where(group => group.All(row => row.state == "cau_registered"))
-                    .Select(group => group.First())
-                    .Select(row => {
-                        if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
-                            row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
-                            throw new InvalidOperationException("Invalid pending setting; refresh the catalog");
-                        var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
-                        var input = ResolveUpload(setting);
-                        if (input.result.output_prefab_guid != row.output_prefab_guid)
-                            throw new InvalidOperationException("Pending output changed; refresh the catalog");
-                        return (UnityEngine.Object)setting;
-                    }).Distinct().ToArray();
-                if (settings.Length == 0) {
+                var groups = catalog.uploads
+                    .Where(row => row != null && !string.IsNullOrEmpty(row.selection_id))
+                    .GroupBy(row => row.selection_id)
+                    .ToList();
+                var readyGroups = groups.Where(group => group.All(row => row.state == "cau_registered")).ToList();
+                var readyIds = new HashSet<string>(readyGroups.Select(g => g.Key), StringComparer.Ordinal);
+                var reviewRequiredCount = groups.Count(g => !readyIds.Contains(g.Key) && g.Any(r => r.state == "upload_review_required"));
+                var dismissedCount = groups.Count(g => !readyIds.Contains(g.Key) && g.Any(r => r.state == "dismissed"));
+                var otherSkippedCount = groups.Count - readyGroups.Count - reviewRequiredCount - dismissedCount;
+
+                // Only block when newer .kaihenfactory history invalidates a loaded cau_registered row;
+                // unrelated draft requests or events trigger direct asset invariant validation + Console warning.
+                var historyChanged = false;
+                foreach (var name in new[] { "requests", "results", "events" }) {
+                    var dir = Path.Combine(root, ".kaihenfactory", name);
+                    if (!Directory.Exists(dir)) continue;
+                    if (Directory.GetLastWriteTimeUtc(dir) > catalogTime) historyChanged = true;
+                    foreach (var f in Directory.EnumerateFiles(dir, "*.json")) {
+                        if (File.GetLastWriteTimeUtc(f) <= catalogTime) continue;
+                        historyChanged = true;
+                        var fileId = Path.GetFileNameWithoutExtension(f);
+                        HistoryRef hr = null;
+                        try {
+                            hr = JsonUtility.FromJson<HistoryRef>(File.ReadAllText(f));
+                        } catch {
+                            hr = null;
+                        }
+                        if (hr == null)
+                            throw new InvalidOperationException("History has changed. Refresh the KaihenFactory catalog first.");
+                        var affectsReady =
+                            (name == "results" && (readyIds.Contains(fileId) || (!string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id)))) ||
+                            (name == "requests" && ((!string.IsNullOrEmpty(hr.supersedes_selection_id) && readyIds.Contains(hr.supersedes_selection_id)) ||
+                                                    (!string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id)))) ||
+                            (name == "events" && !string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id));
+                        if (affectsReady)
+                            throw new InvalidOperationException("History changed for a pending CAU avatar. Refresh the KaihenFactory catalog first.");
+                    }
+                }
+
+                var loadedSettings = new List<AvatarUploadSetting>();
+                var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var readyLabels = new List<string>();
+                foreach (var group in readyGroups) {
+                    var row = group.First();
+                    if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
+                        row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
+                        throw new InvalidOperationException("Invalid pending setting; refresh the catalog");
+                    var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
+                    var input = ResolveUpload(setting);
+                    if (input.result.output_prefab_guid != row.output_prefab_guid)
+                        throw new InvalidOperationException("Pending output changed; refresh the catalog");
+                    if (!string.IsNullOrEmpty(input.result.output_sha256) &&
+                        FileSha256(Path.Combine(root, input.path)) != input.result.output_sha256)
+                        throw new InvalidOperationException("Pending output changed; refresh the catalog");
+                    if (!string.IsNullOrEmpty(input.result.setting_sha256) &&
+                        FileSha256(Path.Combine(root, row.upload_setting_id)) != input.result.setting_sha256)
+                        throw new InvalidOperationException("Pending CAU setting changed; refresh the catalog");
+                    if (loadedPaths.Add(row.upload_setting_id)) {
+                        loadedSettings.Add(setting);
+                        var displayName = !string.IsNullOrWhiteSpace(setting.avatarName)
+                            ? setting.avatarName
+                            : (!string.IsNullOrWhiteSpace(row.avatar_name) ? row.avatar_name : row.selection_id);
+                        readyLabels.Add($"{displayName} ({row.selection_id.Substring(0, 8)})");
+                    }
+                }
+
+                if (loadedSettings.Count == 0) {
                     Selection.objects = Array.Empty<UnityEngine.Object>();
-                    EditorUtility.DisplayDialog("KaihenFactory", "No pending CAU settings in the last synchronized catalog.", "OK");
+                    var extraHint = historyChanged ? " History has changed since the last sync; refresh the KaihenFactory catalog first." : "";
+                    EditorUtility.DisplayDialog("KaihenFactory", "No pending CAU settings in the last synchronized catalog." + extraHint, "OK");
                     return;
                 }
-                Selection.objects = settings;
-                EditorUtility.FocusProjectWindow();
+
+                if (historyChanged) {
+                    Debug.LogWarning("KaihenFactory: .kaihenfactory history changed after catalog sync (unrelated drafts/events). Verified all loaded cau_registered asset GUID/SHA invariants; refresh catalog when convenient.");
+                }
+
+                var settingDiskDir = Path.Combine(root, SettingDirectory);
+                var unloadedAssetCount = Directory.Exists(settingDiskDir)
+                    ? Directory.EnumerateFiles(settingDiskDir, "*.asset")
+                        .Count(f => !loadedPaths.Contains(SettingDirectory + "/" + Path.GetFileName(f)))
+                    : 0;
+
+                EnsureControlPanelOpen();
+                PopulateCauWindow(loadedSettings.ToArray());
+                Selection.objects = loadedSettings.Cast<UnityEngine.Object>().ToArray();
+
+                Debug.Log(
+                    $"KaihenFactory: Loaded {loadedSettings.Count} cau_registered setting(s) into Continuous Avatar Uploader: " +
+                    $"{string.Join(", ", readyLabels)}. Skipped from CAU: upload_review_required={reviewRequiredCount}, " +
+                    $"dismissed={dismissedCount}, other={otherSkippedCount} " +
+                    $"(unloaded .asset files kept in {SettingDirectory}: {unloadedAssetCount}). " +
+                    "Verify appearance/VRCSDK settings, then click 'Start Upload' in CAU manually.");
+
+                var sceneAvatars = FindActiveSceneAvatarNames();
+                if (sceneAvatars.Count > 0) {
+                    Debug.LogWarning(
+                        $"KaihenFactory: Active avatar(s) currently exist in the open Scene ({string.Join(", ", sceneAvatars.Take(5))}). " +
+                        "VRChat SDK Builder displays Scene avatars rather than CAU settings; upload via Continuous Avatar Uploader or right-click a setting -> 'KaihenFactory/Inspect in Scene for SDK Builder'.");
+                }
             } catch (Exception ex) {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
@@ -452,9 +614,62 @@ namespace KaihenFactory {
                 var input = ResolveUpload(Selection.activeObject as AvatarUploadSetting);
                 if (!AssetDatabase.OpenAsset(input.prefab))
                     throw new InvalidOperationException("Could not open the generated prefab");
+                Debug.LogWarning(
+                    "KaihenFactory: Opened generated avatar in Prefab Mode. Note: VRChat SDK -> Builder only inspects avatars placed in an open Scene (not Prefab Mode). " +
+                    "Use 'Assets/KaihenFactory/Inspect in Scene for SDK Builder' for non-destructive Scene Builder inspection, or upload directly via Continuous Avatar Uploader.");
             } catch (Exception ex) {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
+        }
+
+        [MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder", true)]
+        static bool CanInspectInSceneForSdkBuilder() => CanOpenAvatar();
+
+        [MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder")]
+        static void InspectInSceneForSdkBuilder() {
+            try {
+                var setting = Selection.activeObject as AvatarUploadSetting;
+                var input = ResolveUpload(setting);
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null) {
+                    StageUtility.GoToMainStage();
+                }
+                ClearSceneInspectPreviews();
+                var activeScene = EditorSceneManager.GetActiveScene();
+                if (!activeScene.IsValid() || !activeScene.isLoaded)
+                    throw new InvalidOperationException("No active loaded Scene available for SDK Builder inspection");
+
+                var otherSceneAvatars = FindActiveSceneAvatarNames();
+                var instance = PrefabUtility.InstantiatePrefab(input.prefab, activeScene) as GameObject;
+                if (instance == null)
+                    throw new InvalidOperationException("Could not instantiate generated avatar into Scene");
+
+                var displayName = !string.IsNullOrWhiteSpace(setting.avatarName) ? setting.avatarName : input.prefab.name;
+                instance.name = SceneInspectPrefix + displayName;
+                // Keep the inspection copy non-destructive: Unity never serializes DontSaveInEditor objects into the scene file.
+                instance.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild;
+                Selection.activeGameObject = instance;
+                SceneView.FrameLastActiveSceneView();
+                EnsureControlPanelOpen();
+
+                if (otherSceneAvatars.Count > 0) {
+                    Debug.LogWarning(
+                        $"KaihenFactory: Other active avatar(s) exist in the current Scene ({string.Join(", ", otherSceneAvatars.Take(5))}). " +
+                        $"In VRChat SDK -> Builder, select '{instance.name}' from the Selected Avatar dropdown so stale scene avatars are not confused with this generated avatar.");
+                }
+                Debug.Log(
+                    $"KaihenFactory: Placed temporary non-destructive inspection copy '{instance.name}' (DontSaveInEditor; will not be saved to Scene). " +
+                    "Run 'Tools/KaihenFactory/Clear Scene Inspect Preview' to remove it anytime.");
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
+        [MenuItem("Tools/KaihenFactory/Clear Scene Inspect Preview")]
+        static void ClearSceneInspectPreviewsMenu() {
+            var removed = ClearSceneInspectPreviews();
+            Debug.Log(removed > 0
+                ? $"KaihenFactory: Removed {removed} temporary Scene inspection preview object(s)."
+                : "KaihenFactory: No temporary Scene inspection preview objects found.");
         }
 
         [MenuItem("Assets/KaihenFactory/Record confirmed current platform upload", true)]
@@ -1249,15 +1464,205 @@ namespace KaihenFactory {
             }
         }
 
+        static int? TryReadIntMember(object obj, string name) {
+            if (obj == null) return null;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            object val = null;
+            var t = obj.GetType();
+            var f = t.GetField(name, flags);
+            if (f != null) val = f.GetValue(obj);
+            else {
+                var p = t.GetProperty(name, flags);
+                if (p != null) val = p.GetValue(obj);
+            }
+            if (val == null) return null;
+            if (val is int iv) return iv;
+            try { return Convert.ToInt32(val); } catch { return null; }
+        }
+
+        static object TryReadObjectMember(object obj, string name) {
+            if (obj == null) return null;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var t = obj.GetType();
+            var f = t.GetField(name, flags);
+            if (f != null) return f.GetValue(obj);
+            var p = t.GetProperty(name, flags);
+            return p != null ? p.GetValue(obj) : null;
+        }
+
+        static string RunHeadlessSdkDiagnostics(GameObject target, List<string> warnings, List<string> errors) {
+            var isMobile = EditorUserBuildSettings.activeBuildTarget == BuildTarget.Android ||
+                           EditorUserBuildSettings.activeBuildTarget == BuildTarget.iOS;
+            int? physicsColliderCount = null;
+            int? physBoneTransformCount = null;
+            int? physBoneComponentCount = null;
+            int? physBoneColliderCount = null;
+            string overallRating = null;
+
+            try {
+                // Refresh VRC constraints first if available so AvatarPerformance stats stay accurate.
+                var constraintBaseType = FindTypeInLoadedAssemblies("VRC.Dynamics.VRCConstraintBase");
+                var constraintMgrType = FindTypeInLoadedAssemblies("VRC.Dynamics.VRCConstraintManager");
+                if (constraintBaseType != null && constraintMgrType != null) {
+                    var refreshMethod = constraintMgrType.GetMethod(
+                        "Sdk_ManuallyRefreshGroups", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (refreshMethod != null) {
+                        var found = target.GetComponentsInChildren(constraintBaseType, true);
+                        var typedArray = Array.CreateInstance(constraintBaseType, found.Length);
+                        Array.Copy(found, typedArray, found.Length);
+                        refreshMethod.Invoke(null, new object[] { typedArray });
+                    }
+                }
+            } catch {
+                // Non-fatal if constraint refresh API differs across SDK versions.
+            }
+
+            try {
+                var perfType = FindTypeInLoadedAssemblies("VRC.SDKBase.Validation.Performance.AvatarPerformance");
+                var statsType = FindTypeInLoadedAssemblies("VRC.SDKBase.Validation.Performance.Stats.AvatarPerformanceStats");
+                if (perfType != null && statsType != null) {
+                    object stats = null;
+                    var boolCtor = statsType.GetConstructor(new[] { typeof(bool) });
+                    if (boolCtor != null) stats = boolCtor.Invoke(new object[] { isMobile });
+                    else stats = Activator.CreateInstance(statsType);
+
+                    var calc4 = perfType.GetMethod(
+                        "CalculatePerformanceStats",
+                        BindingFlags.Public | BindingFlags.Static,
+                        null,
+                        new[] { typeof(string), typeof(GameObject), statsType, typeof(bool) },
+                        null);
+                    if (calc4 != null) {
+                        calc4.Invoke(null, new object[] { target.name, target, stats, isMobile });
+                    } else {
+                        var calc3 = perfType.GetMethod(
+                            "CalculatePerformanceStats",
+                            BindingFlags.Public | BindingFlags.Static,
+                            null,
+                            new[] { typeof(string), typeof(GameObject), statsType },
+                            null);
+                        calc3?.Invoke(null, new object[] { target.name, target, stats });
+                    }
+
+                    physicsColliderCount = TryReadIntMember(stats, "physicsColliderCount");
+                    var physBoneObj = TryReadObjectMember(stats, "physBone");
+                    if (physBoneObj != null) {
+                        physBoneComponentCount = TryReadIntMember(physBoneObj, "componentCount");
+                        physBoneTransformCount = TryReadIntMember(physBoneObj, "transformCount");
+                        physBoneColliderCount = TryReadIntMember(physBoneObj, "colliderCount");
+                    }
+
+                    var catType = FindTypeInLoadedAssemblies("VRC.SDKBase.Validation.Performance.AvatarPerformanceCategory");
+                    var getRating = statsType.GetMethod("GetPerformanceRatingForCategory", BindingFlags.Public | BindingFlags.Instance);
+                    if (catType != null && getRating != null) {
+                        var overallEnum = Enum.Parse(catType, "Overall");
+                        overallRating = getRating.Invoke(stats, new[] { overallEnum })?.ToString();
+                    }
+                }
+            } catch (Exception ex) {
+                warnings.Add("Headless AvatarPerformance reflection fallback: " + ex.GetType().Name);
+            }
+
+            // Fallback direct component counts if AvatarPerformance did not populate a metric.
+            if (!physicsColliderCount.HasValue) {
+                physicsColliderCount = target.GetComponentsInChildren<Collider>(false)
+                    .Count(c => c != null && c.enabled && !c.gameObject.CompareTag("EditorOnly"));
+            }
+            if (!physBoneComponentCount.HasValue || !physBoneTransformCount.HasValue || !physBoneColliderCount.HasValue) {
+                var allActiveComps = target.GetComponentsInChildren<Component>(false)
+                    .Where(c => c != null && !c.gameObject.CompareTag("EditorOnly"))
+                    .ToArray();
+                var pbComps = allActiveComps
+                    .Where(c => c.GetType().Name == "VRCPhysBone" && (!(c is Behaviour b) || b.enabled))
+                    .ToArray();
+                if (!physBoneComponentCount.HasValue) physBoneComponentCount = pbComps.Length;
+                if (!physBoneTransformCount.HasValue) {
+                    var seenBones = new HashSet<Transform>();
+                    foreach (var pb in pbComps) {
+                        var rootTr = TryReadObjectMember(pb, "rootTransform") as Transform ?? pb.transform;
+                        if (rootTr == null) continue;
+                        foreach (var tr in rootTr.GetComponentsInChildren<Transform>(false)) {
+                            if (tr != null && !tr.gameObject.CompareTag("EditorOnly")) seenBones.Add(tr);
+                        }
+                    }
+                    physBoneTransformCount = seenBones.Count;
+                }
+                if (!physBoneColliderCount.HasValue) {
+                    physBoneColliderCount = allActiveComps.Count(c =>
+                        c.GetType().Name == "VRCPhysBoneCollider" && (!(c is Behaviour b) || b.enabled));
+                }
+            }
+
+            if (physicsColliderCount.Value > 8) {
+                warnings.Add(
+                    $"VRChat SDK check: Physics Collider Count is {physicsColliderCount.Value} (> Maximum 8). " +
+                    "Excess Unity Collider components degrade or block VRChat SDK performance validation.");
+            }
+            if (physBoneColliderCount.Value > 16) {
+                warnings.Add(
+                    $"VRChat SDK check: Phys Bone Collider Count is {physBoneColliderCount.Value} " +
+                    (physBoneColliderCount.Value > 256 ? "(exceeds hard VRChat SDK limit 256)." : "(exceeds Poor threshold 16)."));
+            }
+            if (physBoneTransformCount.Value > 128) {
+                warnings.Add(
+                    $"VRChat SDK check: Phys Bone Transform Count is {physBoneTransformCount.Value} (> 128 VeryPoor threshold). " +
+                    "Consider reducing PhysBone chains or letting Avatar Optimizer merge unused bones.");
+            }
+            if (physBoneComponentCount.Value > 256) {
+                warnings.Add(
+                    $"VRChat SDK check: Phys Bone Component Count is {physBoneComponentCount.Value} (exceeds hard VRChat SDK limit 256).");
+            }
+
+            // Humanoid Animator & foot-floor diagnostics (mirrors VRCSdkControlPanelAvatarBuilder.OnGUIAvatarCheck).
+            var anim = target.GetComponent<Animator>();
+            if (anim == null) {
+                warnings.Add("VRChat SDK check: Avatar does not contain an Animator component and will not animate in VRChat.");
+            } else if (!anim.isHuman) {
+                warnings.Add("VRChat SDK check: Avatar Animator is not configured as a Humanoid rig.");
+            } else {
+                var lFoot = anim.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rFoot = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (lFoot == null || rFoot == null) {
+                    warnings.Add("VRChat SDK check: Humanoid avatar is missing LeftFoot or RightFoot bone mapping.");
+                } else {
+                    var lFootPos = lFoot.position - target.transform.position;
+                    var rFootPos = rFoot.position - target.transform.position;
+                    var minFootY = Mathf.Min(lFootPos.y, rFootPos.y);
+                    if (minFootY < 0f) {
+                        warnings.Add(
+                            $"VRChat SDK check: Avatar feet are beneath the avatar's origin (minFootY={minFootY:F3}m < 0). " +
+                            "足元高さ調整 (floor_adjust_offset) の設定または足ボーン位置を確認してください。");
+                    }
+                }
+            }
+
+            // LipSync / VisemeSkinnedMesh diagnostics (mirrors VRCSdkControlPanelAvatarBuilder.OnGUIAvatarCheck).
+            var avatarDesc = Components(target, DescriptorType).FirstOrDefault();
+            if (avatarDesc != null) {
+                var lipSyncVal = TryReadObjectMember(avatarDesc, "lipSync")?.ToString();
+                var visemeMesh = TryReadObjectMember(avatarDesc, "VisemeSkinnedMesh") as UnityEngine.Object;
+                if (string.Equals(lipSyncVal, "VisemeBlendShape", StringComparison.Ordinal) && visemeMesh == null) {
+                    warnings.Add("VRChat SDK check: LipSync is set to VisemeBlendShape, but VisemeSkinnedMesh (Face Mesh) is not specified.");
+                }
+            }
+
+            return $"overall={overallRating ?? "unknown"}, physicsColliders={physicsColliderCount.Value}, physBoneTransforms={physBoneTransformCount.Value}, physBoneColliders={physBoneColliderCount.Value}";
+        }
+
         static bool TryRunSdkValidationAndAutoFix(GameObject target, List<string> warnings, List<string> errors) {
             var applied = false;
             try {
                 var panelType = FindTypeInLoadedAssemblies("VRCSdkControlPanel");
                 var builderType = FindTypeInLoadedAssemblies("VRCSdkControlPanelAvatarBuilder");
-                if (panelType == null || builderType == null) return false;
-                var panelWindow = panelType.GetField("window", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+                if (panelType == null || builderType == null) {
+                    var headlessSummary = RunHeadlessSdkDiagnostics(target, warnings, errors);
+                    warnings.Add($"Headless VRChat SDK diagnostics ran ({headlessSummary}); VRCSdkControlPanel unavailable for GUI-only AutoFix.");
+                    return false;
+                }
+                var panelWindow = panelType.GetField("window", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) as UnityEngine.Object;
                 if (panelWindow == null) {
-                    warnings.Add("SDK Control Panel closed in batchmode; skipped GUI SDK AutoFix.");
+                    var headlessSummary = RunHeadlessSdkDiagnostics(target, warnings, errors);
+                    warnings.Add($"Headless VRChat SDK diagnostics ran in batchmode ({headlessSummary}); GUI-only texture AutoFix remains deferred to Editor review if needed.");
                     return false;
                 }
                 var apiType = FindTypeInLoadedAssemblies("VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi");
@@ -1269,7 +1674,8 @@ namespace KaihenFactory {
                 var gm = tryGetBuilder.MakeGenericMethod(apiType);
                 var args = new object[] { null };
                 if (!(bool)gm.Invoke(null, args) || args[0] == null) {
-                    warnings.Add("SDK AvatarBuilder not logged in or active; skipped GUI SDK AutoFix.");
+                    var headlessSummary = RunHeadlessSdkDiagnostics(target, warnings, errors);
+                    warnings.Add($"Headless VRChat SDK diagnostics ran ({headlessSummary}); SDK AvatarBuilder not logged in or active, so GUI-only texture AutoFix remains deferred.");
                     return false;
                 }
                 var builder = args[0];
