@@ -309,20 +309,38 @@ actions as (
     from readiness
 )
 select *,
+    (can_select_avatar or can_add_item) as is_selectable,
     case
         when selection_role = 'unknown' then '商品分類を確認してください'
         when selection_action = 'none' then '改変対象外です'
-        when selectable_prefab_count = 0 and package_count = 0 then 'UnityPackageがありません'
-        when selectable_prefab_count = 0 then '選択できるPrefabがありません'
+        when selectable_prefab_count = 0 and package_count = 0 then 'UnityPackageをBOOTHから保存すると選べます'
+        when selectable_prefab_count = 0 then '選択できるアバター・衣装データがありません'
         else null
     end as selection_block_reason,
     case
         when selection_role = 'unknown' then '分類要確認'
         when selection_action = 'none' then '対象外'
-        when selectable_prefab_count = 0 then 'Prefabなし'
+        when selectable_prefab_count = 0 and package_count = 0 then '未保存・準備中'
+        when selectable_prefab_count = 0 then '準備中'
         when len(listed_avatar_product_ids) > 0 then '公開対応表に記載'
         when previous_avatar is not null or previous_item is not null or last_avatar is not null then '過去使用'
-        when single_prefab is not null then 'Prefab一件'
-        else '適合未確認'
-    end as selection_status
+        when single_prefab is not null then 'すぐ選べる'
+        else '候補あり'
+    end as selection_status,
+    case
+        when selection_role = 'avatar' and can_select_avatar and listed_outfit_count > 0
+            then 'アバター · 対応衣装 ' || listed_outfit_count::varchar || '件'
+        when selection_role = 'avatar' and can_select_avatar then 'アバター · すぐ選べる'
+        when selection_role = 'clothing' and can_add_item and len(listed_avatar_product_ids) > 0
+            then '衣装・靴 · 公開対応あり'
+        when selection_role = 'clothing' and can_add_item then '衣装・靴'
+        when selection_role = 'hair' and can_add_item then '髪型'
+        when selection_role = 'accessory' and can_add_item then '装飾品'
+        when selection_role = 'item' and can_add_item then '小道具'
+        when selection_action != 'none' and package_count = 0 then 'BOOTHから保存すると選べます'
+        when selection_action != 'none' then '選択できるパーツが見つかりません'
+        when selection_role = 'tool' then '補助ツール'
+        when selection_role = 'excluded' then '改変対象外'
+        else '分類要確認'
+    end as card_subtitle
 from actions

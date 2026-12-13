@@ -95,9 +95,9 @@ BOOTH Library Managerへ商品を追加してください。GUIの「BOOTHライ
 
 ## 4. コーデを選んで改変する
 
-1. 商品画像からアバターと衣装を選びます。アバターを選ぶと公開対応表・MochiFitter候補から対応衣装と変換候補を表示します（絞り込み解除可）。中央のPrefab候補では `_kisekae`/`_sotai`/`_basebody`/`_modifybase` の改変用素体（ModBase）を優先し、衣装追加時には既定衣装・下着・靴・装飾の自動除去と個別保持を `.kaihenfactory/mod_bases.json` で調整できます。
-2. 衣装ごとの「アイテム詳細設定」で「通常適用」（Modular Avatar）か「MochiFitter変換」を選びます。変換する場合、表示された候補から衣装がもともと対応するアバターの「元PF」と、着せたいアバターの「先PF」を選べます。元は逆方向、先は順方向の設定が必要です。[MochiFitter公式ガイド](https://mochifitter-guide.mochimochiomochi310.workers.dev/#順方向と逆方向)で足りない向きを確認できます。候補に出るだけでは変換できるとは限りません。Windows・Quest・iOSから対象を選びます。新規登録は非公開、既存更新は台帳で成功確認済みの同一アバターにのみ許可されます。Unityを閉じ、今すぐ実行するなら上部の「選択を改変」、別のコーデも続けて選ぶなら「改変を予約」を押します。
-3. BatchmodeでPrefab Variant・CAU設定とあわせて 0-token 視覚・フィット QA（4アングル描画、未結合ボーン、Error Shader、接地・分離、被覆・Shrink漏れ検査）を実行します。重大異常はCAU登録前に停止・復元し、確認が必要な場合は4アングル画像付きで「外観要確認」に保留します（「外観OK（確認済み）」または `mise run approve-avatar-visual <selection_id>` で承認可）。
+1. 右の「クローゼット」からアバターと衣装を選びます（`選べる資産` にはすぐ選べる商品だけが表示され、UnityPackage未取得の商品は `準備中` に分かれます）。アバターを選ぶと公開対応表・MochiFitter候補から対応衣装と変換候補を表示します（絞り込み解除可）。中央の「Prefab調整」タブでは `_kisekae`/`_sotai`/`_basebody`/`_modifybase` の改変用素体（ModBase）を優先し、衣装追加時には既定衣装・下着・靴・装飾の自動除去と個別保持を「詳細オプション」および `.kaihenfactory/mod_bases.json` で調整できます。
+2. 選んだ衣装ごとの「適用方式・詳細」で「通常適用」（Modular Avatar）か「MochiFitter変換」を選びます。変換する場合、表示された候補から衣装がもともと対応するアバターの「元PF（逆方向）」と、着せたいアバターの「先PF（順方向）」を選べます。[MochiFitter公式ガイド](https://mochifitter-guide.mochimochiomochi310.workers.dev/#順方向と逆方向)で足りない向きを確認できます。候補に出るだけでは変換できるとは限りません。対象Platform・アバター名・既存更新は「詳細オプション」で変更できます（新規登録は非公開、既存更新は台帳で成功確認済みの同一アバターにのみ許可されます）。Unityを閉じ、今すぐ試着を作るなら下部の「4アングル試着を作成」、別のコーデも続けて選ぶなら「予約だけ保存」を押します。
+3. BatchmodeでPrefab Variant・CAU設定とあわせて 0-token 視覚・フィット QA（4アングル描画、未結合ボーン、Error Shader、接地・分離、被覆・Shrink漏れ検査）を実行します。重大異常はCAU登録前に停止・復元し、確認が必要な場合は中央の「4アングル試着ギャラリー」へ4アングル画像付きで「外観要確認」として表示します（「外観OK（CAU準備完了へ）」または `mise run approve-avatar-visual <selection_id>` で承認可）。なお、[unipeek](https://github.com/vivi-shiki/unipeek) が PATH または `KAIHEN_UNIPEEK_BIN` に導入されている環境では、選択前の不足サムネイル生成を Unity 起動なしで委譲できます（4アングル試着QAは常に Unity Batchmode で実行）。
 
 ### 自然言語で既存コーデの改変案を作る（任意）
 
@@ -117,13 +117,13 @@ SDKの `Avatar Creator Status` が `Not yet allowed` なら、`アップロー�
 
 Windowsで試着するには、Unityの `Assets/KaihenFactory/Prefabs` に生成されたPrefabをシーンに置き、VRChat SDKの `Builder` で [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。VRChatの `Avatars` → `SDK Test Avatars` で着替えられます。試着中の姿は自分にだけ見えます。
 
-GUIの「改変・アップロード状況」で `アップロード待ち`（4アングルQA合格または確認承認済み）を確認したうえで、UnityからSDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
+GUIの中央「4アングル試着ギャラリー」で `CAU準備完了`（4アングルQA合格または確認承認済み）を確認したうえで、UnityからSDKにログインし、CAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
 
 中断後はContent Managerで結果が不明なアバターを確認してから再開してください。複数Platformのうち一部が完了した設定は自動選択から除外します。CAUの対象Platformと既存Blueprint IDを確認して、必要な未完了分だけ本人が開始してください。既存Avatarの更新前には対象が現在も本人のものであることを確認してください。
 
 ## 6. 結果を確認する
 
-GUIの「改変・アップロード状況」で4アングルプレビュー（正面・斜め・背面・足元）と視覚QA判定・素体除去結果を確認し、Obsidian（`Vaultを開く`）から目次・各アバター/知識ページを閲覧できます。DuckDBとVaultのパスはGUI上部から確認・コピーできます。
+GUI中央の「4アングル試着ギャラリー」で正面・斜め・背面・足元の4アングル試着と視覚QA判定・素体除去結果を確認し、Obsidian（`Vaultを開く`）から目次・各アバター/知識ページを閲覧できます。DuckDBとVaultのパスやエラーログは上部「環境・詳細」から確認・コピーできます。
 
 アップロード成功が記録されなければ、Unityの現在のBuild TargetとContent Managerの対応Platformの成功を確認し、CAU設定を選択して `Assets > KaihenFactory > Record confirmed current platform upload` を実行します。
 
