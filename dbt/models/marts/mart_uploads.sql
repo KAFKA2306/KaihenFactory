@@ -140,15 +140,15 @@ select selection_id, platform, avatar_name, state,
         when state in ('upload_confirmed_cau', 'upload_confirmed_manual')
             then 'VRChatへのアップロードを確認済みです。'
         when state = 'upload_review_required' and has_complete_previews and not historical_upload
-            then '4アングル画像を確認し、問題なければ「外観OK」でCAU準備完了へ進めます。'
+            then '4アングル画像を確認し、問題なければ「外観OK（CAU準備完了へ）」でCAU準備完了へ進めます。'
         when state = 'upload_review_required' and historical_upload
             then '過去アップロード後に構成が変わっています。Unityで内容を確認してください。'
         when state = 'upload_review_required'
-            then '4アングル画像が未作成の旧履歴です。「このコーデで再編集」から作り直せます。'
+            then '4アングル画像が未作成の旧履歴です。「このコーデで再編集」から作り直すか、不要なら「Upload対象から外す」を押してください。'
         when state = 'pending'
             then '「保存済みを実行」で4アングル試着とCAU準備を作成できます。'
         when state = 'compatibility_unconfirmed'
-            then '試着確認が未チェックです。予約を取り消して選び直してください。'
+            then '試着確認が未チェックです。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。'
         when state = 'stopped'
             then '原因を確認し、条件を整えてから「保存済みを実行」で再開できます。'
         when state = 'dismissed'
@@ -164,10 +164,10 @@ select selection_id, platform, avatar_name, state,
          when state = 'upload_review_required' and registered and historical_upload
             then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
          when state = 'upload_review_required' and registered and visual_qa_status = 'review_required'
-            then coalesce(nullif(visual_qa_summary, ''), '0-token外観QAで要注意箇所を検出しました。4アングル画像を確認して「外観OK（確認済み）」または再改変してください。')
+            then coalesce(nullif(visual_qa_summary, ''), '0-token外観QAで要注意箇所を検出しました。4アングル画像を確認して「外観OK（CAU準備完了へ）」または「このコーデで再編集」で調整してください。')
          when state = 'upload_review_required' and registered
-            then '素体自動除去または4アングル外観QAが未検証のためアップロード対象から保留中です。編集画面から再改変するか、不要なら「除外」してください。'
-         when state = 'compatibility_unconfirmed' then 'この予約には衣装の試着実行確認がありません。予約を取り消し、衣装とPrefabを選び直して確認してください。'
+            then '素体自動除去または4アングル外観QAが未検証のためアップロード対象から保留中です。「このコーデで再編集」で作り直すか、不要なら「Upload対象から外す」を押してください。'
+         when state = 'compatibility_unconfirmed' then 'この予約には衣装の試着実行確認がありません。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。'
          when state = 'stopped' and not coalesce(registered, false)
               and nullif(trim(resume_condition), '') is not null
               and trim(resume_condition) is distinct from nullif(trim(symptom), '')
