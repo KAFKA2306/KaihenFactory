@@ -32,6 +32,10 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} refresh-catalo
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
 
+[tasks.open-review]
+description = "CAU準備完了のアバター確認・アップロード用にUnity Editorを開く"
+run = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} open-review'
+
 [tasks.cancel-avatar-request]
 description = "まだ作っていないAvatarの改変予約を取り消す"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"

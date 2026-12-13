@@ -2332,21 +2332,70 @@ def check_platform_support_for_unity(unity):
         return {"windows": False, "quest": False, "ios": False}
 
 
-def open_review(unity, data):
-    # The catalog is published before launching; Unity revalidates the pending settings.
-    catalog = read_json(safe(data, "catalog.json"))
-    if not any(row.get("state") == "cau_registered" for row in catalog["uploads"]):
-        return
+def _unity_project_is_open(unity):
     if (unity / "Temp/UnityLockfile").exists():
-        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.")
-        return
+        return True
+    if os.name == "nt":
+        try:
+            probe = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq Unity.exe", "/FO", "CSV", "/NH"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            )
+            if "Unity.exe" not in (probe.stdout or ""):
+                return False
+            norm_unity = os.path.normcase(str(unity.resolve()))
+            ps = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            )
+            for line in (ps.stdout or "").splitlines():
+                if norm_unity in os.path.normcase(line):
+                    return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
+def should_open_review_after_create(review, ok, mutated):
+    return bool(review and ok and mutated)
+
+
+def open_review(unity, data, explicit=False):
+    # The catalog is published before launching; Unity revalidates the pending settings.
+    catalog_path = safe(data, "catalog.json")
+    if not catalog_path.is_file():
+        if explicit:
+            print("KAIHEN_REVIEW_NOTICE: カタログがまだ同期されていません。先に「再同期」を実行してください。", flush=True)
+        return "no_pending"
+    catalog = read_json(catalog_path)
+    if not any(row.get("state") == "cau_registered" for row in catalog.get("uploads") or ()):
+        if explicit:
+            print("KAIHEN_REVIEW_NOTICE: CAU準備完了のアバターがありません。先に「4アングル試着を作成」と「外観OK（CAU準備完了へ）」を完了してください。", flush=True)
+        return "no_pending"
+    if _unity_project_is_open(unity):
+        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.", flush=True)
+        return "already_open"
     options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
     subprocess.Popen([str(editor(unity)), "-projectPath", str(unity),
                       "-executeMethod", "KaihenFactory.Batch.OpenReview"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, **options)
-    print("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.")
+    print("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.", flush=True)
+    return "launched"
 
 
 def identity(row):
@@ -4738,9 +4787,9 @@ def run_propose(booth, unity, data, db_dir, target):
     return written, public_inputs
 
 
-if __name__ == "__main__":
+def main(argv=None):
     try:
-        args = sys.argv[1:]
+        args = list(sys.argv[1:] if argv is None else argv)
         if not args or args[-1] in ("-h", "--help"):
             print(
                 "Usage: kaihen.py <command> [options]\n"
@@ -4750,20 +4799,30 @@ if __name__ == "__main__":
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
                 "  create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n"
+                "  open-review                     Open Unity Editor to review and upload CAU-ready avatars\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
                 "  approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n"
                 "Options:\n"
                 "  -h, --help                      Show this help without changing local data"
             )
-            raise SystemExit(0)
+            return 0
         if args in (["check-setup"], ["check-setup", "--fix"]):
             _, unity, _, _ = paths(create=False)
             data = safe(unity, "Library/KaihenFactory")
             data.mkdir(parents=True, exist_ok=True)
             with writer_lock(safe(data, "writer.lock"), command=" ".join(args)):
                 ok = run_check_setup(unity, data, fix=("--fix" in args))
-            raise SystemExit(0 if ok else 2)
+            return 0 if ok else 2
+        if args[0] == "open-review":
+            if args != ["open-review"]:
+                raise ValueError("Usage: kaihen.py open-review")
+            _, unity, _, _ = paths(create=False)
+            data = safe(unity, "Library/KaihenFactory")
+            data.mkdir(parents=True, exist_ok=True)
+            with writer_lock(safe(data, "writer.lock"), command="open-review"):
+                outcome = open_review(unity, data, explicit=True)
+            return 0 if outcome in ("launched", "already_open") else 2
         if args[0] == "propose-edit":
             if len(args) != 3:
                 raise ValueError("Usage: kaihen.py propose-edit <selection_id> <instruction>")
@@ -4771,7 +4830,7 @@ if __name__ == "__main__":
             data = safe(unity, "Library/KaihenFactory")
             with writer_lock(safe(data, "writer.lock"), command="propose-edit"):
                 propose_edit(unity, data, args[1], args[2])
-            raise SystemExit(0)
+            return 0
         is_propose = len(args) >= 1 and args[0] == "propose"
         if is_propose and args != ["propose"]:
             raise ValueError("Usage: kaihen.py propose")
@@ -4804,6 +4863,7 @@ if __name__ == "__main__":
                 raise ValueError("Unknown command")
             ok = True
             public_inputs = None
+            mutated_state = {"mutated": False}
             if is_propose:
                 written, public_inputs = run_propose(booth, unity, data, db_dir, target)
             elif args == ["create-avatar"]:
@@ -4899,7 +4959,6 @@ if __name__ == "__main__":
                                 "keep_objects": list(keep or ()),
                             }
                         return {"strip_base_clothing": bool(strip_clothing), "remove_objects": [], "keep_objects": []}
-                    mutated_state = {"mutated": False}
                     ok = run(
                         booth,
                         unity,
@@ -4924,19 +4983,23 @@ if __name__ == "__main__":
                     # The published catalog remains usable even if Unity preparation fails.
                     print(f"stopped: Unity・VPMの準備: {exc}", file=sys.stderr, flush=True)
                     ok = False
-        if review:
+        if should_open_review_after_create(review, ok, mutated_state["mutated"]):
             try:
                 open_review(unity, data)
             except (OSError, ValueError, RuntimeError) as exc:
                 print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
         # Only the CLI can attest that both publications completed.
         print("KAIHEN_SYNC_COMPLETE", flush=True)
-        raise SystemExit(0 if ok else 2)
+        return 0 if ok else 2
     except WriterBusy as exc:
         print(f"blocked: {exc}", file=sys.stderr, flush=True)
-        raise SystemExit(75)
+        return 75
     except Exception as exc:
         import traceback
         print(f"stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
         traceback.print_exc()
-        raise SystemExit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

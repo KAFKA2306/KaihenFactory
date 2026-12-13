@@ -1251,6 +1251,84 @@ fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> 
 struct InputChanges {
     changed_at: Option<Instant>,
     error: Option<String>,
+    suppress_project_until: Option<Instant>,
+}
+
+impl InputChanges {
+    fn record_change(&mut self, is_project_path: bool, now: Instant) -> bool {
+        if is_project_path && self.suppress_project_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        self.changed_at = Some(now);
+        true
+    }
+
+    fn clear_after_task(&mut self, now: Instant) {
+        self.changed_at = None;
+        self.suppress_project_until = Some(now + Duration::from_millis(750));
+    }
+
+    fn allow_project_changes(&mut self) {
+        self.suppress_project_until = None;
+    }
+}
+
+fn should_clear_input_watch_after_task(task: &str) -> bool {
+    matches!(
+        task,
+        "refresh-catalog"
+            | "create-avatar"
+            | "propose"
+            | "cancel-avatar-request"
+            | "dismiss-avatar-upload"
+            | "approve-avatar-visual"
+            | "propose-edit"
+    )
+}
+
+fn create_avatar_task_args(selection_id: Option<&str>) -> Vec<String> {
+    match selection_id {
+        Some(id) => vec!["--".into(), "--selection-id".into(), id.into()],
+        None => Vec::new(),
+    }
+}
+
+struct RunningTask {
+    rx: mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
+    log: tempfile::NamedTempFile,
+    task: &'static str,
+    args: Vec<String>,
+}
+
+impl RunningTask {
+    fn spawn(
+        mut child: Child,
+        log: tempfile::NamedTempFile,
+        task: &'static str,
+        args: Vec<String>,
+        ctx: egui::Context,
+    ) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(format!("kaihen-task-waiter-{task}"))
+            .spawn(move || {
+                let result = loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Ok(status),
+                        Ok(None) => {
+                            ctx.request_repaint();
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                        Err(err) => break Err(err),
+                    }
+                };
+                drop(child);
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            })
+            .map_err(|e| format!("タスク監視スレッドを起動できません: {e}"))?;
+        Ok(Self { rx, log, task, args })
+    }
 }
 
 struct InputWatch {
@@ -1266,7 +1344,7 @@ impl InputWatch {
         let project = fs::canonicalize(parent)
             .map_err(|e| e.to_string())?
             .join(project.strip_prefix(parent).map_err(|e| e.to_string())?);
-        let mut tracked: Vec<PathBuf> = [
+        let project_tracked: Vec<PathBuf> = [
             ".kaihenfactory/requests",
             ".kaihenfactory/results",
             ".kaihenfactory/events",
@@ -1276,6 +1354,7 @@ impl InputWatch {
         .iter()
         .map(|p| project.join(p))
         .collect();
+        let mut external_tracked: Vec<PathBuf> = vec![booth.clone()];
         let mut roots = vec![booth.clone(), fs::canonicalize(parent).map_err(|e| e.to_string())?];
         let db = match config.get("booth_library_db") {
             Some(value) if !value.is_null() => {
@@ -1299,7 +1378,7 @@ impl InputWatch {
             let db = root.join(db.strip_prefix(parent).map_err(|e| e.to_string())?);
             let mut wal = db.as_os_str().to_os_string();
             wal.push("-wal");
-            tracked.extend([db, PathBuf::from(wal)]);
+            external_tracked.extend([db, PathBuf::from(wal)]);
             roots.push(root);
         }
         let changes = Arc::new(Mutex::new(InputChanges::default()));
@@ -1315,14 +1394,22 @@ impl InputWatch {
                                 | EventKind::Remove(_)
                                 | EventKind::Modify(notify::event::ModifyKind::Name(_))
                         );
-                        if event.need_rescan()
+                        let is_external = event.need_rescan()
                             || event.paths.iter().any(|path| {
-                                path.starts_with(&booth)
-                                    || tracked.iter().any(|p| path.starts_with(p) || (structure && p.starts_with(path)))
-                            })
-                        {
-                            state.changed_at = Some(Instant::now());
-                            wake = true;
+                                external_tracked
+                                    .iter()
+                                    .any(|p| path.starts_with(p) || (structure && p.starts_with(path)))
+                            });
+                        let is_project = !is_external
+                            && event.paths.iter().any(|path| {
+                                project_tracked
+                                    .iter()
+                                    .any(|p| path.starts_with(p) || (structure && p.starts_with(path)))
+                            });
+                        if is_external {
+                            wake = state.record_change(false, Instant::now());
+                        } else if is_project {
+                            wake = state.record_change(true, Instant::now());
                         }
                     }
                     Ok(_) => {}
@@ -1595,7 +1682,7 @@ struct App {
     issue_cause: String,
     issue_fix: String,
     issue_evidence: String,
-    child: Option<(Child, tempfile::NamedTempFile, &'static str, Vec<String>)>,
+    child: Option<RunningTask>,
     ready: bool,
     pre_task_ready: bool,
     retry_at: Option<(Instant, &'static str, Vec<String>, u8)>,
@@ -1885,6 +1972,22 @@ impl App {
         command
     }
 
+    fn clear_input_watch_after_task(&self) {
+        if let Some(watch) = &self.input_watch {
+            if let Ok(mut state) = watch.changes.lock() {
+                state.clear_after_task(Instant::now());
+            }
+        }
+    }
+
+    fn allow_project_watch_changes(&self) {
+        if let Some(watch) = &self.input_watch {
+            if let Ok(mut state) = watch.changes.lock() {
+                state.allow_project_changes();
+            }
+        }
+    }
+
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
         self.start_task_with_retry(task, args, 0)
     }
@@ -1913,7 +2016,14 @@ impl App {
                     "Cannot start mise: {e}. Install mise (https://mise.jdx.dev/installing-mise.html), reopen the terminal and run mise run open-app."
                 )
             })?;
-        self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
+        let running = RunningTask::spawn(
+            child,
+            log,
+            task,
+            args.iter().map(|s| (*s).to_owned()).collect(),
+            self.ctx.clone(),
+        )?;
+        self.child = Some(running);
         self.retry_attempt = retry_attempt;
         self.blocked_retry = None;
         self.pre_task_ready = self.ready;
@@ -2228,6 +2338,7 @@ impl App {
         event["event_id"] = json!(&id);
         event["occurred_at_epoch_ms"] = json!(millis);
         event["source"] = json!("manual");
+        self.allow_project_watch_changes();
         let path = Path::new(&self.project_root())
             .join(".kaihenfactory/events")
             .join(format!("{id}.json"));
@@ -2942,6 +3053,7 @@ impl App {
         if let Some(offset) = floor_adjust_offset {
             request["floor_adjust_offset"] = json!(offset);
         }
+        self.allow_project_watch_changes();
         let path = Path::new(&self.project_root())
             .join(".kaihenfactory/requests")
             .join(format!("{id}.json"));
@@ -3233,10 +3345,13 @@ impl App {
     fn draw_ui(&mut self, ctx: &egui::Context) {
         self.preview_loader.drain(ctx);
 
-        if let Some((child, log, _, _)) = &mut self.child {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let (_, log, task, args) = self.child.take().expect("finished child");
+        if let Some(running) = &self.child {
+            match running.rx.try_recv() {
+                Ok(Ok(status)) => {
+                    let RunningTask { log, task, args, .. } = self.child.take().expect("finished child");
+                    if should_clear_input_watch_after_task(task) {
+                        self.clear_input_watch_after_task();
+                    }
                     let output = Self::task_output(&log);
                     let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
                     if task == "check-setup" && (status.success() || status.code() == Some(2)) {
@@ -3247,6 +3362,25 @@ impl App {
                         self.check_setup_report = Some(summary.clone());
                         self.show_env_drawer = true;
                         self.status = summary.lines().next().unwrap_or("環境診断が完了しました。").to_owned();
+                        self.refresh_cached_flags();
+                    } else if task == "open-review" && (status.success() || status.code() == Some(2)) {
+                        self.ready = self.pre_task_ready;
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                        let notice = output
+                            .lines()
+                            .filter_map(|line| line.strip_prefix("KAIHEN_REVIEW_NOTICE: "))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.status = if notice.is_empty() {
+                            if status.success() {
+                                "Unity (CAU) を起動しました。".into()
+                            } else {
+                                "CAU準備完了のアバターがありません。".into()
+                            }
+                        } else {
+                            notice
+                        };
                         self.refresh_cached_flags();
                     } else if task == "propose-edit" && status.success() {
                         self.ready = self.pre_task_ready;
@@ -3315,6 +3449,13 @@ impl App {
                                 args,
                                 next_attempt,
                             ));
+                            let wake_ctx = self.ctx.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("kaihen-retry-wake".into())
+                                .spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(2050));
+                                    wake_ctx.request_repaint();
+                                });
                         } else {
                             self.retry_at = None;
                             self.retry_attempt = 0;
@@ -3325,7 +3466,7 @@ impl App {
                         }
                         self.refresh_cached_flags();
                     } else {
-                        if matches!(task, "check-setup" | "propose-edit") {
+                        if matches!(task, "check-setup" | "propose-edit" | "open-review") {
                             self.ready = self.pre_task_ready;
                             self.pending_ai_edit_clear = None;
                         }
@@ -3338,6 +3479,7 @@ impl App {
                         self.blocked_retry = None;
                     }
                     let task_succeeded = (task == "check-setup" && (status.success() || status.code() == Some(2)))
+                        || (task == "open-review" && (status.success() || status.code() == Some(2)))
                         || (task == "propose-edit" && status.success())
                         || (published && status.success() && self.ready);
                     let persist_log = (status.code() != Some(75) || self.retry_at.is_none()) && !task_succeeded;
@@ -3355,10 +3497,18 @@ impl App {
                         self.refresh_cached_flags();
                     }
                 }
-                Ok(None) => {
+                Ok(Err(e)) => {
+                    let RunningTask { task, .. } = self.child.take().expect("errored child");
+                    if should_clear_input_watch_after_task(task) {
+                        self.clear_input_watch_after_task();
+                    }
+                    self.ready = self.pre_task_ready;
+                    self.status = e.to_string();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
                     if self.last_log_poll.elapsed() >= Duration::from_millis(250) {
                         self.last_log_poll = Instant::now();
-                        if let Some(progress) = Self::task_output(log)
+                        if let Some(progress) = Self::task_output(&running.log)
                             .lines()
                             .rev()
                             .find_map(|line| line.strip_prefix("KAIHEN_PROGRESS: "))
@@ -3368,8 +3518,13 @@ impl App {
                     }
                     ctx.request_repaint_after(Duration::from_millis(300));
                 }
-                Err(e) => {
-                    self.status = e.to_string();
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let RunningTask { task, .. } = self.child.take().expect("disconnected child");
+                    if should_clear_input_watch_after_task(task) {
+                        self.clear_input_watch_after_task();
+                    }
+                    self.ready = self.pre_task_ready;
+                    self.status = "タスク監視スレッドが予期せず終了しました。".into();
                 }
             }
         }
@@ -3712,10 +3867,9 @@ impl App {
                         match self.save_selection() {
                             Ok((saved_id, saved)) => {
                                 self.center_tab = CenterTab::Gallery;
-                                self.status = match self.start_task(
-                                    "create-avatar",
-                                    &["--", "--review", "--selection-id", saved_id.as_str()],
-                                ) {
+                                let args = create_avatar_task_args(Some(saved_id.as_str()));
+                                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                                self.status = match self.start_task("create-avatar", &args_ref) {
                                     Ok(()) => format!("{saved}。4アングル試着を作成中"),
                                     Err(e) => format!("{saved}; 作成を開始できませんでした。「{resume_saved_label}」で再開してください。{e}"),
                                 };
@@ -3741,12 +3895,14 @@ impl App {
                         self.ready && idle && has_saved_work,
                         egui::Button::new(resume_saved_label),
                     )
-                    .on_hover_text("保存済みの未処理コーデを作成し、確認対象のCAU設定があればUnityで開きます。")
+                    .on_hover_text("保存済みの未処理コーデを作成して4アングル試着とCAU設定を準備します（Unityは「Unity (CAU) を開く」から起動できます）。")
                     .on_disabled_hover_text("実行待ち・確認待ちの保存済みコーデはありません。")
                     .clicked()
                     {
                         self.center_tab = CenterTab::Gallery;
-                        match self.start_task("create-avatar", &["--", "--review"]) {
+                        let args = create_avatar_task_args(None);
+                        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                        match self.start_task("create-avatar", &args_ref) {
                             Ok(()) => self.status = "保存済みコーデを作成中".into(),
                             Err(e) => self.status = e,
                         }
@@ -4466,7 +4622,9 @@ impl App {
                                 })
                                 .clicked()
                             {
-                                match self.start_task("create-avatar", &["--", "--review"]) {
+                                let args = create_avatar_task_args(None);
+                                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                                match self.start_task("create-avatar", &args_ref) {
                                     Ok(()) => self.status = "保存済みコーデを実行中".into(),
                                     Err(e) => self.status = e,
                                 }
@@ -4995,6 +5153,7 @@ impl App {
                         let mut rerun_selection_requested: Option<String> = None;
                         let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
+                        let mut open_review_requested = false;
                         let llm_ready = local_llm_configured();
 
                         // Warm milestone banner for 4-angle fitting + CAU readiness (even when VRChat upload permission is pending)
@@ -5012,6 +5171,16 @@ impl App {
                                 } else {
                                     theme::badge(ui, theme::Tone::Neutral, "試着をはじめる");
                                     ui.label("右のクローゼットからアバターと衣装を選び、下の「4アングル試着を作成」を押すとここに正面・斜め・背面・足元の試着が表示されます。");
+                                }
+                                if self.cached_flags.upload_counts[2] > 0 {
+                                    if ui
+                                        .add_enabled(self.ready && idle, egui::Button::new("Unity (CAU) を開く"))
+                                        .on_hover_text("CAU準備完了のアバターを確認・アップロードするため、Unity Editor を開きます。")
+                                        .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                        .clicked()
+                                    {
+                                        open_review_requested = true;
+                                    }
                                 }
                             });
                         });
@@ -5401,6 +5570,12 @@ impl App {
                                 });
                         }
 
+                        if open_review_requested {
+                            match self.start_task("open-review", &[]) {
+                                Ok(()) => self.status = "Unity (CAU) を起動中…".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
                         if let Some(id) = approve_visual_requested {
                             match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
                                 Ok(()) => self.status = "外観確認済みとして承認を記録中…".into(),
@@ -5408,7 +5583,9 @@ impl App {
                             }
                         }
                         if let Some(id) = rerun_selection_requested {
-                            match self.start_task("create-avatar", &["--", "--review", "--selection-id", id.as_str()]) {
+                            let args = create_avatar_task_args(Some(id.as_str()));
+                            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                            match self.start_task("create-avatar", &args_ref) {
                                 Ok(()) => self.status = format!("選択 {id} のみ再実行中…"),
                                 Err(e) => self.status = e,
                             }
@@ -6922,5 +7099,259 @@ mod tests {
         });
         assert!(changed);
         assert_eq!(buf, "MikoDress");
+    }
+
+    #[test]
+    fn running_task_waiter_wakes_egui_context_and_completes_without_user_input() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::write(proj.join("Library/KaihenFactory/catalog.json"), r#"{"products": []}"#).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let ctx = egui::Context::default();
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let repaints_cb = Arc::clone(&repaints);
+        ctx.set_request_repaint_callback(move |_| {
+            repaints_cb.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "KAIHEN_SYNC_RESULT: synced ok").unwrap();
+        writeln!(log, "KAIHEN_SYNC_COMPLETE").unwrap();
+        log.as_file_mut().flush().unwrap();
+
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+
+        app.child = Some(
+            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+        );
+        app.ready = false;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while repaints.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            repaints.load(Ordering::SeqCst) > 0,
+            "waiter thread must call ctx.request_repaint() on child completion"
+        );
+
+        // Pump draw_ui until completion is received (the child already exited before repaint).
+        let drain_deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < drain_deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none(), "completed child task must be cleared");
+        assert!(app.ready, "catalog should become ready after KAIHEN_SYNC_COMPLETE");
+        assert_eq!(app.status, "synced ok");
+    }
+
+    #[test]
+    fn task_completion_clears_input_watch_and_preserves_create_avatar_error() {
+        let now = Instant::now();
+        let mut changes = InputChanges::default();
+        assert!(changes.record_change(true, now));
+        assert!(changes.changed_at.is_some());
+
+        // Clearing after task suppresses late project events within the drain window,
+        // while external BOOTH changes remain active and manual saves can re-enable project events.
+        changes.clear_after_task(now);
+        assert!(changes.changed_at.is_none());
+        assert!(!changes.record_change(true, now + Duration::from_millis(100)));
+        assert!(changes.changed_at.is_none());
+        assert!(changes.record_change(false, now + Duration::from_millis(100)));
+        assert!(changes.changed_at.is_some());
+
+        changes.clear_after_task(now);
+        changes.allow_project_changes();
+        assert!(changes.record_change(true, now + Duration::from_millis(100)));
+        assert!(changes.changed_at.is_some());
+
+        assert!(should_clear_input_watch_after_task("refresh-catalog"));
+        assert!(should_clear_input_watch_after_task("create-avatar"));
+        assert!(should_clear_input_watch_after_task("propose"));
+        assert!(should_clear_input_watch_after_task("cancel-avatar-request"));
+        assert!(should_clear_input_watch_after_task("dismiss-avatar-upload"));
+        assert!(should_clear_input_watch_after_task("approve-avatar-visual"));
+        assert!(!should_clear_input_watch_after_task("open-review"));
+
+        // End-to-end App::draw_ui check: failed create-avatar (exit 2) clears InputWatch so
+        // no redundant refresh-catalog fires and overwrites the error status.
+        let root = tempfile::tempdir().unwrap();
+        let booth = root.path().join("booth");
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(&booth).unwrap();
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::write(proj.join("Library/KaihenFactory/catalog.json"), r#"{"products": []}"#).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        let watch = InputWatch::new(&booth, &proj, &json!({}), ctx.clone()).unwrap();
+        watch.changes.lock().unwrap().changed_at = Some(Instant::now() - Duration::from_secs(10));
+        app.input_watch = Some(watch);
+
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "stopped: Close Unity Editor first").unwrap();
+        writeln!(log, "KAIHEN_SYNC_COMPLETE").unwrap();
+        log.as_file_mut().flush().unwrap();
+
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "exit", "2"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "exit 2"]).spawn().unwrap();
+
+        app.child = Some(
+            RunningTask::spawn(
+                child,
+                log,
+                "create-avatar",
+                create_avatar_task_args(Some("aaaaaaaa-0000-4000-8000-000000000001")),
+                ctx.clone(),
+            )
+            .unwrap(),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none(), "InputWatch must NOT spawn a redundant refresh-catalog");
+        assert!(
+            app.input_watch.as_ref().unwrap().changes.lock().unwrap().changed_at.is_none(),
+            "InputWatch changed_at must be cleared after create-avatar completes"
+        );
+        assert!(
+            app.status.contains("Close Unity Editor first"),
+            "create-avatar error status must be preserved, got: {}",
+            app.status
+        );
+        assert!(
+            root.path().join("logs/last-failed-task.log").is_file(),
+            "failed task log must be persisted"
+        );
+    }
+
+    #[test]
+    fn gui_build_buttons_omit_review_flag_and_gallery_shows_open_review_button() {
+        let args_all = create_avatar_task_args(None);
+        assert!(args_all.is_empty());
+        assert!(!args_all.iter().any(|a| a == "--review"));
+
+        let args_one = create_avatar_task_args(Some("bbbbbbbb-1111-4111-8111-111111111111"));
+        assert_eq!(
+            args_one,
+            vec![
+                "--".to_owned(),
+                "--selection-id".to_owned(),
+                "bbbbbbbb-1111-4111-8111-111111111111".to_owned(),
+            ]
+        );
+        assert!(!args_one.iter().any(|a| a == "--review"));
+
+        // Verify Gallery tab renders explicit "Unity (CAU) を開く" button when CAU-ready uploads exist.
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.ready = true;
+        app.center_tab = CenterTab::Gallery;
+        app.catalog.uploads = vec![json!({
+            "selection_id": "11111111-1111-4111-8111-111111111111",
+            "avatar_name": "Ready Avatar",
+            "state": "cau_registered",
+            "has_complete_previews": true,
+            "preview_status": "rendered"
+        })];
+        app.refresh_cached_flags();
+        assert_eq!(app.cached_flags.upload_counts[2], 1);
+
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_ui(ctx);
+            },
+        );
+        let update = output.platform_output.accesskit_update.expect("accesskit update");
+        assert!(
+            update.nodes.iter().any(|(_, node)| node.label() == Some("Unity (CAU) を開く")),
+            "Gallery milestone banner must show explicit Unity (CAU) を開く button when CAU-ready avatars exist"
+        );
+
+        // Verify open-review task completion surfaces KAIHEN_REVIEW_NOTICE and restores ready state.
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "KAIHEN_REVIEW_NOTICE: Unity launched for review.").unwrap();
+        log.as_file_mut().flush().unwrap();
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        app.pre_task_ready = true;
+        app.ready = false;
+        app.child = Some(RunningTask::spawn(child, log, "open-review", Vec::new(), ctx.clone()).unwrap());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none());
+        assert!(app.ready);
+        assert_eq!(app.status, "Unity launched for review.");
     }
 }
