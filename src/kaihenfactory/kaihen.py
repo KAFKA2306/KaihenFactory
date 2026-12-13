@@ -261,7 +261,7 @@ def writer_lock(path, *, command=None):
             {
                 "pid": os.getpid(),
                 "command": command or (" ".join(sys.argv[1:2]) if len(sys.argv) > 1 else "kaihen"),
-                "started_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "started_at_utc": dt.datetime.now(dt.UTC).isoformat(),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -1616,6 +1616,15 @@ def _find_unipeek_bin():
     return shutil.which("unipeek")
 
 
+def _unipeek_status():
+    configured = os.environ.get("KAIHEN_UNIPEEK_BIN")
+    resolved = _find_unipeek_bin()
+    if resolved:
+        source = "KAIHEN_UNIPEEK_BIN" if configured and Path(configured).is_file() else "PATH"
+        return {"available": True, "source": source, "path": resolved, "optional": True}
+    return {"available": False, "source": None, "path": None, "optional": True}
+
+
 def _try_unipeek_thumbnail(unipeek_bin, package_file, prefab_path, output_path):
     """Delegate pre-selection prefab thumbnail rendering to unipeek (0 Unity launches)."""
     if not unipeek_bin or not prefab_path or not package_file.is_file():
@@ -2012,7 +2021,9 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                         prefabs := pkg.prefabs, inspection_error := pkg.inspection_error)
                      for pkg in coalesce(packages, [])] as packages,
                     previous_avatar, last_avatar, previous_item,
-                    single_prefab, known_combinations, listed_avatar_product_ids
+                    single_prefab, default_avatar_prefab, default_item_prefab,
+                    triggers_base_clothing_strip, strip_trigger_prefab_guids,
+                    known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
                 ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
                 ("mochifitter_profiles", """select m.* exclude (avatar_name, avatar_name_key),
@@ -3346,6 +3357,7 @@ def run_check_setup(unity, data, *, fix=False):
         "vpm_missing": missing,
         "vpm_ok": len(missing) == 0,
         "mochifitter_core_installed": mf_core,
+        "unipeek": _unipeek_status(),
         "ok": len(missing) == 0 and ed_error is None,
     }
     print(json.dumps(status, ensure_ascii=False, indent=2), flush=True)
@@ -4383,46 +4395,6 @@ def vault(unity, target, documents):
     save(owner, {"unity_project_root": str(unity), "files": hashes})
 
 
-def _pick_default_prefab(product, *, for_avatar):
-    prev = product.get("previous_avatar") if for_avatar else product.get("previous_item")
-    if prev and prev.get("guid") and prev.get("source") and prev.get("sha256"):
-        return prev["guid"], {"source": prev["source"], "sha256": prev["sha256"]}
-    if for_avatar:
-        last_av = product.get("last_avatar")
-        if last_av and last_av.get("guid") and last_av.get("source") and last_av.get("sha256"):
-            return last_av["guid"], {"source": last_av["source"], "sha256": last_av["sha256"]}
-    single = product.get("single_prefab")
-    if single and single.get("guid") and single.get("source") and single.get("sha256"):
-        return single["guid"], {"source": single["source"], "sha256": single["sha256"]}
-    best = None
-    for pkg in product.get("packages") or []:
-        if pkg.get("inspection_error"):
-            continue
-        for pf in pkg.get("prefabs") or []:
-            is_desc = bool(pf.get("has_avatar_descriptor") or pf.get("prefab_role") == "avatar"
-                           or pf.get("role_hint") == "descriptor_candidate")
-            is_util = pf.get("prefab_role") == "utility"
-            pf_path = pf.get("path") or ""
-            pf_low = pf_path.lower()
-            is_mod_base = bool(
-                pf.get("is_mod_base_variant")
-                or any(tok in pf_low for tok in ("_kisekae", "kisekae_prefab", "_sotai", "sotai.", "_basebody", "_modifybase"))
-            )
-            is_mukuchi = "mukuchi" in pf_low
-            rank = (
-                0 if (is_desc == for_avatar and not is_util) else (1 if not is_util else 2),
-                0 if (for_avatar and is_mod_base) else 1,
-                1 if (for_avatar and is_mukuchi) else 0,
-                0 if pf.get("preview_png") else 1,
-                pf_path,
-            )
-            if best is None or rank < best[0]:
-                best = (rank, pf.get("guid"), {"source": pkg.get("source"), "sha256": pkg.get("sha256")})
-    if best is None or not best[1]:
-        return None, None
-    return best[1], best[2]
-
-
 def propose_edit(unity, data, selection_id, instruction):
     """Turn a local model's bounded edits into an ordinary, unaccepted proposal."""
     import http.client
@@ -4576,15 +4548,14 @@ def run_propose(booth, unity, data, db_dir, target):
     with closing(duckdb.connect(str(db_path))) as db:
         prod_rows = db.execute("""
             select product_key, name, product_id, selection_role, can_select_avatar, can_add_item,
-                   image_uri, packages, previous_avatar, last_avatar, previous_item, single_prefab
+                   image_uri, single_prefab, previous_item, default_avatar_prefab
             from main.mart_products where saved is true
         """).fetchall()
         products_by_key = {
             r[0]: {
                 "product_key": r[0], "name": r[1], "product_id": r[2], "selection_role": r[3],
                 "can_select_avatar": r[4], "can_add_item": r[5], "image_uri": r[6],
-                "packages": r[7], "previous_avatar": r[8], "last_avatar": r[9],
-                "previous_item": r[10], "single_prefab": r[11],
+                "single_prefab": r[7], "previous_item": r[8], "default_avatar_prefab": r[9],
             }
             for r in prod_rows
         }
@@ -4649,7 +4620,13 @@ def run_propose(booth, unity, data, db_dir, target):
         it_prod = products_by_key.get(it_key)
         if not av_prod or not it_prod or not av_prod["can_select_avatar"] or not it_prod["can_add_item"]:
             continue
-        av_guid, av_pkg = _pick_default_prefab(av_prod, for_avatar=True)
+        default_av = av_prod.get("default_avatar_prefab") or {}
+        av_guid = default_av.get("guid")
+        av_pkg = (
+            {"source": default_av["source"], "sha256": default_av["sha256"]}
+            if av_guid and default_av.get("source") and default_av.get("sha256")
+            else None
+        )
         if not av_guid or not av_pkg or not it_guid or not it_src or not it_sha:
             continue
         proposal_key = f"{av_key}::{it_key}::{fit_mode}"
@@ -4890,23 +4867,24 @@ if __name__ == "__main__":
                         items_list = req_row.get("items") or []
                         if not items_list:
                             return {"strip_base_clothing": False, "remove_objects": [], "keep_objects": []}
-                        item_keys = [str(it.get("product_key") or "") for it in items_list if it.get("product_key")]
-                        item_guids = [str(it.get("prefab_guid") or "").lower() for it in items_list if it.get("prefab_guid")]
                         strip_clothing = False
-                        if item_keys:
-                            placeholders = ", ".join(["?"] * len(item_keys))
-                            role_rows = db.execute(
-                                f"select product_key, selection_role, product_type from main.mart_products where product_key in ({placeholders})",
-                                item_keys,
-                            ).fetchall()
-                            strip_clothing = any(r[1] == "clothing" for r in role_rows)
-                            if not strip_clothing and item_guids and all(r[1] not in ("hair",) for r in role_rows):
-                                g_placeholders = ", ".join(["?"] * len(item_guids))
-                                pf_rows = db.execute(
-                                    f"select has_skinned_mesh, is_humanoid from main.mart_avatar_prefabs where lower(prefab_guid) in ({g_placeholders})",
-                                    item_guids,
-                                ).fetchall()
-                                strip_clothing = any(bool(r[0]) and bool(r[1]) for r in pf_rows)
+                        for it in items_list:
+                            pk = str(it.get("product_key") or "")
+                            if not pk:
+                                continue
+                            guid = str(it.get("prefab_guid") or "").lower()
+                            row_hit = db.execute(
+                                "select triggers_base_clothing_strip, strip_trigger_prefab_guids "
+                                "from main.mart_products where product_key = ? limit 1",
+                                [pk],
+                            ).fetchone()
+                            if not row_hit:
+                                continue
+                            prod_triggers, trigger_guids = row_hit
+                            trigger_set = {str(g).lower() for g in (trigger_guids or ())}
+                            if (guid and guid in trigger_set) or (not trigger_set and prod_triggers):
+                                strip_clothing = True
+                                break
                         av_guid = str(req_row.get("avatar_prefab_guid") or "").lower()
                         mb_rows = db.execute(
                             "select strip_base_clothing, recommended_remove_objects, recommended_keep_objects "

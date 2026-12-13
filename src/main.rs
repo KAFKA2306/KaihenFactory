@@ -343,6 +343,14 @@ struct Product {
     #[serde(default)]
     single_prefab: Option<PreviousPrefab>,
     #[serde(default)]
+    default_avatar_prefab: Option<PreviousPrefab>,
+    #[serde(default)]
+    default_item_prefab: Option<PreviousPrefab>,
+    #[serde(default)]
+    triggers_base_clothing_strip: bool,
+    #[serde(default)]
+    strip_trigger_prefab_guids: Vec<String>,
+    #[serde(default)]
     known_combinations: Option<Vec<Value>>,
     #[serde(default)]
     listed_avatar_product_ids: Vec<String>,
@@ -1303,10 +1311,6 @@ struct App {
     items: Vec<String>,
     name: String,
     compatible: bool,
-    fit_mode: FitMode,
-    mochifitter_source: String,
-    mochifitter_target: String,
-    mochifitter_profile_id: String,
     platforms: [bool; 3],
     update_target: Option<String>,
     visibility_mode: VisibilityMode,
@@ -1406,10 +1410,6 @@ impl App {
             items: vec![],
             name: String::new(),
             compatible: false,
-            fit_mode: FitMode::Native,
-            mochifitter_source: String::new(),
-            mochifitter_target: String::new(),
-            mochifitter_profile_id: String::new(),
             platforms: [true, false, false],
             update_target: None,
             visibility_mode: VisibilityMode::Private,
@@ -1988,10 +1988,6 @@ impl App {
             self.selections.clear();
         }
         self.compatible = false;
-        self.fit_mode = FitMode::Native;
-        self.mochifitter_source.clear();
-        self.mochifitter_target.clear();
-        self.mochifitter_profile_id.clear();
         self.remove_objects_input.clear();
         self.enable_floor_adjust = false;
         self.floor_adjust_offset = 0.0;
@@ -2016,10 +2012,15 @@ impl App {
     fn has_clothing_item_selected(&self) -> bool {
         self.items.iter().any(|k| {
             self.catalog.products.iter().find(|p| &p.product_key == k).is_some_and(|p| {
-                let role = p.selection_role.as_deref().unwrap_or("");
-                role == "clothing"
-                    || (!matches!(role, "hair" | "tool" | "accessory" | "excluded")
-                        && self.selected_prefab_info(k).is_some_and(|pf| pf.has_skinned_mesh && pf.is_humanoid))
+                if let Some(sel) = self.selections.get(k) {
+                    if !p.strip_trigger_prefab_guids.is_empty() {
+                        return p
+                            .strip_trigger_prefab_guids
+                            .iter()
+                            .any(|g| g.eq_ignore_ascii_case(&sel.guid));
+                    }
+                }
+                p.triggers_base_clothing_strip
             })
         })
     }
@@ -2045,20 +2046,18 @@ impl App {
                         }
                     }
                 }
-                if entry["has_override"].as_bool() == Some(true) && has_clothing {
-                    self.mod_base_strip_clothing = entry["strip_base_clothing"].as_bool().unwrap_or(true);
-                } else {
-                    self.mod_base_strip_clothing = has_clothing;
-                }
+                let entry_strip = entry["strip_base_clothing"].as_bool().unwrap_or(true);
+                self.mod_base_strip_clothing = has_clothing && entry_strip;
             } else {
                 self.mod_base_strip_clothing = has_clothing;
             }
             self.mod_base_loaded_guid = guid_opt;
         } else if !self.mod_base_strip_manual {
-            let entry_strip = self.current_mod_base_entry()
-                .filter(|e| e["has_override"].as_bool() == Some(true))
-                .and_then(|e| e["strip_base_clothing"].as_bool());
-            self.mod_base_strip_clothing = has_clothing && entry_strip.unwrap_or(true);
+            let entry_strip = self
+                .current_mod_base_entry()
+                .and_then(|e| e["strip_base_clothing"].as_bool())
+                .unwrap_or(true);
+            self.mod_base_strip_clothing = has_clothing && entry_strip;
         }
     }
 
@@ -2275,10 +2274,6 @@ impl App {
                 }
             }
         }
-        self.fit_mode = FitMode::Native;
-        self.mochifitter_source.clear();
-        self.mochifitter_target.clear();
-        self.mochifitter_profile_id.clear();
 
         if preserve_proposal_meta {
             self.active_proposal_id = row["selection_id"].as_str().map(str::to_owned);
@@ -4486,8 +4481,13 @@ impl eframe::App for App {
                                 self.catalog.compatibility_error.is_none(),
                                 Some(&p),
                             );
-                            if let Some(previous) = p.previous_avatar.as_ref().or(p.single_prefab.as_ref()) {
-                                self.selections.insert(p.product_key.clone(), SelectedPrefab::from(previous));
+                            if let Some(default_pf) = p
+                                .default_avatar_prefab
+                                .as_ref()
+                                .or(p.previous_avatar.as_ref())
+                                .or(p.single_prefab.as_ref())
+                            {
+                                self.selections.insert(p.product_key.clone(), SelectedPrefab::from(default_pf));
                             }
                         }
                         self.avatar = Some(p.product_key.clone());
@@ -4506,8 +4506,13 @@ impl eframe::App for App {
                             self.item_attach_targets.remove(&p.product_key);
                         } else {
                             self.items.push(p.product_key.clone());
-                            if let Some(previous) = p.previous_item.as_ref().or(p.single_prefab.as_ref()) {
-                                self.selections.insert(p.product_key.clone(), SelectedPrefab::from(previous));
+                            if let Some(default_pf) = p
+                                .default_item_prefab
+                                .as_ref()
+                                .or(p.previous_item.as_ref())
+                                .or(p.single_prefab.as_ref())
+                            {
+                                self.selections.insert(p.product_key.clone(), SelectedPrefab::from(default_pf));
                             }
                         }
                     }
@@ -5493,6 +5498,10 @@ mod tests {
             last_avatar: None,
             previous_item: None,
             single_prefab: None,
+            default_avatar_prefab: None,
+            default_item_prefab: None,
+            triggers_base_clothing_strip: role == "clothing",
+            strip_trigger_prefab_guids: if role == "clothing" { vec!["b".repeat(32)] } else { vec![] },
             known_combinations: None,
             listed_avatar_product_ids: listed.into_iter().map(str::to_owned).collect(),
         }
@@ -5860,5 +5869,27 @@ mod tests {
         assert!(formatted.contains("Windows=OK / Quest=OK / iOS=未導入"));
         assert!(formatted.contains("VPM依存: OK"));
         assert!(formatted.contains("unipeek（任意）: 利用可能 (PATH)"));
+    }
+
+    #[test]
+    fn strip_base_clothing_uses_authoritative_dbt_fields() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        let mut prop_item = sample_product("local:b10", "Mixed Item", "item", Some("10"), vec![]);
+        prop_item.triggers_base_clothing_strip = true;
+        prop_item.strip_trigger_prefab_guids = vec!["1".repeat(32)];
+        let hair = sample_product("local:b11", "Hair", "hair", Some("11"), vec![]);
+        app.catalog.products = vec![prop_item, hair];
+
+        app.items = vec!["local:b11".into()];
+        assert!(!app.has_clothing_item_selected());
+
+        app.items = vec!["local:b10".into()];
+        app.selections.insert("local:b10".into(), SelectedPrefab { guid: "2".repeat(32), package: None });
+        assert!(!app.has_clothing_item_selected());
+
+        app.selections.insert("local:b10".into(), SelectedPrefab { guid: "1".repeat(32), package: None });
+        assert!(app.has_clothing_item_selected());
     }
 }
