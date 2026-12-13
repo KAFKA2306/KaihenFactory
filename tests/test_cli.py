@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ class CliHelpTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("create-avatar [--review]", result.stdout)
+        self.assertIn("open-review", result.stdout)
         self.assertIn("--selection-id", result.stdout)
         self.assertNotIn("Unknown command", result.stderr)
 
@@ -198,6 +200,115 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 selection_ids=[str(uuid.uuid4())],
             )
             self.assertFalse(ok_missing)
+
+
+class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
+    def _make_workspace(self, root: Path):
+        booth = root / "booth"
+        unity = root / "unity"
+        db_dir = root / "db"
+        target = root / "vault"
+        data = unity / "Library" / "KaihenFactory"
+        for p in (booth, unity, db_dir, target, data):
+            p.mkdir(parents=True, exist_ok=True)
+        return booth, unity, db_dir, target, data
+
+    def test_create_avatar_review_skips_open_review_on_failure_or_noop(self):
+        self.assertFalse(kaihen.should_open_review_after_create(True, False, True))
+        self.assertFalse(kaihen.should_open_review_after_create(True, False, False))
+        self.assertFalse(kaihen.should_open_review_after_create(True, True, False))
+        self.assertFalse(kaihen.should_open_review_after_create(False, True, True))
+        self.assertTrue(kaihen.should_open_review_after_create(True, True, True))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            booth, unity, db_dir, target, _data = self._make_workspace(Path(tmp))
+
+            class FakeDuckConn:
+                def close(self):
+                    pass
+
+            fake_duckdb = mock.MagicMock()
+            fake_duckdb.connect.return_value = FakeDuckConn()
+
+            def fake_run_fail(*_args, **kwargs):
+                kwargs["mutated_out"]["mutated"] = True
+                return False
+
+            def fake_run_noop(*_args, **kwargs):
+                kwargs["mutated_out"]["mutated"] = False
+                return True
+
+            def fake_run_ok(*_args, **kwargs):
+                kwargs["mutated_out"]["mutated"] = True
+                return True
+
+            with mock.patch.dict(sys.modules, {"duckdb": fake_duckdb}), \
+                 mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "refresh_locked", return_value={}), \
+                 mock.patch.object(kaihen, "open_review") as mock_open:
+                with mock.patch.object(kaihen, "run", side_effect=fake_run_fail):
+                    rc_fail = kaihen.main(["create-avatar", "--review"])
+                self.assertEqual(rc_fail, 2)
+                mock_open.assert_not_called()
+
+                with mock.patch.object(kaihen, "run", side_effect=fake_run_noop):
+                    rc_noop = kaihen.main(["create-avatar", "--review"])
+                self.assertEqual(rc_noop, 0)
+                mock_open.assert_not_called()
+
+                with mock.patch.object(kaihen, "run", side_effect=fake_run_ok):
+                    rc_ok = kaihen.main(["create-avatar", "--review"])
+                self.assertEqual(rc_ok, 0)
+                mock_open.assert_called_once_with(unity, unity / "Library" / "KaihenFactory")
+
+    def test_open_review_subcommand_checks_pending_lock_and_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            booth, unity, db_dir, target, data = self._make_workspace(Path(tmp))
+            catalog_path = data / "catalog.json"
+
+            with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen.subprocess, "Popen") as mock_popen:
+                # No catalog yet -> exit 2, never spawns Unity.
+                rc_missing = kaihen.main(["open-review"])
+                self.assertEqual(rc_missing, 2)
+                mock_popen.assert_not_called()
+
+                # Catalog with no cau_registered uploads -> exit 2, never spawns Unity.
+                catalog_path.write_text(json.dumps({"uploads": [{"state": "stopped"}]}), encoding="utf-8")
+                rc_empty = kaihen.main(["open-review"])
+                self.assertEqual(rc_empty, 2)
+                mock_popen.assert_not_called()
+
+                # Catalog with cau_registered + Temp/UnityLockfile present -> exit 0, no duplicate Unity launch.
+                catalog_path.write_text(json.dumps({"uploads": [{"state": "cau_registered"}]}), encoding="utf-8")
+                lockfile = unity / "Temp" / "UnityLockfile"
+                lockfile.parent.mkdir(parents=True, exist_ok=True)
+                lockfile.write_text("", encoding="utf-8")
+                rc_lockfile = kaihen.main(["open-review"])
+                self.assertEqual(rc_lockfile, 0)
+                mock_popen.assert_not_called()
+                lockfile.unlink()
+
+                # Active Unity process detected -> exit 0, no duplicate launch.
+                with mock.patch.object(kaihen, "_unity_project_is_open", return_value=True):
+                    rc_running = kaihen.main(["open-review"])
+                self.assertEqual(rc_running, 0)
+                mock_popen.assert_not_called()
+
+                # Clean state -> launches Unity with OpenReview method.
+                with mock.patch.object(kaihen, "_unity_project_is_open", return_value=False):
+                    rc_launch = kaihen.main(["open-review"])
+                self.assertEqual(rc_launch, 0)
+                mock_popen.assert_called_once()
+                launched_cmd = mock_popen.call_args[0][0]
+                self.assertIn("-executeMethod", launched_cmd)
+                self.assertIn("KaihenFactory.Batch.OpenReview", launched_cmd)
+
+                # Writer lock busy -> returns exit 75 cleanly.
+                with mock.patch.object(kaihen, "writer_lock", side_effect=kaihen.WriterBusy("busy")):
+                    rc_busy = kaihen.main(["open-review"])
+                self.assertEqual(rc_busy, 75)
 
 
 if __name__ == "__main__":
