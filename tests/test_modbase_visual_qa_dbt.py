@@ -317,46 +317,164 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                         ],
                     }],
                 }),
+                json.dumps({
+                    "product_key": "local:b6", "booth_folder": "b6", "product_id": "200006",
+                    "name": "Denwa Outfit Pack", "product_type": "3D衣装",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "denwa.unitypackage", "source": "synthetic/denwa.unitypackage",
+                        "sha256": "f" * 64, "inspection_error": None,
+                        "prefabs": [
+                            {"guid": "11" * 16, "path": "Assets/#Section6/Denwa/Hitodama/Hitodama_Blue.prefab", "preview_png": True,
+                             "role_hint": "wearable", "has_mesh_hint": False, "has_ma_or_vf_hint": False},
+                            {"guid": "22" * 16, "path": "Assets/#Section6/Denwa/Prefab/Denwa_Milltina_Opaque.prefab", "preview_png": True,
+                             "role_hint": "wearable", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                        ],
+                        "assets": [
+                            {"guid": "11" * 16, "path": "Assets/#Section6/Denwa/Hitodama/Hitodama_Blue.prefab"},
+                            {"guid": "22" * 16, "path": "Assets/#Section6/Denwa/Prefab/Denwa_Milltina_Opaque.prefab"},
+                        ],
+                    }],
+                }),
+                json.dumps({
+                    "product_key": "local:b7", "booth_folder": "b7", "product_id": "200007",
+                    "name": "Higasa Parasol", "product_type": "3D衣装",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "higasa.unitypackage", "source": "synthetic/higasa.unitypackage",
+                        "sha256": "0" * 64, "inspection_error": None,
+                        "prefabs": [
+                            {"guid": "33" * 16, "path": "Assets/Higasa/Higasa.prefab", "preview_png": True,
+                             "role_hint": "wearable", "has_mesh_hint": True, "has_ma_or_vf_hint": False},
+                        ],
+                        "assets": [
+                            {"guid": "33" * 16, "path": "Assets/Higasa/Higasa.prefab"},
+                        ],
+                    }],
+                }),
             ]) + "\n", encoding="utf-8")
 
-            (sources / "prefab_inspections.ndjson").write_text(json.dumps({
-                "cache_key": f"pkg:{sha}:{av_guid}",
-                "source_kind": "package",
-                "package_sha256": sha,
-                "prefab_guid": av_guid,
-                "prefab_path": "Assets/Multi/INABA.prefab",
-                "prefab_asset_type": "Regular",
-                "has_avatar_descriptor": True,
-                "has_pipeline_manager": True,
-                "has_animator": True,
-                "is_humanoid": True,
-                "has_skinned_mesh": True,
-                "has_mesh_renderer": False,
-                "has_modular_avatar": False,
-                "has_vrcfury": False,
-                "preview_png": True,
-                "missing_scripts": 0,
-                "preview_source": "unity_asset_preview",
-                "preview_reason": "",
-                "error": "",
-                "source_prefab_chain": [],
-                "nested_prefabs": [],
-                "blendshapes": [],
-                "materials": [],
-                "attachable_paths": [],
-                "renderer_nodes": [
-                    {"path": "Body", "name": "Body", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M1"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Face", "name": "Face", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M2"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Hair", "name": "Hair", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M3"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Kemomimi_Ears", "name": "Kemomimi_Ears", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M4"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Tail", "name": "Tail", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M5"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Tail_Ribbon", "name": "Tail_Ribbon", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M6"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Cloth_Dress", "name": "Cloth_Dress", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M7"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Cloth_Bra", "name": "Cloth_Bra", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M8"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Cloth_Panties", "name": "Cloth_Panties", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M9"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                    {"path": "Boots", "name": "Boots", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M10"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
-                ],
-            }) + "\n", encoding="utf-8")
+            (sources / "prefab_inspections.ndjson").write_text("\n".join([
+                json.dumps({
+                    "cache_key": f"pkg:{sha}:{av_guid}",
+                    "source_kind": "package",
+                    "package_sha256": sha,
+                    "prefab_guid": av_guid,
+                    "prefab_path": "Assets/Multi/INABA.prefab",
+                    "prefab_asset_type": "Regular",
+                    "has_avatar_descriptor": True,
+                    "has_pipeline_manager": True,
+                    "has_animator": True,
+                    "is_humanoid": True,
+                    "has_skinned_mesh": True,
+                    "has_mesh_renderer": False,
+                    "has_modular_avatar": False,
+                    "has_vrcfury": False,
+                    "preview_png": True,
+                    "missing_scripts": 0,
+                    "preview_source": "unity_asset_preview",
+                    "preview_reason": "",
+                    "error": "",
+                    "source_prefab_chain": [],
+                    "nested_prefabs": [],
+                    "blendshapes": [],
+                    "materials": [],
+                    "attachable_paths": [],
+                    "renderer_nodes": [
+                        {"path": "Body", "name": "Body", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M1"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Face", "name": "Face", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M2"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Hair", "name": "Hair", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M3"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Kemomimi_Ears", "name": "Kemomimi_Ears", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M4"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Tail", "name": "Tail", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M5"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Tail_Ribbon", "name": "Tail_Ribbon", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M6"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Cloth_Dress", "name": "Cloth_Dress", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M7"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Cloth_Bra", "name": "Cloth_Bra", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M8"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Cloth_Panties", "name": "Cloth_Panties", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M9"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                        {"path": "Boots", "name": "Boots", "renderer_type": "SkinnedMeshRenderer", "active": True, "material_names": ["M10"], "shader_names": ["lilToon"], "vertex_count": 100, "bone_count": 10, "null_bone_count": 0, "missing_material_slots": 0, "bounds_center": [0, 1, 0], "bounds_size": [1, 1, 1]},
+                    ],
+                }),
+                json.dumps({
+                    "cache_key": f"pkg:{'f' * 64}:{'11' * 16}",
+                    "source_kind": "package",
+                    "package_sha256": "f" * 64,
+                    "prefab_guid": "11" * 16,
+                    "prefab_path": "Assets/#Section6/Denwa/Hitodama/Hitodama_Blue.prefab",
+                    "prefab_asset_type": "Regular",
+                    "has_avatar_descriptor": False,
+                    "has_pipeline_manager": False,
+                    "has_animator": False,
+                    "is_humanoid": False,
+                    "has_skinned_mesh": False,
+                    "has_mesh_renderer": False,
+                    "has_modular_avatar": False,
+                    "has_vrcfury": False,
+                    "preview_png": True,
+                    "missing_scripts": 0,
+                    "preview_source": "unity_asset_preview",
+                    "preview_reason": "",
+                    "error": "",
+                    "source_prefab_chain": [],
+                    "nested_prefabs": [],
+                    "blendshapes": [],
+                    "materials": [],
+                    "attachable_paths": [],
+                    "renderer_nodes": [],
+                }),
+                json.dumps({
+                    "cache_key": f"pkg:{'f' * 64}:{'22' * 16}",
+                    "source_kind": "package",
+                    "package_sha256": "f" * 64,
+                    "prefab_guid": "22" * 16,
+                    "prefab_path": "Assets/#Section6/Denwa/Prefab/Denwa_Milltina_Opaque.prefab",
+                    "prefab_asset_type": "Regular",
+                    "has_avatar_descriptor": False,
+                    "has_pipeline_manager": False,
+                    "has_animator": True,
+                    "is_humanoid": True,
+                    "has_skinned_mesh": True,
+                    "has_mesh_renderer": False,
+                    "has_modular_avatar": True,
+                    "has_vrcfury": False,
+                    "preview_png": False,
+                    "missing_scripts": 0,
+                    "preview_source": "none",
+                    "preview_reason": "",
+                    "error": "",
+                    "source_prefab_chain": [],
+                    "nested_prefabs": [],
+                    "blendshapes": ["Breasts_Big"],
+                    "materials": [],
+                    "attachable_paths": [],
+                    "renderer_nodes": [],
+                }),
+                json.dumps({
+                    "cache_key": f"pkg:{'0' * 64}:{'33' * 16}",
+                    "source_kind": "package",
+                    "package_sha256": "0" * 64,
+                    "prefab_guid": "33" * 16,
+                    "prefab_path": "Assets/Higasa/Higasa.prefab",
+                    "prefab_asset_type": "Regular",
+                    "has_avatar_descriptor": False,
+                    "has_pipeline_manager": False,
+                    "has_animator": False,
+                    "is_humanoid": False,
+                    "has_skinned_mesh": False,
+                    "has_mesh_renderer": True,
+                    "has_modular_avatar": False,
+                    "has_vrcfury": False,
+                    "preview_png": True,
+                    "missing_scripts": 0,
+                    "preview_source": "unity_asset_preview",
+                    "preview_reason": "",
+                    "error": "",
+                    "source_prefab_chain": [],
+                    "nested_prefabs": [],
+                    "blendshapes": [],
+                    "materials": [],
+                    "attachable_paths": [],
+                    "renderer_nodes": [],
+                }),
+            ]) + "\n", encoding="utf-8")
 
             sel_legacy = str(uuid.uuid4())
             sel_review = str(uuid.uuid4())
@@ -364,7 +482,13 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             (sources / "requests.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "decision": "accepted", "avatar_name": "Legacy", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
                 json.dumps({"selection_id": sel_review, "decision": "accepted", "avatar_name": "ReviewReq", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
-                json.dumps({"selection_id": sel_pass, "decision": "accepted", "avatar_name": "Passed", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
+                json.dumps({
+                    "selection_id": sel_pass, "decision": "accepted", "saved_at_ns": 100,
+                    "avatar_name": "Passed", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                    "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual",
+                    "items": [{"product_key": "local:b3", "prefab_guid": item_guid, "remove_objects": []}],
+                    "overrides": [{"kind": "blendshape", "target_path": "", "name": "Shrink_Chest_1", "value": 80.0, "enabled": False, "rgba": []}],
+                }),
             ]) + "\n", encoding="utf-8")
             (sources / "results.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "4" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_legacy}.asset", "current_prefab_sha256": "dead", "current_cau_present": True, "preview_status": "skipped", "preview_paths": []}),
@@ -374,6 +498,42 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             (sources / "events.ndjson").write_text("", encoding="utf-8")
             (sources / "assets.ndjson").write_text("", encoding="utf-8")
             (sources / "mod_base_overrides.ndjson").write_text("", encoding="utf-8")
+            (sources / "combination_rules.ndjson").write_text("\n".join([
+                json.dumps({
+                    "rule_id": "rule_product_pair",
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": "",
+                    "item_product_key": "local:b6",
+                    "item_prefab_guid": "",
+                    "strip_base_clothing": True,
+                    "mod_base_remove_objects": None,
+                    "mod_base_keep_objects": None,
+                    "remove_objects": None,
+                    "item_remove_objects": None,
+                    "overrides": [{"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 25.0, "enabled": False, "rgba": []}],
+                    "floor_adjust_offset": None,
+                    "note": "product pair",
+                    "source": "user_saved",
+                    "updated_at": "2026-12-01T00:00:00Z",
+                }),
+                json.dumps({
+                    "rule_id": "rule_guid_pair",
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": av_guid,
+                    "item_product_key": "local:b6",
+                    "item_prefab_guid": "22" * 16,
+                    "strip_base_clothing": True,
+                    "mod_base_remove_objects": None,
+                    "mod_base_keep_objects": ["Tail_Ribbon"],
+                    "remove_objects": None,
+                    "item_remove_objects": None,
+                    "overrides": [{"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 40.0, "enabled": False, "rgba": []}],
+                    "floor_adjust_offset": 0.02,
+                    "note": "exact guid pair",
+                    "source": "user_saved",
+                    "updated_at": "2026-12-02T00:00:00Z",
+                }),
+            ]) + "\n", encoding="utf-8")
             (sources / "local_mochifitter_configs.ndjson").write_text(
                 "\n".join([
                     json.dumps({"file_name": "config_inaba2template.json", "config_kind": "to_template", "source_char_key": "inaba", "target_char_key": "template", "is_temp": False}),
@@ -473,6 +633,26 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertFalse(prod_defaults["local:b4"][2])
                 self.assertEqual(prod_defaults["local:b4"][3], [])
                 self.assertFalse(prod_defaults["local:b1"][2])
+
+                # Finding #1: Denwa_Milltina_Opaque (has_skinned_mesh=true, is_humanoid=true) beats Hitodama_Blue even with alphabetical advantage.
+                self.assertEqual(prod_defaults["local:b6"][1]["guid"], "22" * 16)
+                self.assertTrue(prod_defaults["local:b6"][2])
+                self.assertEqual(prod_defaults["local:b6"][3], ["22" * 16])
+                # Finding #2: Non-skinned prop/parasol (Higasa) does NOT trigger ModBase base-clothing stripping.
+                self.assertFalse(prod_defaults["local:b7"][2])
+                self.assertEqual(prod_defaults["local:b7"][3], [])
+
+                # mart_combination_rules unifies user_saved + history_promoted ranked by specificity.
+                combo_rules = con.execute(
+                    "select rule_id, source, specificity_rank from main.mart_combination_rules"
+                ).fetchall()
+                by_rid = {r[0]: (r[1], r[2]) for r in combo_rules}
+                self.assertEqual(by_rid["rule_guid_pair"], ("user_saved", 4))
+                self.assertEqual(by_rid["rule_product_pair"], ("user_saved", 1))
+                hist_rule_id = f"history:{av_guid}__{item_guid}"
+                self.assertEqual(by_rid[hist_rule_id], ("history_promoted", 4))
+                self.assertEqual(combo_rules[0][2], 4)
+                self.assertEqual(combo_rules[-1][2], 1)
 
     def test_run_check_setup_surfaces_optional_unipeek_without_failing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -808,6 +988,251 @@ class MixedMochiFitterRoutingTests(unittest.TestCase):
             job_auto = kaihen.job_for(req_amb, attempt, None)
             kaihen.verify_mochifitter_item_routes(unity, con, job_auto, req_amb)
             self.assertTrue(job_auto["item_fits"][0]["expected_stage1_config"].endswith("/config_manuka2template.json"))
+
+
+class CombinationRulesAndZeroTokenResolverTests(unittest.TestCase):
+    def _base_row(self, items, **extra):
+        row = {
+            "selection_id": str(uuid.uuid4()),
+            "avatar_name": "ComboTest",
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "1" * 32,
+            "items": items,
+            "compatibility_confirmed": True,
+            "compatibility_source": "manual",
+            "platforms": ["windows"],
+            "upload_mode": "new",
+            "visibility": "private",
+        }
+        row.update(extra)
+        return row
+
+    def test_load_combination_rule_rows_supports_object_and_rules_list_and_validates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            unity = Path(tmp)
+            kf = unity / ".kaihenfactory"
+            kf.mkdir(parents=True)
+
+            # Object-by-rule_id format
+            (kf / "combination_rules.json").write_text(json.dumps({
+                "pair_a": {
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": "A" * 32,
+                    "item_product_key": "local:b2",
+                    "item_prefab_guid": "",
+                    "strip_base_clothing": False,
+                    "mod_base_keep_objects": ["Hair"],
+                    "overrides": [{"kind": "toggle", "target_path": "Cloth_Hat", "enabled": False}],
+                    "floor_adjust_offset": 0.015,
+                    "source": "user_saved",
+                }
+            }), encoding="utf-8")
+            rows = kaihen.load_combination_rule_rows(unity)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["rule_id"], "pair_a")
+            self.assertEqual(rows[0]["avatar_prefab_guid"], "a" * 32)
+            self.assertEqual(rows[0]["mod_base_keep_objects"], ["Hair"])
+            self.assertEqual(rows[0]["floor_adjust_offset"], 0.015)
+
+            # { "rules": [...] } format
+            (kf / "combination_rules.json").write_text(json.dumps({
+                "rules": [{
+                    "avatar_product_key": "local:b1",
+                    "item_product_key": "local:b2",
+                    "overrides": [{"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 30}],
+                }]
+            }), encoding="utf-8")
+            rows_list = kaihen.load_combination_rule_rows(unity)
+            self.assertEqual(len(rows_list), 1)
+            self.assertEqual(rows_list[0]["rule_id"], "local:b1__local:b2")
+
+            # Invalid traversal path fails closed
+            (kf / "combination_rules.json").write_text(json.dumps({
+                "bad": {
+                    "avatar_product_key": "local:b1",
+                    "item_product_key": "local:b2",
+                    "remove_objects": ["../escape"],
+                }
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                kaihen.load_combination_rule_rows(unity)
+
+    def test_resolve_combination_adjustments_specificity_and_explicit_precedence(self):
+        av_guid = "1" * 32
+        it_guid = "2" * 32
+        row = self._base_row(
+            [{"product_key": "local:b2", "prefab_guid": it_guid, "remove_objects": ["ExplicitItemRem"]}],
+            overrides=[{"kind": "blendshape", "target_path": "", "name": "ExplicitShape", "value": 90.0}],
+            floor_adjust_offset=0.05,
+        )
+        rules = [
+            {
+                "rule_id": "r_prod_prod",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": "",
+                "item_product_key": "local:b2", "item_prefab_guid": "",
+                "strip_base_clothing": False,
+                "overrides": [
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 10.0},
+                    {"kind": "blendshape", "target_path": "", "name": "ExplicitShape", "value": 15.0},
+                ],
+                "floor_adjust_offset": 0.01,
+                "source": "user_saved",
+            },
+            {
+                "rule_id": "r_av_guid_it_pk",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                "item_product_key": "local:b2", "item_prefab_guid": "",
+                "overrides": [
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 20.0},
+                ],
+                "source": "user_saved",
+            },
+            {
+                "rule_id": "r_av_pk_it_guid",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": "",
+                "item_product_key": "local:b2", "item_prefab_guid": it_guid,
+                "overrides": [
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 30.0},
+                ],
+                "source": "user_saved",
+            },
+            {
+                "rule_id": "r_exact_hist",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                "item_product_key": "local:b2", "item_prefab_guid": it_guid,
+                "strip_base_clothing": True,
+                "overrides": [
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 35.0},
+                ],
+                "source": "history_promoted",
+            },
+            {
+                "rule_id": "r_exact_user",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                "item_product_key": "local:b2", "item_prefab_guid": it_guid,
+                "strip_base_clothing": True,
+                "item_remove_objects": ["RuleItemRem"],
+                "overrides": [
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 45.0},
+                ],
+                "floor_adjust_offset": 0.03,
+                "source": "user_saved",
+            },
+        ]
+        attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": row["selection_id"], "request_hash": "a" * 64}
+        job = kaihen.job_for(row, attempt, combination_context={"combination_rules": rules})
+        by_shape = {ov["name"]: ov["value"] for ov in job["overrides"] if ov["kind"] == "blendshape"}
+        # Exact user_saved (spec=4) wins over all lower-specificity and history_promoted rules.
+        self.assertEqual(by_shape["Shrink_Shoulder"], 45.0)
+        # Explicit row override and floor_adjust_offset ALWAYS win over saved rules.
+        self.assertEqual(by_shape["ExplicitShape"], 90.0)
+        self.assertEqual(job["floor_adjust_offset"], 0.05)
+        self.assertTrue(job["strip_base_clothing"])
+        self.assertEqual(
+            [r["target"] for r in job["item_removals"]],
+            ["RuleItemRem", "ExplicitItemRem"],
+        )
+        self.assertTrue(any("r_exact_user" in hit for hit in job["combination_rule_hits"]))
+
+    def test_zero_token_structural_rules_hair_headwear_footwear_and_prop_guard(self):
+        avatar_meta = {
+            "product_key": "local:b1",
+            "prefab_guid": "1" * 32,
+            "renderer_nodes": [
+                {"path": "Body", "name": "Body", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Hair", "name": "Hair", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Hair_Bang", "name": "Hair_Bang", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Kemomimi_Ears", "name": "Kemomimi_Ears", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Horn_L", "name": "Horn_L", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Tail", "name": "Tail", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Hair_Ribbon", "name": "Hair_Ribbon", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Tail_Ribbon", "name": "Tail_Ribbon", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Cloth_Hat", "name": "Cloth_Hat", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Cloth_Dress", "name": "Cloth_Dress", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Cloth_Shoes", "name": "Cloth_Shoes", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                {"path": "Socks", "name": "Socks", "renderer_type": "SkinnedMeshRenderer", "active": True},
+            ],
+        }
+        mod_base_plan = {
+            "strip_base_clothing": True,
+            "remove_objects": ["Cloth_Dress", "Cloth_Shoes", "Socks"],
+            "keep_objects": [],
+        }
+
+        # 1. Hair swap: disables base Hair & Hair_Bang, preserves Kemomimi_Ears/Horn_L/Tail & mod_base_keep_objects, preserves base clothing.
+        hair_row = self._base_row(
+            [{"product_key": "local:hair1", "prefab_guid": "a" * 32}],
+            mod_base_keep_objects=["Hair_Bang"],
+        )
+        hair_res = kaihen.resolve_combination_adjustments(
+            hair_row,
+            mod_base_plan=mod_base_plan,
+            avatar_meta=avatar_meta,
+            items_meta=[{"product_key": "local:hair1", "prefab_guid": "a" * 32, "selection_role": "hair", "product_type": "3D髪型", "inspected": True, "has_skinned_mesh": True}],
+        )
+        self.assertFalse(hair_res["strip_base_clothing"])
+        toggled_off = {ov["target_path"] for ov in hair_res["overrides"] if ov["kind"] == "toggle" and ov["enabled"] is False}
+        self.assertIn("Hair", toggled_off)
+        self.assertNotIn("Hair_Bang", toggled_off)  # kept in mod_base_keep_objects
+        self.assertNotIn("Kemomimi_Ears", toggled_off)
+        self.assertNotIn("Horn_L", toggled_off)
+        self.assertNotIn("Tail", toggled_off)
+
+        # 2. Headwear conflict: beret/hat disables Horn_L, Hair_Ribbon, Cloth_Hat (not Tail_Ribbon), preserves kept nodes.
+        hat_row = self._base_row(
+            [{"product_key": "local:hat1", "prefab_guid": "b" * 32}],
+            mod_base_keep_objects=["Horn_L"],
+        )
+        hat_res = kaihen.resolve_combination_adjustments(
+            hat_row,
+            mod_base_plan=mod_base_plan,
+            avatar_meta=avatar_meta,
+            items_meta=[{"product_key": "local:hat1", "prefab_guid": "b" * 32, "name": "Autumn Beret Hat", "selection_role": "accessory", "inspected": True, "has_skinned_mesh": False}],
+        )
+        self.assertFalse(hat_res["strip_base_clothing"])
+        hat_off = {ov["target_path"] for ov in hat_res["overrides"] if ov["kind"] == "toggle" and ov["enabled"] is False}
+        self.assertIn("Hair_Ribbon", hat_off)
+        self.assertIn("Cloth_Hat", hat_off)
+        self.assertNotIn("Horn_L", hat_off)  # kept in mod_base_keep_objects
+        self.assertNotIn("Tail_Ribbon", hat_off)
+
+        # 3. Footwear swap: 3D靴 toggles off Cloth_Shoes & Socks without stripping full dress.
+        shoe_row = self._base_row([{"product_key": "local:shoe1", "prefab_guid": "c" * 32}])
+        shoe_res = kaihen.resolve_combination_adjustments(
+            shoe_row,
+            mod_base_plan=mod_base_plan,
+            avatar_meta=avatar_meta,
+            items_meta=[{"product_key": "local:shoe1", "prefab_guid": "c" * 32, "name": "Leather Boots", "product_type": "3D靴", "selection_role": "clothing", "inspected": True, "has_skinned_mesh": True}],
+        )
+        self.assertFalse(shoe_res["strip_base_clothing"])
+        shoe_off = {ov["target_path"] for ov in shoe_res["overrides"] if ov["kind"] == "toggle" and ov["enabled"] is False}
+        self.assertIn("Cloth_Shoes", shoe_off)
+        self.assertIn("Socks", shoe_off)
+        self.assertNotIn("Cloth_Dress", shoe_off)
+
+        # 4. Prop / Non-Skinned Attachment Guard: Hitodama_Blue / Higasa preserves base clothing unless explicitly requested.
+        prop_row = self._base_row([{"product_key": "local:prop1", "prefab_guid": "d" * 32}])
+        prop_res = kaihen.resolve_combination_adjustments(
+            prop_row,
+            mod_base_plan=mod_base_plan,
+            avatar_meta=avatar_meta,
+            items_meta=[{"product_key": "local:prop1", "prefab_guid": "d" * 32, "name": "Hitodama_Blue", "selection_role": "clothing", "inspected": True, "has_skinned_mesh": False, "triggers_base_clothing_strip": False}],
+        )
+        self.assertFalse(prop_res["strip_base_clothing"])
+        self.assertEqual(prop_res["mod_base_remove_objects"], [])
+        self.assertTrue(any("prop_guard" in a for a in prop_res["auto_combination_adjustments"]))
+
+        explicit_strip_row = self._base_row(
+            [{"product_key": "local:prop1", "prefab_guid": "d" * 32}],
+            strip_base_clothing=True,
+        )
+        explicit_strip_res = kaihen.resolve_combination_adjustments(
+            explicit_strip_row,
+            mod_base_plan=mod_base_plan,
+            avatar_meta=avatar_meta,
+            items_meta=[{"product_key": "local:prop1", "prefab_guid": "d" * 32, "name": "Hitodama_Blue", "selection_role": "clothing", "inspected": True, "has_skinned_mesh": False, "triggers_base_clothing_strip": False}],
+        )
+        self.assertTrue(explicit_strip_res["strip_base_clothing"])
 
 
 if __name__ == "__main__":

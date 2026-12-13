@@ -30,6 +30,7 @@ class CliHelpTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("create-avatar [--review]", result.stdout)
         self.assertIn("open-review", result.stdout)
+        self.assertIn("save-combination-rule <id>", result.stdout)
         self.assertIn("--selection-id", result.stdout)
         self.assertNotIn("Unknown command", result.stderr)
 
@@ -309,6 +310,74 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 with mock.patch.object(kaihen, "writer_lock", side_effect=kaihen.WriterBusy("busy")):
                     rc_busy = kaihen.main(["open-review"])
                 self.assertEqual(rc_busy, 75)
+
+    def test_save_combination_rule_cli_persists_rules_and_refreshes_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            booth, unity, db_dir, target, _data = self._make_workspace(Path(tmp))
+            req_dir = unity / ".kaihenfactory" / "requests"
+            req_dir.mkdir(parents=True, exist_ok=True)
+            sel_id = str(uuid.uuid4())
+            av_guid = "a" * 32
+            it_guid = "b" * 32
+            req_row = {
+                "selection_id": sel_id,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": av_guid,
+                "avatar_name": "ComboSaved",
+                "items": [{
+                    "product_key": "local:b2",
+                    "prefab_guid": it_guid,
+                    "remove_objects": ["ItemHat"],
+                }],
+                "strip_base_clothing": True,
+                "mod_base_remove_objects": ["Cloth_Dress"],
+                "mod_base_keep_objects": ["Hair_Ribbon"],
+                "remove_objects": ["OldAcc"],
+                "overrides": [
+                    {"kind": "toggle", "target_path": "Horn_L", "enabled": False},
+                    {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 30.0},
+                ],
+                "floor_adjust_offset": 0.02,
+            }
+            (req_dir / f"{sel_id}.json").write_text(json.dumps(req_row), encoding="utf-8")
+
+            with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "refresh_locked", return_value={}) as mock_refresh:
+                rc = kaihen.main(["save-combination-rule", sel_id])
+            self.assertEqual(rc, 0)
+            mock_refresh.assert_called_once()
+
+            loaded = kaihen.load_combination_rule_rows(unity)
+            self.assertEqual(len(loaded), 1)
+            rule = loaded[0]
+            self.assertEqual(rule["rule_id"], f"{av_guid}__{it_guid}")
+            self.assertEqual(rule["avatar_product_key"], "local:b1")
+            self.assertEqual(rule["avatar_prefab_guid"], av_guid)
+            self.assertEqual(rule["item_product_key"], "local:b2")
+            self.assertEqual(rule["item_prefab_guid"], it_guid)
+            self.assertTrue(rule["strip_base_clothing"])
+            self.assertEqual(rule["mod_base_remove_objects"], ["Cloth_Dress"])
+            self.assertEqual(rule["mod_base_keep_objects"], ["Hair_Ribbon"])
+            self.assertEqual(rule["remove_objects"], ["OldAcc"])
+            self.assertEqual(rule["item_remove_objects"], ["ItemHat"])
+            self.assertEqual(rule["floor_adjust_offset"], 0.02)
+            self.assertEqual(rule["source"], "user_saved")
+            self.assertEqual(len(rule["overrides"]), 2)
+
+            # Avatar-only selection without items fails closed.
+            av_only_id = str(uuid.uuid4())
+            (req_dir / f"{av_only_id}.json").write_text(json.dumps({
+                "selection_id": av_only_id,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": av_guid,
+                "items": [],
+            }), encoding="utf-8")
+            with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "refresh_locked", return_value={}):
+                rc_fail = kaihen.main(["save-combination-rule", av_only_id])
+            self.assertEqual(rc_fail, 1)
 
 
 if __name__ == "__main__":
