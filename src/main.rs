@@ -21,30 +21,27 @@ const MAX_PENDING_PREVIEWS: usize = 16;
 const PREVIEW_THUMBNAIL_SIZE: (u32, u32) = (360, 360);
 const MAX_LOCK_RETRIES: u8 = 5;
 
-/// Tokens aligned with KAFKA2306/design `paper` theme (`foundation.tokens.json`).
+/// Tokens generated at build time from `design/foundation.tokens.json` (`KAFKA2306/design` `paper` theme).
 mod theme {
     use super::egui;
 
-    pub const CANVAS: egui::Color32 = egui::Color32::from_rgb(247, 245, 239); // #F7F5EF
-    pub const SURFACE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255); // #FFFFFF
-    pub const SURFACE_ALT: egui::Color32 = egui::Color32::from_rgb(239, 236, 228); // subtle warm paper
-    pub const FOREGROUND: egui::Color32 = egui::Color32::from_rgb(37, 35, 33); // #252321
-    pub const MUTED_FOREGROUND: egui::Color32 = egui::Color32::from_rgb(87, 83, 78); // #57534E
-    pub const BORDER: egui::Color32 = egui::Color32::from_rgb(201, 196, 185); // #C9C4B9
-    pub const PRIMARY: egui::Color32 = egui::Color32::from_rgb(154, 64, 30); // #9A401E
-    pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(231, 213, 175); // #E7D5AF
+    include!(concat!(env!("OUT_DIR"), "/design_tokens.rs"));
 
-    pub const SUCCESS_FG: egui::Color32 = egui::Color32::from_rgb(26, 92, 56);
-    pub const SUCCESS_BG: egui::Color32 = egui::Color32::from_rgb(232, 243, 236);
-    pub const WARNING_FG: egui::Color32 = egui::Color32::from_rgb(115, 72, 12);
-    pub const WARNING_BG: egui::Color32 = egui::Color32::from_rgb(250, 242, 225);
-    pub const DANGER_FG: egui::Color32 = egui::Color32::from_rgb(145, 28, 19);
-    pub const DANGER_BG: egui::Color32 = egui::Color32::from_rgb(253, 236, 236);
+    const fn blend_srgb(base: egui::Color32, tint: egui::Color32, tint_pct: u16) -> egui::Color32 {
+        let inv = 100 - tint_pct;
+        let r = ((base.r() as u16 * inv + tint.r() as u16 * tint_pct + 50) / 100) as u8;
+        let g = ((base.g() as u16 * inv + tint.g() as u16 * tint_pct + 50) / 100) as u8;
+        let b = ((base.b() as u16 * inv + tint.b() as u16 * tint_pct + 50) / 100) as u8;
+        egui::Color32::from_rgb(r, g, b)
+    }
 
-    pub const RADIUS: u8 = 2;
-    pub const SPACE_1: f32 = 4.0;
-    pub const SPACE_2: f32 = 8.0;
-    pub const SPACE_3: f32 = 12.0;
+    pub const SURFACE_ALT: egui::Color32 = blend_srgb(CANVAS, BORDER, 16);
+    pub const SUCCESS_FG: egui::Color32 = SUCCESS_TOKEN;
+    pub const SUCCESS_BG: egui::Color32 = blend_srgb(SURFACE, SUCCESS_TOKEN, 7);
+    pub const WARNING_FG: egui::Color32 = WARNING_TOKEN;
+    pub const WARNING_BG: egui::Color32 = blend_srgb(SURFACE, WARNING_TOKEN, 7);
+    pub const DANGER_FG: egui::Color32 = DANGER_TOKEN;
+    pub const DANGER_BG: egui::Color32 = blend_srgb(SURFACE, DANGER_TOKEN, 7);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Tone {
@@ -58,25 +55,25 @@ mod theme {
     pub fn apply(ctx: &egui::Context) {
         let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(SPACE_2, SPACE_1 + 2.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.button_padding = egui::vec2(SPACE_2 + 2.0, SPACE_1 + 1.0);
         style.spacing.window_margin = egui::Margin::same(SPACE_3 as i8);
-        style.spacing.indent = 16.0;
+        style.spacing.indent = SPACE_4;
 
         style.text_styles.insert(
             egui::TextStyle::Heading,
-            egui::FontId::new(18.0, egui::FontFamily::Proportional),
+            egui::FontId::new(FONT_SIZE_TITLE - 2.0, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Body,
-            egui::FontId::new(13.5, egui::FontFamily::Proportional),
+            egui::FontId::new(FONT_SIZE_BODY - 0.5, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Button,
-            egui::FontId::new(13.0, egui::FontFamily::Proportional),
+            egui::FontId::new(FONT_SIZE_BODY - 1.0, egui::FontFamily::Proportional),
         );
         style.text_styles.insert(
             egui::TextStyle::Small,
-            egui::FontId::new(11.5, egui::FontFamily::Proportional),
+            egui::FontId::new(FONT_SIZE_SMALL - 0.5, egui::FontFamily::Proportional),
         );
 
         let mut visuals = egui::Visuals::light();
@@ -1288,9 +1285,13 @@ struct App {
     issue_evidence: String,
     child: Option<(Child, tempfile::NamedTempFile, &'static str, Vec<String>)>,
     ready: bool,
+    pre_task_ready: bool,
     retry_at: Option<(Instant, &'static str, Vec<String>, u8)>,
     retry_attempt: u8,
     blocked_retry: Option<(&'static str, Vec<String>, String)>,
+    check_setup_report: Option<String>,
+    ai_edit_inputs: HashMap<String, String>,
+    pending_ai_edit_clear: Option<String>,
     input_watch: Option<InputWatch>,
     watch_error: Option<String>,
     status: String,
@@ -1387,9 +1388,13 @@ impl App {
             issue_evidence: String::new(),
             child: None,
             ready: false,
+            pre_task_ready: false,
             retry_at: None,
             retry_attempt: 0,
             blocked_retry: None,
+            check_setup_report: None,
+            ai_edit_inputs: HashMap::new(),
+            pending_ai_edit_clear: None,
             input_watch: None,
             watch_error: None,
             status,
@@ -1600,6 +1605,7 @@ impl App {
         self.child = Some((child, log, task, args.iter().map(|s| (*s).to_owned()).collect()));
         self.retry_attempt = retry_attempt;
         self.blocked_retry = None;
+        self.pre_task_ready = self.ready;
         self.ready = false;
         self.last_log_poll = Instant::now() - Duration::from_secs(1);
         self.refresh_cached_flags();
@@ -2662,6 +2668,64 @@ fn is_action_required_upload_state(state: &str) -> bool {
     )
 }
 
+fn local_llm_configured() -> bool {
+    let url = std::env::var("KAIHEN_LOCAL_LLM_URL").unwrap_or_default();
+    let model = std::env::var("KAIHEN_LOCAL_LLM_MODEL").unwrap_or_default();
+    !url.trim().is_empty() && !model.trim().is_empty()
+}
+
+fn format_check_setup_output(output: &str) -> String {
+    let json_slice = output
+        .find('{')
+        .and_then(|start| output.rfind('}').filter(|&end| end >= start).map(|end| &output[start..=end]));
+    if let Some(raw) = json_slice {
+        if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            let mut lines = Vec::new();
+            let ok = v["ok"].as_bool() == Some(true);
+            lines.push(if ok {
+                "✓ 環境診断: 準備完了".to_owned()
+            } else {
+                "▲ 環境診断: 不足・要確認項目あり".to_owned()
+            });
+            if let Some(ed) = v["unity_editor"].as_str() {
+                lines.push(format!("Unity Editor: {ed}"));
+            } else if let Some(err) = v["unity_editor_error"].as_str() {
+                lines.push(format!("Unity Editor: 未検出 ({err})"));
+            }
+            if let Some(ps) = v["platform_support"].as_object() {
+                let win = if ps.get("windows").and_then(Value::as_bool) == Some(true) { "OK" } else { "未導入" };
+                let quest = if ps.get("quest").and_then(Value::as_bool) == Some(true) { "OK" } else { "未導入" };
+                let ios = if ps.get("ios").and_then(Value::as_bool) == Some(true) { "OK" } else { "未導入" };
+                lines.push(format!("Build Support: Windows={win} / Quest={quest} / iOS={ios}"));
+            }
+            let vpm_ok = v["vpm_ok"].as_bool() == Some(true);
+            let missing_cnt = v["vpm_missing"].as_array().map(|a| a.len()).unwrap_or(0);
+            lines.push(if vpm_ok {
+                "VPM依存: OK".to_owned()
+            } else {
+                format!("VPM依存: {missing_cnt}件不足（Unityを閉じて再同期または check-setup --fix）")
+            });
+            let mf = if v["mochifitter_core_installed"].as_bool() == Some(true) {
+                "導入済み"
+            } else {
+                "未導入（非対応衣装の変換時に必要）"
+            };
+            lines.push(format!("MochiFitter本体: {mf}"));
+            if let Some(up) = v.get("unipeek").and_then(Value::as_object) {
+                let up_avail = up.get("available").and_then(Value::as_bool) == Some(true);
+                let up_src = up.get("source").and_then(Value::as_str).unwrap_or("optional");
+                lines.push(if up_avail {
+                    format!("unipeek（任意）: 利用可能 ({up_src})")
+                } else {
+                    "unipeek（任意）: 未導入（選択前サムネイルのみUnity省略可・動作必須ではない）".to_owned()
+                });
+            }
+            return lines.join("\n");
+        }
+    }
+    output.trim().to_owned()
+}
+
 fn pick_prefab(project: &str) -> Result<Option<String>, String> {
     let assets = fs::canonicalize(Path::new(project).join("Assets")).map_err(|e| e.to_string())?;
     let Some(path) = rfd::FileDialog::new()
@@ -2695,7 +2759,33 @@ impl eframe::App for App {
                     let (_, log, task, args) = self.child.take().expect("finished child");
                     let output = Self::task_output(&log);
                     let published = output.lines().any(|line| line.trim() == "KAIHEN_SYNC_COMPLETE");
-                    if published && (status.success() || status.code() == Some(2)) {
+                    if task == "check-setup" && (status.success() || status.code() == Some(2)) {
+                        self.ready = self.pre_task_ready;
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                        let summary = format_check_setup_output(&output);
+                        self.check_setup_report = Some(summary.clone());
+                        self.show_env_drawer = true;
+                        self.status = summary.lines().next().unwrap_or("環境診断が完了しました。").to_owned();
+                        self.refresh_cached_flags();
+                    } else if task == "propose-edit" && status.success() {
+                        self.ready = self.pre_task_ready;
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                        if let Some(sel_id) = self.pending_ai_edit_clear.take() {
+                            self.ai_edit_inputs.remove(&sel_id);
+                        }
+                        let msg = output
+                            .lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("AI微調整案を保存しました。")
+                            .trim()
+                            .to_owned();
+                        self.status = msg;
+                        self.refresh_cached_flags();
+                        let _ = self.refresh();
+                    } else if published && (status.success() || status.code() == Some(2)) {
                         match self.load_catalog() {
                             Ok(()) => {
                                 self.ready = true;
@@ -2755,6 +2845,10 @@ impl eframe::App for App {
                         }
                         self.refresh_cached_flags();
                     } else {
+                        if matches!(task, "check-setup" | "propose-edit") {
+                            self.ready = self.pre_task_ready;
+                            self.pending_ai_edit_clear = None;
+                        }
                         self.retry_attempt = 0;
                         self.refresh_cached_flags();
                         self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}");
@@ -2763,8 +2857,10 @@ impl eframe::App for App {
                         self.retry_attempt = 0;
                         self.blocked_retry = None;
                     }
-                    let persist_log = (status.code() != Some(75) || self.retry_at.is_none())
-                        && (!status.success() || !self.ready);
+                    let task_succeeded = (task == "check-setup" && (status.success() || status.code() == Some(2)))
+                        || (task == "propose-edit" && status.success())
+                        || (published && status.success() && self.ready);
+                    let persist_log = (status.code() != Some(75) || self.retry_at.is_none()) && !task_succeeded;
                     if persist_log {
                         if let Err(e) = log.reopen().and_then(|mut file| {
                             file.seek(SeekFrom::End(0))?;
@@ -3075,6 +3171,19 @@ impl eframe::App for App {
                                 self.status = format!("エラーログを開けません: {e}");
                             }
                         }
+                        if ui.add_enabled(
+                            idle && !self.config_error && self.paths.iter().all(|p| !p.is_empty()),
+                            egui::Button::new("環境診断 (check-setup)"),
+                        )
+                        .on_hover_text("Unity Editor・Build Support・VPM依存・MochiFitter・unipeek の状態を確認します。")
+                        .on_disabled_hover_text("保存先を設定し、他の処理が終わってから実行してください。")
+                        .clicked()
+                        {
+                            match self.start_task("check-setup", &[]) {
+                                Ok(()) => self.status = "環境診断 (check-setup) を実行中...".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
                         if ui.add_enabled(!self.status.is_empty() && idle, egui::Button::new("状態テキストをコピー"))
                             .on_hover_text("共有前に個人情報が含まれないか確認してください。")
                             .on_disabled_hover_text("コピーする状態メッセージがありません")
@@ -3083,6 +3192,18 @@ impl eframe::App for App {
                             ctx.copy_text(self.status.clone());
                         }
                     });
+                    if let Some(report) = self.check_setup_report.clone() {
+                        ui.add_space(theme::SPACE_1);
+                        theme::card_frame(false).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("環境診断結果").strong());
+                                if ui.small_button("閉じる").clicked() {
+                                    self.check_setup_report = None;
+                                }
+                            });
+                            ui.add(egui::Label::new(egui::RichText::new(&report).small()).selectable(true));
+                        });
+                    }
                     if !self.status.is_empty() {
                         egui::ScrollArea::vertical().id_salt("task-status-full").max_height(72.0).show(ui, |ui| {
                             ui.add(egui::Label::new(egui::RichText::new(&self.status).small()).selectable(true));
@@ -4437,7 +4558,9 @@ impl eframe::App for App {
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
                         let mut rerun_selection_requested: Option<String> = None;
+                        let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
+                        let llm_ready = local_llm_configured();
 
                         // Warm milestone banner for 4-angle fitting + CAU readiness (even when VRChat upload permission is pending)
                         theme::card_frame(self.cached_flags.upload_counts[2] > 0).show(ui, |ui| {
@@ -4553,6 +4676,15 @@ impl eframe::App for App {
                                         if ui.add_enabled(idle && can_dismiss, egui::Button::new("Upload対象から外す")).clicked() {
                                             if let Some(id) = sel_id {
                                                 dismiss_requested = Some(id.to_owned());
+                                            }
+                                        }
+                                        if ui.add_enabled(sel_id.is_some(), egui::Button::new("IDコピー"))
+                                            .on_hover_text("この予約の selection_id をクリップボードへコピーします。")
+                                            .clicked()
+                                        {
+                                            if let Some(id) = sel_id {
+                                                ctx.copy_text(id.to_owned());
+                                                self.status = format!("selection_id をコピーしました: {id}");
                                             }
                                         }
                                     });
@@ -4708,7 +4840,40 @@ impl eframe::App for App {
                                                 cancel_requested = Some(id.to_owned());
                                             }
                                         }
+                                        if ui.add_enabled(sel_id.is_some(), egui::Button::new("IDコピー"))
+                                            .on_hover_text("この試着の selection_id をクリップボードへコピーします。")
+                                            .clicked()
+                                        {
+                                            if let Some(id) = sel_id {
+                                                ctx.copy_text(id.to_owned());
+                                                self.status = format!("selection_id をコピーしました: {id}");
+                                            }
+                                        }
                                     });
+
+                                    let can_ai_edit = sel_id.is_some()
+                                        && found_req.is_some_and(|r| r["decision"].as_str() == Some("accepted"));
+                                    if can_ai_edit && llm_ready {
+                                        if let Some(id) = sel_id {
+                                            ui.add_space(theme::SPACE_1);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let entry = self.ai_edit_inputs.entry(id.to_owned()).or_default();
+                                                ui.add(
+                                                    egui::TextEdit::singleline(entry)
+                                                        .hint_text("AI微調整 (propose-edit): 例「目を少し丸くして」")
+                                                        .desired_width(240.0),
+                                                );
+                                                let has_text = !entry.trim().is_empty();
+                                                if ui.add_enabled(idle && has_text, egui::Button::new("AI微調整案を作成"))
+                                                    .on_hover_text("ローカルOpenAI互換APIでBlendShape・表示切替・単一マテリアル色の改変案を「おすすめコーデ」へ作成します（Unity起動・Uploadなし）。")
+                                                    .on_disabled_hover_text("改変指示を入力し、他の処理が終わってから実行してください。")
+                                                    .clicked()
+                                                {
+                                                    propose_edit_requested = Some((id.to_owned(), entry.trim().to_owned()));
+                                                }
+                                            });
+                                        }
+                                    }
 
                                     if let Some(checks) = row["visual_qa_checks"].as_array().filter(|a| !a.is_empty()) {
                                         let removed_cnt = row["mod_base_applied_removals"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -4730,6 +4895,14 @@ impl eframe::App for App {
                                     }
                                 });
                                 ui.add_space(theme::SPACE_2);
+                            }
+                            if !llm_ready {
+                                ui.label(
+                                    egui::RichText::new("ヒント：ローカルAI微調整 (propose-edit) を使う場合は KAIHEN_LOCAL_LLM_URL と KAIHEN_LOCAL_LLM_MODEL を設定して起動してください。")
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                                ui.add_space(theme::SPACE_1);
                             }
                         }
 
@@ -4779,6 +4952,15 @@ impl eframe::App for App {
                                                         cancel_requested = Some(id.to_owned());
                                                     }
                                                 }
+                                                if ui.add_enabled(sel_id.is_some(), egui::Button::new("IDコピー"))
+                                                    .on_hover_text("selection_id をコピーします。")
+                                                    .clicked()
+                                                {
+                                                    if let Some(id) = sel_id {
+                                                        ctx.copy_text(id.to_owned());
+                                                        self.status = format!("selection_id をコピーしました: {id}");
+                                                    }
+                                                }
                                             });
                                         });
                                         ui.add_space(theme::SPACE_1);
@@ -4796,6 +4978,16 @@ impl eframe::App for App {
                             match self.start_task("create-avatar", &["--", "--review", "--selection-id", id.as_str()]) {
                                 Ok(()) => self.status = format!("選択 {id} のみ再実行中…"),
                                 Err(e) => self.status = e,
+                            }
+                        }
+                        if let Some((id, instruction)) = propose_edit_requested {
+                            self.pending_ai_edit_clear = Some(id.clone());
+                            match self.start_task("propose-edit", &["--", id.as_str(), instruction.as_str()]) {
+                                Ok(()) => self.status = format!("ローカルAI微調整案を作成中 ({id})…"),
+                                Err(e) => {
+                                    self.pending_ai_edit_clear = None;
+                                    self.status = e;
+                                }
                             }
                         }
                         if let Some((req, row_state)) = load_request_row {
@@ -5607,5 +5799,66 @@ mod tests {
         let saved_json: Value = serde_json::from_str(&saved_raw).unwrap();
         assert_eq!(saved_json["supersedes_selection_id"].as_str(), Some(old_id));
         assert_eq!(app.superseding_selection_id, None);
+    }
+
+    fn relative_luminance(c: egui::Color32) -> f64 {
+        let lin = |ch: u8| {
+            let s = ch as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+        let (l1, l2) = {
+            let la = relative_luminance(a);
+            let lb = relative_luminance(b);
+            if la >= lb { (la, lb) } else { (lb, la) }
+        };
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    #[test]
+    fn design_tokens_meet_wcag_aa_contrast_and_design_contract() {
+        assert_eq!(theme::DESIGN_SHA.len(), 40);
+        assert_eq!(theme::SHADOW_OPACITY, 0.0);
+        assert!(theme::CONTROL_HEIGHT >= 24.0);
+        for (name, fg, bg) in [
+            ("foreground/canvas", theme::FOREGROUND, theme::CANVAS),
+            ("muted/canvas", theme::MUTED_FOREGROUND, theme::CANVAS),
+            ("surface/primary", theme::SURFACE, theme::PRIMARY),
+            ("success", theme::SUCCESS_FG, theme::SUCCESS_BG),
+            ("warning", theme::WARNING_FG, theme::WARNING_BG),
+            ("danger", theme::DANGER_FG, theme::DANGER_BG),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "WCAG 2.2 AA contrast failed for {name}: {ratio:.2}:1 (< 4.5:1)"
+            );
+        }
+    }
+
+    #[test]
+    fn format_check_setup_output_summarizes_json_and_unipeek() {
+        let raw = r#"KaihenFactory 0.1.0 | task: check-setup
+{
+  "unity_editor": "C:/Unity/Editor/Unity.exe",
+  "platform_support": {"windows": true, "quest": true, "ios": false},
+  "vpm_missing": [],
+  "vpm_ok": true,
+  "mochifitter_core_installed": true,
+  "unipeek": {"available": true, "source": "PATH"},
+  "ok": true
+}"#;
+        let formatted = format_check_setup_output(raw);
+        assert!(formatted.contains("準備完了"));
+        assert!(formatted.contains("Windows=OK / Quest=OK / iOS=未導入"));
+        assert!(formatted.contains("VPM依存: OK"));
+        assert!(formatted.contains("unipeek（任意）: 利用可能 (PATH)"));
     }
 }

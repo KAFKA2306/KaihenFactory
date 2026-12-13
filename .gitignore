@@ -7,6 +7,10 @@
 !/docs/key-visual.webp
 !/AGENTS.md
 !/LICENSE
+!/design.config.json
+!/design/
+!/design/foundation.tokens.json
+!/build.rs
 !/mise.toml
 !/pyproject.toml
 !/uv.lock
