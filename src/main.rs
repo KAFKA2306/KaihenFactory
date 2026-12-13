@@ -347,7 +347,7 @@ struct Product {
     #[serde(default)]
     default_item_prefab: Option<PreviousPrefab>,
     #[serde(default)]
-    triggers_base_clothing_strip: bool,
+    triggers_base_clothing_strip: Option<bool>,
     #[serde(default)]
     strip_trigger_prefab_guids: Vec<String>,
     #[serde(default)]
@@ -575,6 +575,32 @@ enum CenterTab {
     Gallery,
     Proposals,
     Prefabs,
+}
+
+fn truncate_id_prefix(id: &str, max_chars: usize) -> String {
+    id.chars().take(max_chars).collect()
+}
+
+fn resolve_app_root(cwd: Option<PathBuf>, exe: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = cwd.as_ref().filter(|d| d.join("mise.toml").is_file()) {
+        return Ok(dir.clone());
+    }
+    if let Some(found) = exe.as_deref().and_then(|path| {
+        path.ancestors()
+            .skip(1)
+            .find(|dir| dir.join("mise.toml").is_file())
+            .map(Path::to_path_buf)
+    }) {
+        return Ok(found);
+    }
+    cwd.ok_or_else(|| "作業ディレクトリを特定できません。mise run open-app から起動してください。".into())
+}
+
+fn write_panic_report(root: &Path, summary: &str) {
+    let log_dir = root.join("logs");
+    if fs::create_dir_all(&log_dir).is_ok() {
+        let _ = fs::write(log_dir.join("last-gui-crash.log"), summary);
+    }
 }
 
 fn concise_status_line(raw: &str) -> String {
@@ -1433,7 +1459,9 @@ impl App {
         app.refresh_cached_flags();
         if !app.config_error && app.paths.iter().all(|p| !p.is_empty()) {
             // Display the last successful catalog while refreshing, but do not write a request until refresh succeeds.
-            let _ = app.load_catalog();
+            if app.load_catalog().is_ok() {
+                app.restore_last_avatar();
+            }
             if let Err(e) = app.refresh() {
                 app.status = e;
             }
@@ -1549,8 +1577,8 @@ impl App {
         if !self.restore_avatar {
             return;
         }
-        self.restore_avatar = false;
         if self.avatar.is_some() || !self.items.is_empty() {
+            self.restore_avatar = false;
             return;
         }
         if let Some((key, prefab)) = self
@@ -1565,6 +1593,11 @@ impl App {
                     .is_some_and(|product| default_listed_only(true, Some(product)));
             self.selections.insert(key.clone(), prefab);
             self.avatar = Some(key);
+            self.restore_avatar = false;
+            self.mod_base_loaded_guid = None;
+            self.sync_mod_base_for_current_avatar(true);
+        } else if self.ready {
+            self.restore_avatar = false;
         }
     }
 
@@ -2021,6 +2054,7 @@ impl App {
                     }
                 }
                 p.triggers_base_clothing_strip
+                    .unwrap_or_else(|| p.role() == "clothing")
             })
         })
     }
@@ -2099,8 +2133,8 @@ impl App {
         preserve_proposal_meta: bool,
         check_proposal_actionable: bool,
     ) -> Result<String, String> {
-        if !self.ready {
-            return Err("Refresh first".into());
+        if self.catalog.products.is_empty() {
+            return Err("カタログの読み込みを待っています".into());
         }
         if check_proposal_actionable && row["actionable_now"].as_bool() != Some(true) {
             return Err("この提案はBOOTHからの取得またはプロファイル準備が先に必要です".into());
@@ -2320,7 +2354,7 @@ impl App {
     }
 
     fn choose_known_combination(&mut self, ui: &mut egui::Ui) {
-        if !self.ready || !self.items.is_empty() {
+        if self.catalog.products.is_empty() || !self.items.is_empty() {
             return;
         }
         let Some(product) = self
@@ -3332,7 +3366,7 @@ impl eframe::App for App {
                             });
                         });
                     });
-                    if self.ready && self.avatar.is_some() {
+                    if self.avatar.is_some() {
                         ui.add_space(theme::SPACE_2);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(format!("Step 2 · 衣装・小物（{}件）", self.items.len())).strong());
@@ -3997,6 +4031,7 @@ impl eframe::App for App {
                                                 .small(),
                                             );
                                             if let Some(sel_id) = row["selection_id"].as_str().filter(|s| !s.is_empty()) {
+                                                let short_id = truncate_id_prefix(sel_id, 8);
                                                 let avatar_label = self
                                                     .catalog
                                                     .uploads
@@ -4004,8 +4039,8 @@ impl eframe::App for App {
                                                     .find(|u| u["selection_id"].as_str() == Some(sel_id))
                                                     .and_then(|u| u["avatar_name"].as_str())
                                                     .filter(|s| !s.is_empty())
-                                                    .map(|name| format!("{name} ({})", &sel_id[..sel_id.len().min(8)]))
-                                                    .unwrap_or_else(|| sel_id[..sel_id.len().min(8)].to_owned());
+                                                    .map(|name| format!("{name} ({short_id})"))
+                                                    .unwrap_or(short_id);
                                                 ui.label(
                                                     egui::RichText::new(avatar_label)
                                                         .small()
@@ -4342,7 +4377,7 @@ impl eframe::App for App {
                     .and_then(|key| self.catalog.products.iter().find(|p| &p.product_key == key))
                     .map(|product| product.listed_outfit_count)
                     .unwrap_or(0);
-                let listed_filter_available = self.ready
+                let listed_filter_available = !self.catalog.products.is_empty()
                     && self.catalog.compatibility_error.is_none()
                     && selected_avatar_id.is_some()
                     && listed_outfit_count > 0;
@@ -4439,9 +4474,9 @@ impl eframe::App for App {
                                             ui.label(egui::RichText::new(reason).small().color(theme::MUTED_FOREGROUND));
                                         }
                                         ui.add_space(2.0);
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             if ui.add_enabled(
-                                                self.ready && p.can_avatar(),
+                                                p.can_avatar(),
                                                 egui::Button::new("アバターに選ぶ").selected(is_av),
                                             )
                                             .on_hover_text("このアバターをStep 1に選ぶ")
@@ -4451,11 +4486,15 @@ impl eframe::App for App {
                                                 select_avatar = Some(p.product_key.clone());
                                             }
                                             if ui.add_enabled(
-                                                self.ready && ((is_item && p.can_remove_item()) || (!is_item && p.can_item() && !is_av)),
+                                                (is_item && p.can_remove_item()) || (!is_item && p.can_item() && !is_av),
                                                 egui::Button::new(if is_item { "衣装から外す" } else { "衣装に追加" }).selected(is_item),
                                             )
                                             .on_hover_text("今回のコーデに衣装を追加・解除します")
-                                            .on_disabled_hover_text(p.selection_block_reason.as_deref().unwrap_or("衣装・小物として追加できません"))
+                                            .on_disabled_hover_text(if is_av {
+                                                "アバターとして選択中です"
+                                            } else {
+                                                p.selection_block_reason.as_deref().unwrap_or("衣装・小物として追加できません")
+                                            })
                                             .clicked()
                                             {
                                                 toggle_item = Some(p.product_key.clone());
@@ -4525,6 +4564,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             let busy = self.child.is_some() || self.retry_at.is_some();
             let idle = self.ready && !busy;
+            let has_catalog = !self.catalog.products.is_empty();
             let active_proposals: Vec<Value> = self
                 .catalog
                 .proposals
@@ -4655,7 +4695,7 @@ impl eframe::App for App {
                                     });
                                     ui.add_space(theme::SPACE_1);
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.add_enabled(idle && found_req.is_some(), egui::Button::new("このコーデで再編集"))
+                                        if ui.add_enabled(has_catalog && found_req.is_some(), egui::Button::new("このコーデで再編集"))
                                             .on_hover_text("この予約を左の「コーデ構成」へ読み込みます。保存すると元の未完了予約を置き換えます。")
                                             .clicked()
                                         {
@@ -4818,7 +4858,7 @@ impl eframe::App for App {
                                                 approve_visual_requested = Some(id.to_owned());
                                             }
                                         }
-                                        if ui.add_enabled(idle && found_req.is_some(), egui::Button::new("このコーデで再編集"))
+                                        if ui.add_enabled(has_catalog && found_req.is_some(), egui::Button::new("このコーデで再編集"))
                                             .on_hover_text("このコーデを左の「コーデ構成」へ読み込みます。")
                                             .on_disabled_hover_text("対応する保存済み設定がある場合に読み込めます。")
                                             .clicked()
@@ -4942,7 +4982,7 @@ impl eframe::App for App {
                                                 self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(id))
                                             });
                                             ui.horizontal_wrapped(|ui| {
-                                                if ui.add_enabled(idle && found_req.is_some(), egui::Button::new("このコーデで再編集")).clicked() {
+                                                if ui.add_enabled(has_catalog && found_req.is_some(), egui::Button::new("このコーデで再編集")).clicked() {
                                                     if let Some(req) = found_req {
                                                         load_request_row = Some((req.clone(), row_state.clone()));
                                                     }
@@ -5037,7 +5077,7 @@ impl eframe::App for App {
                                     Err(e) => self.status = e,
                                 }
                             }
-                            if ui.add_enabled(idle && selected_actionable, theme::primary_button("コーデへ読み込む"))
+                            if ui.add_enabled(has_catalog && selected_actionable, theme::primary_button("コーデへ読み込む"))
                                 .on_disabled_hover_text("提案カードを選ぶと左の「コーデ構成」へ読み込めます。")
                                 .clicked()
                             {
@@ -5225,7 +5265,7 @@ impl eframe::App for App {
                                                     let needs_choice = card.tier == "convertible" && card.conversion.is_none();
                                                     let btn_label = if is_selected { "コーデに追加済" } else { "衣装に追加" };
                                                     if ui.add_enabled(
-                                                        idle && !is_selected && !needs_choice,
+                                                        has_catalog && !is_selected && !needs_choice,
                                                         egui::Button::new(btn_label),
                                                     )
                                                     .on_hover_text(if card.evidence.is_empty() { "コーデに追加" } else { card.evidence.as_str() })
@@ -5234,7 +5274,7 @@ impl eframe::App for App {
                                                     } else if needs_choice {
                                                         "変換候補が複数あるため、クローゼットから追加して適用方式・詳細で選んでください"
                                                     } else {
-                                                        "同期完了後に追加できます"
+                                                        "カタログ読込後に追加できます"
                                                     })
                                                     .clicked()
                                                     {
@@ -5254,6 +5294,21 @@ impl eframe::App for App {
                                     self.item_fits.insert(chosen.key.clone(), fit.clone());
                                 } else {
                                     self.item_fits.remove(&chosen.key);
+                                    if let Some(default_pf) = self
+                                        .catalog
+                                        .products
+                                        .iter()
+                                        .find(|p| p.product_key == chosen.key)
+                                        .and_then(|p| {
+                                            p.default_item_prefab
+                                                .as_ref()
+                                                .or(p.previous_item.as_ref())
+                                                .or(p.single_prefab.as_ref())
+                                        })
+                                        .cloned()
+                                    {
+                                        self.selections.insert(chosen.key.clone(), SelectedPrefab::from(&default_pf));
+                                    }
                                 }
                                 self.compatible = false;
                             }
@@ -5353,7 +5408,7 @@ impl eframe::App for App {
                             );
                         }
                         ui.add_space(theme::SPACE_1);
-                        ui.add_enabled_ui(idle, |ui| {
+                        ui.add_enabled_ui(has_catalog, |ui| {
                             if let Some(key) = self.avatar.clone() {
                                 self.choose_package_prefab(ui, &key, true);
                             }
@@ -5408,16 +5463,40 @@ fn install_japanese_font(ctx: &egui::Context) -> bool {
 }
 
 fn main() -> eframe::Result<()> {
-    let root = std::env::current_dir().expect("miseから起動してください");
+    let root = resolve_app_root(std::env::current_dir().ok(), std::env::current_exe().ok())
+        .unwrap_or_else(|msg| {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        });
+    let panic_root = root.clone();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "KaihenFactory {} GUI panic\n{info}\n\nBacktrace:\n{bt}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        write_panic_report(&panic_root, &report);
+        prev_hook(info);
+    }));
     let lock_dir = root.join(".kaihenfactory");
-    fs::create_dir_all(&lock_dir).expect("GUIロックの保存先を作成できません");
-    let _gui_lock = fs::OpenOptions::new()
+    if let Err(e) = fs::create_dir_all(&lock_dir) {
+        eprintln!("GUIロックの保存先を作成できません: {e}");
+        std::process::exit(1);
+    }
+    let _gui_lock = match fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(lock_dir.join("gui.lock"))
-        .expect("GUIロックを開けません");
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("GUIロックを開けません: {e}");
+            std::process::exit(1);
+        }
+    };
     match _gui_lock.try_lock() {
         Ok(()) => (),
         Err(fs::TryLockError::WouldBlock) => {
@@ -5500,7 +5579,7 @@ mod tests {
             single_prefab: None,
             default_avatar_prefab: None,
             default_item_prefab: None,
-            triggers_base_clothing_strip: role == "clothing",
+            triggers_base_clothing_strip: Some(role == "clothing"),
             strip_trigger_prefab_guids: if role == "clothing" { vec!["b".repeat(32)] } else { vec![] },
             known_combinations: None,
             listed_avatar_product_ids: listed.into_iter().map(str::to_owned).collect(),
@@ -5877,7 +5956,7 @@ mod tests {
         fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
         let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
         let mut prop_item = sample_product("local:b10", "Mixed Item", "item", Some("10"), vec![]);
-        prop_item.triggers_base_clothing_strip = true;
+        prop_item.triggers_base_clothing_strip = Some(true);
         prop_item.strip_trigger_prefab_guids = vec!["1".repeat(32)];
         let hair = sample_product("local:b11", "Hair", "hair", Some("11"), vec![]);
         app.catalog.products = vec![prop_item, hair];
@@ -5891,5 +5970,137 @@ mod tests {
 
         app.selections.insert("local:b10".into(), SelectedPrefab { guid: "1".repeat(32), package: None });
         assert!(app.has_clothing_item_selected());
+    }
+
+    #[test]
+    fn legacy_catalog_deserializes_and_allows_draft_selection_while_syncing() {
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        // Pre-b364ed0 catalog.json omitting default_avatar_prefab / triggers_base_clothing_strip / strip_trigger_prefab_guids.
+        let legacy_catalog = json!({
+            "products": [
+                {
+                    "product_key": "local:b1",
+                    "name": "Legacy Avatar",
+                    "product_id": "1001",
+                    "product_type": "3Dキャラクター",
+                    "selection_role": "avatar",
+                    "selection_action": "select_avatar",
+                    "can_select_avatar": true,
+                    "can_add_item": false,
+                    "can_remove_item": true,
+                    "is_selectable": true,
+                    "selection_block_reason": null,
+                    "selection_status": "選択可",
+                    "card_subtitle": "アバター",
+                    "selectable_prefab_count": 1,
+                    "listed_outfit_count": 1,
+                    "image_uri": null,
+                    "package_count": 1,
+                    "packages": [{
+                        "source": "b1/av.unitypackage",
+                        "sha256": "a".repeat(64),
+                        "prefabs": [{"guid": "1".repeat(32), "path": "Assets/Av.prefab"}],
+                        "inspection_error": null
+                    }],
+                    "last_avatar": {"guid": "1".repeat(32), "source": "b1/av.unitypackage", "sha256": "a".repeat(64)},
+                    "listed_avatar_product_ids": []
+                },
+                {
+                    "product_key": "local:b2",
+                    "name": "Legacy Dress",
+                    "product_id": "2001",
+                    "product_type": "3D衣装",
+                    "selection_role": "clothing",
+                    "selection_action": "toggle_item",
+                    "can_select_avatar": false,
+                    "can_add_item": true,
+                    "can_remove_item": true,
+                    "is_selectable": true,
+                    "selection_block_reason": null,
+                    "selection_status": "選択可",
+                    "card_subtitle": "衣装・靴",
+                    "selectable_prefab_count": 1,
+                    "listed_outfit_count": 0,
+                    "image_uri": null,
+                    "package_count": 1,
+                    "packages": [{
+                        "source": "b2/dress.unitypackage",
+                        "sha256": "c".repeat(64),
+                        "prefabs": [{"guid": "2".repeat(32), "path": "Assets/Dress.prefab"}],
+                        "inspection_error": null
+                    }],
+                    "listed_avatar_product_ids": ["1001"]
+                }
+            ]
+        });
+        fs::write(
+            proj.join("Library/KaihenFactory/catalog.json"),
+            legacy_catalog.to_string(),
+        )
+        .unwrap();
+
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        app.load_catalog().unwrap();
+        app.restore_last_avatar();
+        assert!(!app.ready);
+        assert_eq!(app.avatar.as_deref(), Some("local:b1"));
+
+        // In-memory draft selection & restore work while ready == false (refresh-catalog running).
+        app.items.push("local:b2".into());
+        assert!(app.has_clothing_item_selected());
+        let proposal = json!({
+            "selection_id": "33333333-4444-5555-6666-777777777777",
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "b1/av.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "2".repeat(32),
+                "package": {"source": "b2/dress.unitypackage", "sha256": "c".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "actionable_now": true,
+            "origin": "scheduled"
+        });
+        assert!(app.apply_proposal(&proposal).is_ok());
+
+        // Disk writes still fail closed until refresh-catalog confirms ready == true.
+        assert!(app.save_selection().is_err());
+        assert_eq!(app.selection_source(), None);
+    }
+
+    #[test]
+    fn startup_helpers_handle_multibyte_ids_exe_root_and_panic_log() {
+        assert_eq!(truncate_id_prefix("日本語の長いID文字列", 8), "日本語の長いID");
+        assert_eq!(truncate_id_prefix("abcdef123456", 8), "abcdef12");
+
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("mise.toml"), "[tools]\n").unwrap();
+        let fake_exe = repo.path().join("target/release/kaihenfactory.exe");
+        fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_app_root(Some(unrelated.path().to_path_buf()), Some(fake_exe)).unwrap(),
+            repo.path()
+        );
+
+        write_panic_report(repo.path(), "synthetic panic report");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("logs/last-gui-crash.log")).unwrap(),
+            "synthetic panic report"
+        );
     }
 }
