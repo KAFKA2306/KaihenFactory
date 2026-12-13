@@ -802,6 +802,111 @@ def load_mod_base_override_rows(unity):
     return rows
 
 
+def combination_rule_id(avatar_product_key="", avatar_prefab_guid="", item_product_key="", item_prefab_guid=""):
+    av = str(avatar_prefab_guid or "").strip().lower() or str(avatar_product_key or "").strip().lower()
+    it = str(item_prefab_guid or "").strip().lower() or str(item_product_key or "").strip().lower()
+    return f"{av}__{it}"
+
+
+def _validate_optional_target_paths(raw, field_name="target_paths"):
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError(f"{field_name} must be a list or null")
+    out = []
+    seen = set()
+    for v in raw:
+        cleaned = _validate_target_path(v)
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def _normalize_combination_rule_entry(entry, fallback_rule_id=""):
+    import math
+
+    if not isinstance(entry, dict):
+        raise ValueError("Combination rule entry must be a JSON object")
+    av_pk = str(entry.get("avatar_product_key") or "").strip()
+    av_guid = str(entry.get("avatar_prefab_guid") or "").strip().lower()
+    it_pk = str(entry.get("item_product_key") or "").strip()
+    it_guid = str(entry.get("item_prefab_guid") or "").strip().lower()
+    if av_guid and not re.fullmatch(r"[0-9a-f]{32}", av_guid):
+        raise ValueError(f"Invalid avatar_prefab_guid in combination rule: {av_guid!r}")
+    if it_guid and not re.fullmatch(r"[0-9a-f]{32}", it_guid):
+        raise ValueError(f"Invalid item_prefab_guid in combination rule: {it_guid!r}")
+    if not (av_pk or av_guid) or not (it_pk or it_guid):
+        raise ValueError("Combination rule requires avatar and item identifiers")
+
+    raw_strip = entry.get("strip_base_clothing")
+    if raw_strip is not None and not isinstance(raw_strip, bool):
+        raise ValueError("strip_base_clothing in combination rule must be a boolean or null")
+
+    raw_offset = entry.get("floor_adjust_offset")
+    floor_offset = None
+    if raw_offset is not None:
+        if isinstance(raw_offset, bool) or not isinstance(raw_offset, (int, float)) or not math.isfinite(raw_offset) or abs(raw_offset) > 2.0:
+            raise ValueError("floor_adjust_offset in combination rule must be finite in [-2.0, 2.0]")
+        floor_offset = float(raw_offset)
+
+    source_raw = str(entry.get("source") or "user_saved").strip().lower()
+    source = "history_promoted" if source_raw == "history_promoted" else "user_saved"
+    rid = str(entry.get("rule_id") or fallback_rule_id or "").strip()
+    if not rid:
+        rid = combination_rule_id(av_pk, av_guid, it_pk, it_guid)
+
+    return {
+        "rule_id": rid,
+        "avatar_product_key": av_pk,
+        "avatar_prefab_guid": av_guid,
+        "item_product_key": it_pk,
+        "item_prefab_guid": it_guid,
+        "strip_base_clothing": raw_strip,
+        "mod_base_remove_objects": _validate_optional_target_paths(entry.get("mod_base_remove_objects"), "mod_base_remove_objects"),
+        "mod_base_keep_objects": _validate_optional_target_paths(entry.get("mod_base_keep_objects"), "mod_base_keep_objects"),
+        "remove_objects": _validate_optional_target_paths(entry.get("remove_objects"), "remove_objects"),
+        "item_remove_objects": _validate_optional_target_paths(entry.get("item_remove_objects"), "item_remove_objects"),
+        "overrides": _validate_overrides(entry.get("overrides")),
+        "floor_adjust_offset": floor_offset,
+        "note": str(entry.get("note") or ""),
+        "source": source,
+        "updated_at": str(entry.get("updated_at") or ""),
+    }
+
+
+def load_combination_rule_rows(unity):
+    """Read declarative avatar x item combination rules from .kaihenfactory/combination_rules.json."""
+    path = safe(unity, ".kaihenfactory/combination_rules.json")
+    if not path.is_file():
+        return []
+    raw = read_json(path)
+    entries = []
+    if isinstance(raw, dict):
+        if isinstance(raw.get("rules"), list):
+            for entry in raw["rules"]:
+                entries.append(("", entry))
+        else:
+            for key in sorted(raw):
+                entries.append((str(key), raw[key]))
+    elif isinstance(raw, list):
+        for entry in raw:
+            entries.append(("", entry))
+    else:
+        raise ValueError("combination_rules.json must be a JSON object or list")
+
+    rows = []
+    seen_ids = set()
+    for fallback_id, entry in entries:
+        normalized = _normalize_combination_rule_entry(entry, fallback_rule_id=fallback_id)
+        if normalized["rule_id"] in seen_ids:
+            continue
+        seen_ids.add(normalized["rule_id"])
+        rows.append(normalized)
+    rows.sort(key=lambda r: r["rule_id"])
+    return rows
+
+
 BOOTHITEMMANAGER_MANIFEST_URL = "https://boothitemmanager.pages.dev/api/v1/manifest.json"
 BOOTHITEMMANAGER_HOST = "boothitemmanager.pages.dev"
 BOOTHITEMMANAGER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) KaihenFactory/0.1"
@@ -1920,6 +2025,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                 extract("results", current_results(unity, local / "results")),
                 extract("events", current_events(unity, local / "events")),
                 extract("mod_base_overrides", load_mod_base_override_rows(unity)),
+                extract("combination_rules", load_combination_rule_rows(unity)),
             ], req_rows
 
         # A create-avatar invocation uses one public snapshot for planning and publication.
@@ -2055,6 +2161,12 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     recommended_remove_objects, recommended_keep_objects, nodes
                     from main.mart_avatar_mod_bases
                     order by avatar_product_key, is_mod_base_variant desc, prefab_path"""),
+                ("combination_rules", """select rule_id, avatar_product_key, avatar_prefab_guid,
+                    item_product_key, item_prefab_guid, strip_base_clothing,
+                    mod_base_remove_objects, mod_base_keep_objects, remove_objects, item_remove_objects,
+                    overrides, floor_adjust_offset, note, source, updated_at, specificity_rank
+                    from main.mart_combination_rules
+                    order by specificity_rank desc, (source = 'user_saved') desc, updated_at desc, rule_id asc"""),
                 ("mochifitter_free_targets", """select profile_id, avatar_product_id, avatar_product_key,
                     avatar_name, avatar_name_key, profile_version,
                     download_product_id, download_url, download_host, url_kind,
@@ -2485,7 +2597,390 @@ def _norm_char_key(value):
     return re.sub(r"[^a-z0-9]+", "", value.lower())
 
 
-def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
+_CAMEL_SPLIT_RE = re.compile(r"([a-z])([A-Z])")
+_HELPER_NODE_RE = re.compile(r"(^|[^a-z0-9])(helper|gizmo|collider|proxy|anchor|dummy|shadow|particle|fx)([^a-z0-9]|$)")
+_HAIR_NODE_RE = re.compile(r"(^|[^a-z0-9])(hair|hairs|ahoge|bang|bangs|twintail|ponytail|sidetail)([^a-z0-9]|$)|髪")
+_HAIR_EXCLUDE_RE = re.compile(r"(^|[^a-z0-9])(kemomimi|mimi|ear|ears|humanear|horn|horns|tail|sippo|shippo)([^a-z0-9]|$)|耳|角|尻尾|しっぽ")
+_HEADWEAR_ITEM_RE = re.compile(r"(^|[^a-z0-9])(hat|cap|beret|hood|headband|headphones|headwear)([^a-z0-9]|$)|帽子|ベレー|フード|ヘッドホン")
+_HEADWEAR_CONFLICT_NODE_RE = re.compile(
+    r"(^|[^a-z0-9])(horn|horns|hair_ribbon|hairribbon|head_ribbon|kamikazari|cloth_hat|hat|cap|beret|headband|headwear)([^a-z0-9]|$)|horn|hair_ribbon|cloth_hat|角|髪飾り|帽子"
+)
+_FOOTWEAR_ITEM_RE = re.compile(r"(^|[^a-z0-9])(shoe|shoes|boot|boots|heel|heels|sneaker|sneakers)([^a-z0-9]|$)|靴(?!下)|ブーツ")
+_FOOTWEAR_NODE_RE = re.compile(
+    r"(^|[^a-z0-9])(cloth_shoes|shoe|shoes|boot|boots|sandal|sandals|heel|heels|sneaker|sneakers|sock|socks|sox|stocking|stockings)([^a-z0-9]|$)|cloth_shoes|靴|ブーツ"
+)
+
+
+def _camel_tokens(text):
+    return _CAMEL_SPLIT_RE.sub(r"\1 \2", str(text or "")).lower()
+
+
+def _combination_rule_specificity(rule):
+    av_guid = str(rule.get("avatar_prefab_guid") or "").strip().lower()
+    av_pk = str(rule.get("avatar_product_key") or "").strip()
+    it_guid = str(rule.get("item_prefab_guid") or "").strip().lower()
+    it_pk = str(rule.get("item_product_key") or "").strip()
+    if av_guid and it_guid:
+        return 4
+    if not av_guid and av_pk and it_guid:
+        return 3
+    if av_guid and not it_guid and it_pk:
+        return 2
+    if not av_guid and av_pk and not it_guid and it_pk:
+        return 1
+    return 0
+
+
+def _combination_rule_matches_pair(rule, av_pk, av_guid, it_pk, it_guid):
+    r_av_pk = str(rule.get("avatar_product_key") or "").strip()
+    r_av_guid = str(rule.get("avatar_prefab_guid") or "").strip().lower()
+    r_it_pk = str(rule.get("item_product_key") or "").strip()
+    r_it_guid = str(rule.get("item_prefab_guid") or "").strip().lower()
+    if not (r_av_pk or r_av_guid) or not (r_it_pk or r_it_guid):
+        return False
+    if r_av_guid and r_av_guid != av_guid:
+        return False
+    if r_av_pk and r_av_pk != av_pk:
+        return False
+    if r_it_guid and r_it_guid != it_guid:
+        return False
+    if r_it_pk and r_it_pk != it_pk:
+        return False
+    return True
+
+
+def _override_identity_key(ov):
+    kind = str(ov.get("kind") or "")
+    tp = str(ov.get("target_path") or "").strip().lower()
+    nm = "" if kind == "toggle" else str(ov.get("name") or "").strip()
+    return (kind, tp, nm)
+
+
+def _item_triggers_base_clothing_strip(item, item_meta):
+    if not isinstance(item_meta, dict):
+        return None
+    if item_meta.get("inspected") is True and item_meta.get("has_skinned_mesh") is False:
+        return False
+    role = str(item_meta.get("selection_role") or "").strip().lower()
+    if role in ("avatar", "hair", "accessory", "tool", "excluded"):
+        return False
+    if str(item_meta.get("product_type") or "").strip() == "3D靴":
+        return False
+    trigger_guids = {
+        str(g).strip().lower()
+        for g in (item_meta.get("strip_trigger_prefab_guids") or ())
+        if isinstance(g, str) and g.strip()
+    }
+    it_guid = str((item or {}).get("prefab_guid") or item_meta.get("prefab_guid") or "").strip().lower()
+    if trigger_guids:
+        return bool(it_guid and it_guid in trigger_guids)
+    if "triggers_base_clothing_strip" in item_meta and item_meta["triggers_base_clothing_strip"] is not None:
+        return bool(item_meta["triggers_base_clothing_strip"])
+    return role == "clothing"
+
+
+def _item_text_blob(item_meta):
+    if not isinstance(item_meta, dict):
+        return ""
+    parts = [
+        str(item_meta.get("name") or ""),
+        str(item_meta.get("product_type") or ""),
+        str(item_meta.get("prefab_path") or ""),
+    ]
+    for node in item_meta.get("renderer_nodes") or ():
+        if isinstance(node, dict):
+            parts.append(str(node.get("path") or ""))
+            parts.append(str(node.get("name") or ""))
+    return _camel_tokens(" ".join(parts))
+
+
+def resolve_combination_adjustments(
+    row,
+    *,
+    mod_base_plan=None,
+    combination_rules=None,
+    avatar_meta=None,
+    items_meta=None,
+):
+    """Deterministically resolve 0-token combination rules and structural mesh/toggle adjustments."""
+    import math
+
+    items = row.get("items") or []
+    av_pk = str(row.get("avatar_product_key") or "").strip()
+    av_guid = str(row.get("avatar_prefab_guid") or "").strip().lower()
+
+    base_removes_raw = row.get("remove_objects") or []
+    if not isinstance(base_removes_raw, list):
+        raise ValueError("remove_objects must be a list")
+    explicit_base_removes = [_validate_target_path(t) for t in base_removes_raw]
+
+    explicit_item_removals = []
+    for idx, item in enumerate(items):
+        rem = item.get("remove_objects") or []
+        if not isinstance(rem, list):
+            raise ValueError("item remove_objects must be a list")
+        for t in rem:
+            explicit_item_removals.append({"item_index": idx, "target": _validate_target_path(t)})
+
+    explicit_overrides = _validate_overrides(row.get("overrides"))
+
+    raw_offset = row.get("floor_adjust_offset")
+    explicit_floor_offset = None
+    if raw_offset is not None:
+        if isinstance(raw_offset, bool) or not isinstance(raw_offset, (int, float)) or not math.isfinite(raw_offset) or abs(raw_offset) > 2.0:
+            raise ValueError("floor_adjust_offset must be a finite number in [-2.0, 2.0]")
+        explicit_floor_offset = float(raw_offset)
+
+    explicit_strip = None
+    if "strip_base_clothing" in row and row.get("strip_base_clothing") is not None:
+        if not isinstance(row.get("strip_base_clothing"), bool):
+            raise ValueError("strip_base_clothing must be a boolean")
+        explicit_strip = row["strip_base_clothing"]
+
+    explicit_mb_rem = None
+    if "mod_base_remove_objects" in row and row.get("mod_base_remove_objects") is not None:
+        raw_mb_rem = row["mod_base_remove_objects"]
+        if not isinstance(raw_mb_rem, list):
+            raise ValueError("mod_base_remove_objects must be a list")
+        explicit_mb_rem = [_validate_target_path(t) for t in raw_mb_rem]
+
+    explicit_mb_keep = None
+    if "mod_base_keep_objects" in row and row.get("mod_base_keep_objects") is not None:
+        raw_mb_keep = row["mod_base_keep_objects"]
+        if not isinstance(raw_mb_keep, list):
+            raise ValueError("mod_base_keep_objects must be a list")
+        explicit_mb_keep = [_validate_target_path(t) for t in raw_mb_keep]
+
+    # 1. Match and merge saved / history-promoted combination rules in ascending specificity order.
+    rule_strip = None
+    rule_mb_rem = []
+    rule_mb_keep = []
+    rule_base_rem = []
+    rule_item_removals = []
+    rule_overrides_by_key = {}
+    rule_floor_offset = None
+    combination_rule_hits = []
+    seen_hit_ids = set()
+
+    if combination_rules and items:
+        matched_entries = []
+        for idx, item in enumerate(items):
+            it_pk = str(item.get("product_key") or "").strip()
+            it_guid = str(item.get("prefab_guid") or "").strip().lower()
+            for rule in combination_rules:
+                if not isinstance(rule, dict):
+                    continue
+                if not _combination_rule_matches_pair(rule, av_pk, av_guid, it_pk, it_guid):
+                    continue
+                spec = _combination_rule_specificity(rule)
+                src = str(rule.get("source") or "user_saved").strip().lower()
+                src_rank = 1 if src == "user_saved" else 0
+                updated = str(rule.get("updated_at") or "")
+                rid = str(rule.get("rule_id") or "")
+                matched_entries.append(((spec, src_rank, updated, rid, idx), idx, spec, src, rule))
+        matched_entries.sort(key=lambda e: e[0])
+        for _, idx, spec, src, rule in matched_entries:
+            rid = str(rule.get("rule_id") or combination_rule_id(
+                rule.get("avatar_product_key"),
+                rule.get("avatar_prefab_guid"),
+                rule.get("item_product_key"),
+                rule.get("item_prefab_guid"),
+            ))
+            hit_label = f"{rid} ({src}, spec={spec})"
+            if hit_label not in seen_hit_ids:
+                seen_hit_ids.add(hit_label)
+                combination_rule_hits.append(hit_label)
+            if isinstance(rule.get("strip_base_clothing"), bool):
+                rule_strip = rule["strip_base_clothing"]
+            for path in (rule.get("mod_base_remove_objects") or ()):
+                cleaned = _validate_target_path(path)
+                if cleaned not in rule_mb_rem:
+                    rule_mb_rem.append(cleaned)
+            for path in (rule.get("mod_base_keep_objects") or ()):
+                cleaned = _validate_target_path(path)
+                if cleaned not in rule_mb_keep:
+                    rule_mb_keep.append(cleaned)
+            for path in (rule.get("remove_objects") or ()):
+                cleaned = _validate_target_path(path)
+                if cleaned not in rule_base_rem:
+                    rule_base_rem.append(cleaned)
+            for path in (rule.get("item_remove_objects") or ()):
+                cleaned = _validate_target_path(path)
+                pair = {"item_index": idx, "target": cleaned}
+                if pair not in rule_item_removals:
+                    rule_item_removals.append(pair)
+            for ov in _validate_overrides(rule.get("overrides")):
+                rule_overrides_by_key[_override_identity_key(ov)] = ov
+            raw_r_off = rule.get("floor_adjust_offset")
+            if raw_r_off is not None and not isinstance(raw_r_off, bool) and isinstance(raw_r_off, (int, float)) and math.isfinite(raw_r_off) and abs(raw_r_off) <= 2.0:
+                rule_floor_offset = float(raw_r_off)
+
+    # 2. Prop / Non-Skinned Attachment Guard & strip_base_clothing resolution.
+    auto_adjustments = []
+    any_clothing_trigger = None
+    if items and items_meta:
+        trigger_flags = [
+            _item_triggers_base_clothing_strip(item, im)
+            for item, im in zip(items, items_meta)
+        ]
+        known_flags = [f for f in trigger_flags if f is not None]
+        if known_flags:
+            any_clothing_trigger = any(known_flags)
+
+    if explicit_strip is not None:
+        strip_base_clothing = explicit_strip
+    elif rule_strip is not None:
+        strip_base_clothing = rule_strip
+    elif any_clothing_trigger is False:
+        strip_base_clothing = False
+        auto_adjustments.append("prop_guard: preserve base clothing (no clothing trigger)")
+    elif mod_base_plan is not None:
+        strip_base_clothing = bool(mod_base_plan.get("strip_base_clothing"))
+    else:
+        strip_base_clothing = False
+
+    if explicit_mb_keep is not None:
+        mod_base_keeps = list(dict.fromkeys(explicit_mb_keep))
+    else:
+        plan_keeps = (
+            [_validate_target_path(t) for t in (mod_base_plan.get("keep_objects") or [])]
+            if (strip_base_clothing and mod_base_plan is not None)
+            else []
+        )
+        mod_base_keeps = list(dict.fromkeys([*plan_keeps, *rule_mb_keep]))
+
+    if explicit_mb_rem is not None:
+        mod_base_removes = list(dict.fromkeys(explicit_mb_rem))
+    elif strip_base_clothing:
+        plan_rems = (
+            [_validate_target_path(t) for t in (mod_base_plan.get("remove_objects") or [])]
+            if mod_base_plan is not None
+            else []
+        )
+        mod_base_removes = list(dict.fromkeys([*plan_rems, *rule_mb_rem]))
+    else:
+        mod_base_removes = []
+
+    keep_set = set(mod_base_keeps)
+    keep_set_low = {k.lower() for k in keep_set}
+
+    # 3. Zero-token structural combination rules from local prefab inspection metadata.
+    auto_overrides_by_key = {}
+    protected_toggle_paths = {
+        ov["target_path"].lower()
+        for ov in (*rule_overrides_by_key.values(), *explicit_overrides)
+        if ov.get("kind") == "toggle" and ov.get("target_path")
+    }
+
+    avatar_nodes = []
+    if isinstance(avatar_meta, dict):
+        for node in avatar_meta.get("renderer_nodes") or ():
+            if not isinstance(node, dict):
+                continue
+            if node.get("active") is False:
+                continue
+            rtype = str(node.get("renderer_type") or "")
+            if rtype in ("ParticleSystemRenderer", "TrailRenderer", "LineRenderer"):
+                continue
+            raw_path = str(node.get("path") or node.get("name") or "").strip()
+            if not raw_path:
+                continue
+            try:
+                norm_path = _validate_target_path(raw_path)
+            except ValueError:
+                continue
+            txt = _camel_tokens(f"{norm_path} {node.get('name') or ''}")
+            if _HELPER_NODE_RE.search(txt):
+                continue
+            avatar_nodes.append((norm_path, txt))
+
+    def _auto_disable_avatar_node(node_path, reason_tag):
+        leaf = node_path.rsplit("/", 1)[-1]
+        if node_path in keep_set or node_path.lower() in keep_set_low or leaf.lower() in keep_set_low:
+            return
+        if node_path.lower() in protected_toggle_paths:
+            return
+        key = ("toggle", node_path.lower(), "")
+        if key not in auto_overrides_by_key:
+            auto_overrides_by_key[key] = {
+                "kind": "toggle",
+                "target_path": node_path,
+                "name": "",
+                "value": 0.0,
+                "enabled": False,
+                "rgba": [],
+            }
+        if strip_base_clothing and node_path not in mod_base_removes:
+            mod_base_removes.append(node_path)
+        summary = f"{reason_tag}: disable {node_path}"
+        if summary not in auto_adjustments:
+            auto_adjustments.append(summary)
+
+    if avatar_nodes and items_meta:
+        has_hair_item = any(
+            isinstance(im, dict)
+            and (str(im.get("selection_role") or "").lower() == "hair" or str(im.get("product_type") or "") == "3D髪型")
+            for im in items_meta
+        )
+        has_headwear_item = any(
+            isinstance(im, dict) and bool(_HEADWEAR_ITEM_RE.search(_item_text_blob(im)))
+            for im in items_meta
+        )
+        has_footwear_item = any(
+            isinstance(im, dict)
+            and (
+                str(im.get("product_type") or "") == "3D靴"
+                or bool(_FOOTWEAR_ITEM_RE.search(_item_text_blob(im)))
+            )
+            for im in items_meta
+        )
+        for node_path, txt in avatar_nodes:
+            if has_hair_item and _HAIR_NODE_RE.search(txt) and not _HAIR_EXCLUDE_RE.search(txt):
+                _auto_disable_avatar_node(node_path, "hair_swap")
+            if has_headwear_item and _HEADWEAR_CONFLICT_NODE_RE.search(txt):
+                _auto_disable_avatar_node(node_path, "headwear_conflict")
+            if has_footwear_item and _FOOTWEAR_NODE_RE.search(txt):
+                _auto_disable_avatar_node(node_path, "footwear_swap")
+
+    if not strip_base_clothing:
+        mod_base_removes = []
+    mod_base_removes = [t for t in mod_base_removes if t not in keep_set]
+
+    merged_base_removes = list(dict.fromkeys([*rule_base_rem, *explicit_base_removes]))
+
+    merged_item_removals = []
+    seen_item_rem = set()
+    for entry in (*rule_item_removals, *explicit_item_removals):
+        pair = (entry["item_index"], entry["target"])
+        if pair not in seen_item_rem:
+            seen_item_rem.add(pair)
+            merged_item_removals.append(entry)
+
+    # Merge overrides: auto < rule < explicit row (explicit always wins).
+    merged_overrides_by_key = dict(auto_overrides_by_key)
+    merged_overrides_by_key.update(rule_overrides_by_key)
+    for ov in explicit_overrides:
+        merged_overrides_by_key[_override_identity_key(ov)] = ov
+    merged_overrides = list(merged_overrides_by_key.values())
+
+    final_floor_offset = explicit_floor_offset if explicit_floor_offset is not None else rule_floor_offset
+    has_floor_offset = final_floor_offset is not None
+
+    return {
+        "strip_base_clothing": strip_base_clothing,
+        "mod_base_remove_objects": mod_base_removes,
+        "mod_base_keep_objects": mod_base_keeps,
+        "remove_objects": merged_base_removes,
+        "item_removals": merged_item_removals,
+        "overrides": merged_overrides,
+        "has_floor_adjust_offset": has_floor_offset,
+        "floor_adjust_offset": float(final_floor_offset) if has_floor_offset else 0.0,
+        "combination_rule_hits": combination_rule_hits,
+        "auto_combination_adjustments": auto_adjustments,
+    }
+
+
+def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_context=None):
     import math
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
@@ -2593,65 +3088,19 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
         or any(not guid(i.get("prefab_guid")) for i in items)):
         raise ValueError("Invalid request fields or unsupported upload mode/visibility")
 
-    base_removes_raw = row.get("remove_objects") or []
-    if not isinstance(base_removes_raw, list):
-        raise ValueError("remove_objects must be a list")
-    base_removes = [_validate_target_path(t) for t in base_removes_raw]
-
-    item_removals = []
     item_attach_targets = []
-    for idx, item in enumerate(items):
-        rem = item.get("remove_objects") or []
-        if not isinstance(rem, list):
-            raise ValueError("item remove_objects must be a list")
-        for t in rem:
-            item_removals.append({"item_index": idx, "target": _validate_target_path(t)})
+    for item in items:
         attach = item.get("attach_target")
         item_attach_targets.append(_validate_target_path(attach, allow_empty=True) if attach else "")
 
-    overrides = _validate_overrides(row.get("overrides"))
-
-    raw_offset = row.get("floor_adjust_offset")
-    has_floor_offset = raw_offset is not None
-    floor_offset = 0.0
-    if has_floor_offset:
-        if isinstance(raw_offset, bool) or not isinstance(raw_offset, (int, float)) or not math.isfinite(raw_offset) or abs(raw_offset) > 2.0:
-            raise ValueError("floor_adjust_offset must be a finite number in [-2.0, 2.0]")
-        floor_offset = float(raw_offset)
-
-    if "strip_base_clothing" in row and row.get("strip_base_clothing") is not None:
-        if not isinstance(row.get("strip_base_clothing"), bool):
-            raise ValueError("strip_base_clothing must be a boolean")
-        strip_base_clothing = row["strip_base_clothing"]
-    elif mod_base_plan is not None:
-        strip_base_clothing = bool(mod_base_plan.get("strip_base_clothing"))
-    else:
-        strip_base_clothing = False
-
-    if "mod_base_remove_objects" in row and row.get("mod_base_remove_objects") is not None:
-        raw_mb_rem = row["mod_base_remove_objects"]
-        if not isinstance(raw_mb_rem, list):
-            raise ValueError("mod_base_remove_objects must be a list")
-        mod_base_removes = [_validate_target_path(t) for t in raw_mb_rem]
-    elif strip_base_clothing and mod_base_plan is not None:
-        mod_base_removes = [_validate_target_path(t) for t in (mod_base_plan.get("remove_objects") or [])]
-    else:
-        mod_base_removes = []
-
-    if "mod_base_keep_objects" in row and row.get("mod_base_keep_objects") is not None:
-        raw_mb_keep = row["mod_base_keep_objects"]
-        if not isinstance(raw_mb_keep, list):
-            raise ValueError("mod_base_keep_objects must be a list")
-        mod_base_keeps = [_validate_target_path(t) for t in raw_mb_keep]
-    elif strip_base_clothing and mod_base_plan is not None:
-        mod_base_keeps = [_validate_target_path(t) for t in (mod_base_plan.get("keep_objects") or [])]
-    else:
-        mod_base_keeps = []
-
-    if not strip_base_clothing:
-        mod_base_removes = []
-    keep_set = set(mod_base_keeps)
-    mod_base_removes = [t for t in mod_base_removes if t not in keep_set]
+    combo_ctx = combination_context if isinstance(combination_context, dict) else {}
+    resolved = resolve_combination_adjustments(
+        row,
+        mod_base_plan=mod_base_plan,
+        combination_rules=combo_ctx.get("combination_rules"),
+        avatar_meta=combo_ctx.get("avatar_meta"),
+        items_meta=combo_ctx.get("items_meta"),
+    )
 
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
@@ -2663,12 +3112,15 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None):
             "fit_mode": effective_fit_mode, "source_character": top_source_character,
             "target_character": top_target_character, "profile_id": top_profile_id,
             "item_fits": item_fits,
-            "strip_base_clothing": strip_base_clothing,
-            "mod_base_remove_objects": mod_base_removes,
-            "mod_base_keep_objects": mod_base_keeps,
-            "remove_objects": base_removes, "item_attach_targets": item_attach_targets,
-            "item_removals": item_removals, "overrides": overrides,
-            "has_floor_adjust_offset": has_floor_offset, "floor_adjust_offset": floor_offset}
+            "strip_base_clothing": resolved["strip_base_clothing"],
+            "mod_base_remove_objects": resolved["mod_base_remove_objects"],
+            "mod_base_keep_objects": resolved["mod_base_keep_objects"],
+            "remove_objects": resolved["remove_objects"], "item_attach_targets": item_attach_targets,
+            "item_removals": resolved["item_removals"], "overrides": resolved["overrides"],
+            "has_floor_adjust_offset": resolved["has_floor_adjust_offset"],
+            "floor_adjust_offset": resolved["floor_adjust_offset"],
+            "combination_rule_hits": resolved["combination_rule_hits"],
+            "auto_combination_adjustments": resolved["auto_combination_adjustments"]}
 
 
 def completed_batch(unity, response, attempt):
@@ -2812,6 +3264,96 @@ def approve_visual_review(unity, data, selection_id):
     })
     print("done: visual review approved", id_)
     return id_, guid, event_id
+
+
+def save_combination_rule(unity, data, selection_id):
+    """Persist a selection's avatar x item adjustments into .kaihenfactory/combination_rules.json."""
+    import datetime as dt
+
+    id_ = identity({"selection_id": selection_id})
+    req_row = None
+    direct_path = safe(unity, f".kaihenfactory/requests/{id_}.json")
+    if direct_path.is_file():
+        req_row = read_json(direct_path)
+    else:
+        requests_dir = safe(unity, ".kaihenfactory/requests")
+        for row in history_rows(requests_dir):
+            if row.get("selection_id") == id_:
+                req_row = row
+                break
+    if req_row is None:
+        catalog_path = safe(data, "catalog.json")
+        if catalog_path.is_file():
+            cat = read_json(catalog_path)
+            for row in (cat.get("requests") or []):
+                if isinstance(row, dict) and row.get("selection_id") == id_:
+                    req_row = row
+                    break
+    if not isinstance(req_row, dict):
+        raise ValueError("Selection request not found: " + id_)
+
+    items = req_row.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise ValueError("Cannot save combination rule for avatar-only selection without items")
+
+    av_pk = str(req_row.get("avatar_product_key") or "").strip()
+    av_guid = str(req_row.get("avatar_prefab_guid") or "").strip().lower()
+    if av_guid and not re.fullmatch(r"[0-9a-f]{32}", av_guid):
+        raise ValueError("Invalid avatar_prefab_guid on selection: " + id_)
+    if not (av_pk or av_guid):
+        raise ValueError("Selection is missing avatar identifiers: " + id_)
+
+    rules_path = safe(unity, ".kaihenfactory/combination_rules.json")
+    rules_map = {}
+    if rules_path.is_file():
+        existing = read_json(rules_path)
+        if isinstance(existing, dict) and isinstance(existing.get("rules"), list):
+            for entry in existing["rules"]:
+                norm = _normalize_combination_rule_entry(entry)
+                rules_map[norm["rule_id"]] = norm
+        elif isinstance(existing, dict):
+            for key, entry in existing.items():
+                norm = _normalize_combination_rule_entry(entry, fallback_rule_id=str(key))
+                rules_map[norm["rule_id"]] = norm
+        elif isinstance(existing, list):
+            for entry in existing:
+                norm = _normalize_combination_rule_entry(entry)
+                rules_map[norm["rule_id"]] = norm
+
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    saved_ids = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        it_pk = str(item.get("product_key") or "").strip()
+        it_guid = str(item.get("prefab_guid") or "").strip().lower()
+        rid = combination_rule_id(av_pk, av_guid, it_pk, it_guid)
+        entry = {
+            "rule_id": rid,
+            "avatar_product_key": av_pk,
+            "avatar_prefab_guid": av_guid,
+            "item_product_key": it_pk,
+            "item_prefab_guid": it_guid,
+            "strip_base_clothing": req_row.get("strip_base_clothing") if isinstance(req_row.get("strip_base_clothing"), bool) else None,
+            "mod_base_remove_objects": req_row.get("mod_base_remove_objects") if "mod_base_remove_objects" in req_row else None,
+            "mod_base_keep_objects": req_row.get("mod_base_keep_objects") if "mod_base_keep_objects" in req_row else None,
+            "remove_objects": req_row.get("remove_objects") if "remove_objects" in req_row else None,
+            "item_remove_objects": item.get("remove_objects") if "remove_objects" in item else None,
+            "overrides": req_row.get("overrides") or [],
+            "floor_adjust_offset": req_row.get("floor_adjust_offset"),
+            "note": f"Saved from selection {id_}",
+            "source": "user_saved",
+            "updated_at": now_iso,
+        }
+        normalized = _normalize_combination_rule_entry(entry, fallback_rule_id=rid)
+        rules_map[normalized["rule_id"]] = normalized
+        saved_ids.append(normalized["rule_id"])
+
+    if not saved_ids:
+        raise ValueError("No valid items found on selection: " + id_)
+    save(rules_path, rules_map)
+    print("done: saved combination rule(s):", ", ".join(saved_ids), flush=True)
+    return saved_ids
 
 
 def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id):
@@ -3875,6 +4417,7 @@ def run(
     lookup_existing_provenance=None,
     lookup_mochifitter=None,
     lookup_mod_base=None,
+    lookup_combination_context=None,
     verify_mochifitter_routes=None,
     selection_ids=None,
     mutated_out=None,
@@ -4106,7 +4649,14 @@ def run(
                 )
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
             mod_base_plan = lookup_mod_base(row) if lookup_mod_base is not None else None
-            job = job_for(row, attempt, blueprint_id, mod_base_plan=mod_base_plan)
+            combo_ctx = lookup_combination_context(row) if lookup_combination_context is not None else None
+            job = job_for(
+                row,
+                attempt,
+                blueprint_id,
+                mod_base_plan=mod_base_plan,
+                combination_context=combo_ctx,
+            )
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
@@ -4803,6 +5353,7 @@ def main(argv=None):
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
                 "  approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n"
+                "  save-combination-rule <id>      Save a selection's adjustments as a 0-token combination rule\n"
                 "Options:\n"
                 "  -h, --help                      Show this help without changing local data"
             )
@@ -4859,6 +5410,8 @@ def main(argv=None):
                 dismiss_generated(unity, data, args[1])
             elif len(args) == 2 and args[0] == "approve-avatar-visual":
                 approve_visual_review(unity, data, args[1])
+            elif len(args) == 2 and args[0] == "save-combination-rule":
+                save_combination_rule(unity, data, args[1])
             elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
                 raise ValueError("Unknown command")
             ok = True
@@ -4959,6 +5512,78 @@ def main(argv=None):
                                 "keep_objects": list(keep or ()),
                             }
                         return {"strip_base_clothing": bool(strip_clothing), "remove_objects": [], "keep_objects": []}
+                    def lookup_combination_context(req_row):
+                        av_pk = str(req_row.get("avatar_product_key") or "").strip()
+                        av_guid = str(req_row.get("avatar_prefab_guid") or "").strip().lower()
+                        items_list = req_row.get("items") or []
+                        rule_cur = db.execute("""
+                            select rule_id, avatar_product_key, avatar_prefab_guid,
+                                   item_product_key, item_prefab_guid, strip_base_clothing,
+                                   mod_base_remove_objects, mod_base_keep_objects,
+                                   remove_objects, item_remove_objects, overrides,
+                                   floor_adjust_offset, note, source, updated_at, specificity_rank
+                            from main.mart_combination_rules
+                            where (avatar_prefab_guid = '' or lower(avatar_prefab_guid) = ?)
+                              and (avatar_product_key = '' or avatar_product_key = ?)
+                        """, [av_guid, av_pk])
+                        rule_cols = [c[0] for c in rule_cur.description]
+                        combo_rules = [dict(zip(rule_cols, r)) for r in rule_cur.fetchall()]
+
+                        avatar_meta = {"product_key": av_pk, "prefab_guid": av_guid, "renderer_nodes": [], "blendshapes": []}
+                        av_row = db.execute("""
+                            select product_name, prefab_path, renderer_nodes, blendshapes
+                            from main.mart_avatar_prefabs
+                            where lower(prefab_guid) = ?
+                            order by inspected desc, len(coalesce(renderer_nodes, [])) desc
+                            limit 1
+                        """, [av_guid]).fetchone()
+                        if av_row:
+                            avatar_meta["name"] = av_row[0] or ""
+                            avatar_meta["prefab_path"] = av_row[1] or ""
+                            avatar_meta["renderer_nodes"] = list(av_row[2] or ())
+                            avatar_meta["blendshapes"] = list(av_row[3] or ())
+
+                        items_meta = []
+                        for it in items_list:
+                            it_pk = str(it.get("product_key") or "").strip()
+                            it_guid = str(it.get("prefab_guid") or "").strip().lower()
+                            prod_row = db.execute("""
+                                select name, product_type, selection_role,
+                                       triggers_base_clothing_strip, strip_trigger_prefab_guids
+                                from main.mart_products
+                                where product_key = ?
+                                limit 1
+                            """, [it_pk]).fetchone()
+                            pf_row = db.execute("""
+                                select prefab_path, prefab_role, inspected, has_skinned_mesh, is_humanoid,
+                                       renderer_nodes, blendshapes
+                                from main.mart_avatar_prefabs
+                                where lower(prefab_guid) = ?
+                                order by inspected desc, len(coalesce(renderer_nodes, [])) desc
+                                limit 1
+                            """, [it_guid]).fetchone()
+                            meta = {
+                                "product_key": it_pk,
+                                "prefab_guid": it_guid,
+                                "name": prod_row[0] if prod_row else "",
+                                "product_type": prod_row[1] if prod_row else "",
+                                "selection_role": prod_row[2] if prod_row else "",
+                                "triggers_base_clothing_strip": prod_row[3] if prod_row else None,
+                                "strip_trigger_prefab_guids": list(prod_row[4] or ()) if prod_row else [],
+                                "prefab_path": pf_row[0] if pf_row else "",
+                                "prefab_role": pf_row[1] if pf_row else "",
+                                "inspected": bool(pf_row[2]) if pf_row else False,
+                                "has_skinned_mesh": bool(pf_row[3]) if pf_row else False,
+                                "is_humanoid": bool(pf_row[4]) if pf_row else False,
+                                "renderer_nodes": list(pf_row[5] or ()) if pf_row else [],
+                                "blendshapes": list(pf_row[6] or ()) if pf_row else [],
+                            }
+                            items_meta.append(meta)
+                        return {
+                            "combination_rules": combo_rules,
+                            "avatar_meta": avatar_meta,
+                            "items_meta": items_meta,
+                        }
                     ok = run(
                         booth,
                         unity,
@@ -4970,6 +5595,7 @@ def main(argv=None):
                         lookup_existing_provenance=lookup_existing_provenance,
                         lookup_mochifitter=lookup_mochifitter,
                         lookup_mod_base=lookup_mod_base,
+                        lookup_combination_context=lookup_combination_context,
                         verify_mochifitter_routes=verify_mf_routes,
                         selection_ids=selection_ids or None,
                         mutated_out=mutated_state,

@@ -48,6 +48,10 @@ run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} dismiss-avatar
 description = "4アングル外観QAレビュー済みアバターのアップロード対象入りを承認する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} approve-avatar-visual"
 
+[tasks.save-combination-rule]
+description = "保存済みコーデのON/OFF・シェイプキー調整を0トークン組合せルールとして保存する"
+run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} save-combination-rule"
+
 [tasks.check-setup]
 description = "Unity・VPM・MochiFitter・Build Supportの環境状態を確認する"
 run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} check-setup"

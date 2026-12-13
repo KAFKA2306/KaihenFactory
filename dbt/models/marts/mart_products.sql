@@ -216,13 +216,22 @@ ranked_item_prefabs as (
                 when prefab_role <> 'utility' then 1
                 else 2
             end,
+            case when coalesce(has_skinned_mesh, false) then 0 else 1 end,
+            case when coalesce(is_humanoid, false) then 0 else 1 end,
             case when preview_png then 0 else 1 end,
             coalesce(path, ''), guid, source, sha256
     ) = 1
 ),
 prefab_strip_candidates as (
     select product_key,
-        coalesce(list(distinct lower(guid)) filter (where guid is not null), cast([] as varchar[])) as all_prefab_guids,
+        coalesce(
+            list(distinct lower(guid)) filter (
+                where guid is not null
+                  and prefab_role <> 'utility'
+                  and (not coalesce(inspected, false) or coalesce(has_skinned_mesh, false))
+            ),
+            cast([] as varchar[])
+        ) as clothing_trigger_guids,
         coalesce(
             list(distinct lower(guid)) filter (where guid is not null and coalesce(has_skinned_mesh, false) and coalesce(is_humanoid, false)),
             cast([] as varchar[])
@@ -302,7 +311,7 @@ select p.* exclude (packages),
        coalesce(i.binding, u.binding, rit.binding) as default_item_prefab,
        c.bindings as known_combinations,
        recent.binding as last_avatar,
-       coalesce(psc.all_prefab_guids, cast([] as varchar[])) as all_prefab_guids,
+       coalesce(psc.clothing_trigger_guids, cast([] as varchar[])) as clothing_trigger_guids,
        coalesce(psc.humanoid_skinned_guids, cast([] as varchar[])) as humanoid_skinned_guids,
        coalesce(d.roles, []) as dictionary_roles,
        coalesce(l.avatar_product_ids, []) as listed_avatar_product_ids,
@@ -356,7 +365,7 @@ readiness as (
     left join listed_outfit_counts loc on loc.avatar_product_id = p.product_id
 ),
 actions as (
-    select * exclude (all_prefab_guids, humanoid_skinned_guids),
+    select * exclude (clothing_trigger_guids, humanoid_skinned_guids),
         case
             when selection_role = 'avatar' then 'select_avatar'
             when selection_role in ('clothing', 'hair', 'accessory', 'item') then 'toggle_item'
@@ -366,15 +375,20 @@ actions as (
         selection_role in ('clothing', 'hair', 'accessory', 'item') and selectable_prefab_count > 0 as can_add_item,
         true as can_remove_item,
         (
-            selection_role = 'clothing'
+            (
+                selection_role = 'clothing'
+                and coalesce(product_type, '') <> '3D靴'
+                and (len(clothing_trigger_guids) > 0 or selectable_prefab_count = 0)
+            )
             or (
                 selection_role not in ('avatar', 'hair', 'accessory', 'tool', 'excluded')
+                and coalesce(product_type, '') <> '3D靴'
                 and len(humanoid_skinned_guids) > 0
             )
         ) as triggers_base_clothing_strip,
         case
-            when selection_role = 'clothing' then all_prefab_guids
-            when selection_role not in ('avatar', 'hair', 'accessory', 'tool', 'excluded') then humanoid_skinned_guids
+            when selection_role = 'clothing' and coalesce(product_type, '') <> '3D靴' then clothing_trigger_guids
+            when selection_role not in ('avatar', 'hair', 'accessory', 'tool', 'excluded') and coalesce(product_type, '') <> '3D靴' then humanoid_skinned_guids
             else cast([] as varchar[])
         end as strip_trigger_prefab_guids
     from readiness

@@ -407,6 +407,15 @@ fn default_listed_only(compatibility_available: bool, avatar: Option<&Product>) 
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
+struct PrefabRendererNode {
+    path: String,
+    name: String,
+    renderer_type: String,
+    active: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
 struct PrefabCandidate {
     guid: String,
     path: String,
@@ -433,6 +442,7 @@ struct PrefabCandidate {
     blendshapes: Vec<String>,
     materials: Vec<String>,
     attachable_paths: Vec<String>,
+    renderer_nodes: Vec<PrefabRendererNode>,
     #[serde(default)]
     is_mod_base_variant: bool,
 }
@@ -506,6 +516,8 @@ struct Catalog {
     mochifitter_free_targets: Vec<Value>,
     #[serde(default)]
     mod_bases: Vec<Value>,
+    #[serde(default)]
+    combination_rules: Vec<Value>,
     #[serde(default)]
     outfit_suggestion_cards: Vec<Value>,
     #[serde(default)]
@@ -1653,6 +1665,161 @@ fn serialize_modifications(
     Ok((remove_objects, floor_offset, overrides))
 }
 
+fn combination_rule_pair_id(av_pk: &str, av_guid: &str, it_pk: &str, it_guid: &str) -> String {
+    let av = if !av_guid.trim().is_empty() {
+        av_guid.trim().to_ascii_lowercase()
+    } else {
+        av_pk.trim().to_ascii_lowercase()
+    };
+    let it = if !it_guid.trim().is_empty() {
+        it_guid.trim().to_ascii_lowercase()
+    } else {
+        it_pk.trim().to_ascii_lowercase()
+    };
+    format!("{av}__{it}")
+}
+
+fn combination_rule_specificity(rule: &Value) -> u8 {
+    let av_guid = rule["avatar_prefab_guid"].as_str().unwrap_or("").trim();
+    let av_pk = rule["avatar_product_key"].as_str().unwrap_or("").trim();
+    let it_guid = rule["item_prefab_guid"].as_str().unwrap_or("").trim();
+    let it_pk = rule["item_product_key"].as_str().unwrap_or("").trim();
+    if !av_guid.is_empty() && !it_guid.is_empty() {
+        4
+    } else if av_guid.is_empty() && !av_pk.is_empty() && !it_guid.is_empty() {
+        3
+    } else if !av_guid.is_empty() && it_guid.is_empty() && !it_pk.is_empty() {
+        2
+    } else if av_guid.is_empty() && !av_pk.is_empty() && it_guid.is_empty() && !it_pk.is_empty() {
+        1
+    } else {
+        0
+    }
+}
+
+fn combination_rule_matches_pair(rule: &Value, av_pk: &str, av_guid: &str, it_pk: &str, it_guid: &str) -> bool {
+    let r_av_pk = rule["avatar_product_key"].as_str().unwrap_or("").trim();
+    let r_av_guid = rule["avatar_prefab_guid"].as_str().unwrap_or("").trim();
+    let r_it_pk = rule["item_product_key"].as_str().unwrap_or("").trim();
+    let r_it_guid = rule["item_prefab_guid"].as_str().unwrap_or("").trim();
+    if (r_av_pk.is_empty() && r_av_guid.is_empty()) || (r_it_pk.is_empty() && r_it_guid.is_empty()) {
+        return false;
+    }
+    if !r_av_guid.is_empty() && !r_av_guid.eq_ignore_ascii_case(av_guid) {
+        return false;
+    }
+    if !r_av_pk.is_empty() && r_av_pk != av_pk {
+        return false;
+    }
+    if !r_it_guid.is_empty() && !r_it_guid.eq_ignore_ascii_case(it_guid) {
+        return false;
+    }
+    if !r_it_pk.is_empty() && r_it_pk != it_pk {
+        return false;
+    }
+    true
+}
+
+fn is_helper_renderer_node(node: &PrefabRendererNode) -> bool {
+    if matches!(
+        node.renderer_type.as_str(),
+        "ParticleSystemRenderer" | "TrailRenderer" | "LineRenderer"
+    ) {
+        return true;
+    }
+    let hay = format!("{} {}", node.path, node.name).to_ascii_lowercase();
+    ["helper", "gizmo", "collider", "proxy", "anchor", "dummy", "shadow", "particle"]
+        .iter()
+        .any(|tok| hay.contains(tok))
+}
+
+fn prioritize_blendshapes(shapes: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut priority = Vec::new();
+    let mut rest = Vec::new();
+    for s in shapes {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("shrink_") || low.contains("breast") || low.contains("thigh") || low.contains("waist") || low.contains("chest") {
+            priority.push(trimmed.to_owned());
+        } else {
+            rest.push(trimmed.to_owned());
+        }
+    }
+    priority.extend(rest);
+    priority
+}
+
+fn request_has_saveable_combination_adjustments(req: &Value) -> bool {
+    let has_items = req["items"].as_array().is_some_and(|a| !a.is_empty());
+    if !has_items {
+        return false;
+    }
+    if req["overrides"].as_array().is_some_and(|a| !a.is_empty()) {
+        return true;
+    }
+    if req["remove_objects"].as_array().is_some_and(|a| !a.is_empty()) {
+        return true;
+    }
+    if req["floor_adjust_offset"].as_f64().is_some_and(|v| v.is_finite()) {
+        return true;
+    }
+    if req["mod_base_remove_objects"].as_array().is_some_and(|a| !a.is_empty())
+        || req["mod_base_keep_objects"].as_array().is_some_and(|a| !a.is_empty())
+    {
+        return true;
+    }
+    req["items"].as_array().is_some_and(|items| {
+        items.iter().any(|it| it["remove_objects"].as_array().is_some_and(|r| !r.is_empty()))
+    })
+}
+
+fn override_draft_from_value(ov: &Value) -> Option<OverrideDraft> {
+    let kind_str = ov["kind"].as_str()?;
+    let target_path = ov["target_path"].as_str().unwrap_or("").to_owned();
+    let ov_name = ov["name"].as_str().unwrap_or("").to_owned();
+    match kind_str {
+        "blendshape" => {
+            let mut d = OverrideDraft::new(OverrideKind::BlendShape);
+            d.target_path = target_path;
+            d.name = ov_name;
+            d.value = ov["value"].as_f64().unwrap_or(100.0) as f32;
+            Some(d)
+        }
+        "toggle" => {
+            let mut d = OverrideDraft::new(OverrideKind::Toggle);
+            d.target_path = target_path;
+            d.enabled = ov["enabled"].as_bool().unwrap_or(true);
+            Some(d)
+        }
+        "material_color" => {
+            let mut d = OverrideDraft::new(OverrideKind::MaterialColor);
+            d.target_path = target_path;
+            d.name = ov_name;
+            if let Some(rgba) = ov["rgba"].as_array().filter(|a| a.len() == 4) {
+                for i in 0..4 {
+                    let c = rgba[i].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
+                    d.color[i] = (c * 255.0).round() as u8;
+                }
+            }
+            Some(d)
+        }
+        _ => None,
+    }
+}
+
+fn override_draft_key(ov: &OverrideDraft) -> (u8, String, String) {
+    let tp = ov.target_path.trim().to_ascii_lowercase();
+    match ov.kind {
+        OverrideKind::Toggle => (0, tp, String::new()),
+        OverrideKind::BlendShape => (1, tp, ov.name.trim().to_owned()),
+        OverrideKind::MaterialColor => (2, tp, ov.name.trim().to_owned()),
+    }
+}
+
 struct App {
     ctx: egui::Context,
     root: PathBuf,
@@ -1716,6 +1883,9 @@ struct App {
     mod_base_strip_paths: HashSet<String>,
     mod_base_keep_paths: HashSet<String>,
     mod_base_loaded_guid: Option<String>,
+    combo_rule_loaded_key: Option<String>,
+    combo_rule_manual_edit: bool,
+    active_combination_rule_ids: Vec<String>,
     center_tab: CenterTab,
     show_env_drawer: bool,
 }
@@ -1815,6 +1985,9 @@ impl App {
             mod_base_strip_paths: HashSet::new(),
             mod_base_keep_paths: HashSet::new(),
             mod_base_loaded_guid: None,
+            combo_rule_loaded_key: None,
+            combo_rule_manual_edit: false,
+            active_combination_rule_ids: Vec::new(),
             center_tab: CenterTab::Gallery,
             show_env_drawer: false,
         };
@@ -1860,6 +2033,9 @@ impl App {
             .map_err(|e| e.to_string())?;
         self.catalog = c;
         self.catalog_gen = self.catalog_gen.wrapping_add(1);
+        if !self.combo_rule_manual_edit {
+            self.combo_rule_loaded_key = None;
+        }
         if self.selected_proposal_id.as_ref().is_some_and(|id| {
             !self.catalog.proposals.iter().any(|row| {
                 row["decision"].as_str() == Some("proposed")
@@ -2412,6 +2588,9 @@ impl App {
         self.overrides_draft.clear();
         self.mod_base_strip_manual = false;
         self.mod_base_loaded_guid = None;
+        self.combo_rule_loaded_key = None;
+        self.combo_rule_manual_edit = false;
+        self.active_combination_rule_ids.clear();
         self.sync_mod_base_for_current_avatar(true);
     }
 
@@ -2505,6 +2684,320 @@ impl App {
         atomic_json(&path, &map, true)?;
         self.status = "改変用素体 (ModBase) 設定をこのPrefabの既定に保存しました。".into();
         Ok(())
+    }
+
+    fn current_combination_key(&self) -> Option<String> {
+        let av = self.avatar.as_deref()?;
+        if self.items.is_empty() {
+            return None;
+        }
+        let av_guid = self.selections.get(av).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+        let mut parts: Vec<String> = self
+            .items
+            .iter()
+            .map(|k| {
+                let g = self.selections.get(k).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+                format!("{k}:{g}")
+            })
+            .collect();
+        parts.sort();
+        Some(format!("{av}:{av_guid}|{}", parts.join(",")))
+    }
+
+    fn matching_combination_rules(&self) -> Vec<(String, Value)> {
+        let Some(av_pk) = self.avatar.as_deref() else {
+            return Vec::new();
+        };
+        if self.items.is_empty() || self.catalog.combination_rules.is_empty() {
+            return Vec::new();
+        }
+        let av_guid = self.selections.get(av_pk).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+        let mut matched: Vec<((u8, u8, String, String, usize), String, Value)> = Vec::new();
+        for (idx, it_pk) in self.items.iter().enumerate() {
+            let it_guid = self.selections.get(it_pk).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+            for rule in &self.catalog.combination_rules {
+                if !combination_rule_matches_pair(rule, av_pk, &av_guid, it_pk, &it_guid) {
+                    continue;
+                }
+                let spec = combination_rule_specificity(rule);
+                let src_rank = if rule["source"].as_str().unwrap_or("user_saved").eq_ignore_ascii_case("user_saved") {
+                    1
+                } else {
+                    0
+                };
+                let updated = rule["updated_at"].as_str().unwrap_or("").to_owned();
+                let rid = rule["rule_id"].as_str().unwrap_or("").to_owned();
+                matched.push(((spec, src_rank, updated, rid, idx), it_pk.clone(), rule.clone()));
+            }
+        }
+        matched.sort_by(|a, b| a.0.cmp(&b.0));
+        matched.into_iter().map(|(_, it_pk, rule)| (it_pk, rule)).collect()
+    }
+
+    fn sync_combination_rules_for_current_selection(&mut self, force_reload: bool) {
+        let key_opt = self.current_combination_key();
+        let key_changed = key_opt != self.combo_rule_loaded_key;
+        if !force_reload && !key_changed {
+            return;
+        }
+        self.combo_rule_loaded_key = key_opt.clone();
+        if key_changed {
+            self.combo_rule_manual_edit = false;
+        }
+        let matched = self.matching_combination_rules();
+        let mut seen_ids = HashSet::new();
+        self.active_combination_rule_ids = matched
+            .iter()
+            .filter_map(|(_, r)| r["rule_id"].as_str().map(str::to_owned))
+            .filter(|id| !id.is_empty() && seen_ids.insert(id.clone()))
+            .collect();
+        if matched.is_empty() || self.combo_rule_manual_edit {
+            return;
+        }
+        let mut merged_overrides: Vec<OverrideDraft> = Vec::new();
+        let mut merged_override_pos: HashMap<(u8, String, String), usize> = HashMap::new();
+        let mut merged_base_rem: Vec<String> = Vec::new();
+        let mut merged_item_rem: HashMap<String, Vec<String>> = HashMap::new();
+        let mut rule_strip: Option<bool> = None;
+        let mut rule_mb_rem: Option<HashSet<String>> = None;
+        let mut rule_mb_keep: Option<HashSet<String>> = None;
+        let mut rule_floor: Option<f32> = None;
+
+        for (it_pk, rule) in &matched {
+            if let Some(strip) = rule["strip_base_clothing"].as_bool() {
+                rule_strip = Some(strip);
+            }
+            if let Some(arr) = rule["mod_base_remove_objects"].as_array() {
+                let set = rule_mb_rem.get_or_insert_with(HashSet::new);
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        set.insert(s.to_owned());
+                    }
+                }
+            }
+            if let Some(arr) = rule["mod_base_keep_objects"].as_array() {
+                let set = rule_mb_keep.get_or_insert_with(HashSet::new);
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        set.insert(s.to_owned());
+                    }
+                }
+            }
+            if let Some(arr) = rule["remove_objects"].as_array() {
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !merged_base_rem.iter().any(|x| x == s) {
+                            merged_base_rem.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = rule["item_remove_objects"].as_array() {
+                let list = merged_item_rem.entry(it_pk.clone()).or_default();
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !list.iter().any(|x| x == s) {
+                            list.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+            if let Some(ovs) = rule["overrides"].as_array() {
+                for ov in ovs {
+                    if let Some(draft) = override_draft_from_value(ov) {
+                        let k = override_draft_key(&draft);
+                        if let Some(&pos) = merged_override_pos.get(&k) {
+                            merged_overrides[pos] = draft;
+                        } else {
+                            merged_override_pos.insert(k, merged_overrides.len());
+                            merged_overrides.push(draft);
+                        }
+                    }
+                }
+            }
+            if let Some(off) = rule["floor_adjust_offset"].as_f64().filter(|v| v.is_finite()) {
+                rule_floor = Some(off as f32);
+            }
+        }
+
+        if let Some(strip) = rule_strip {
+            self.mod_base_strip_clothing = strip;
+            self.mod_base_strip_manual = true;
+        }
+        if let Some(rems) = rule_mb_rem {
+            self.mod_base_strip_paths = rems;
+        }
+        if let Some(keeps) = rule_mb_keep {
+            for k in &keeps {
+                self.mod_base_strip_paths.remove(k);
+            }
+            self.mod_base_keep_paths = keeps;
+        }
+        if !merged_base_rem.is_empty() {
+            self.remove_objects_input = merged_base_rem.join(", ");
+        }
+        for (it_pk, list) in merged_item_rem {
+            if !list.is_empty() {
+                self.item_removals.insert(it_pk, list.join(", "));
+            }
+        }
+        if !merged_overrides.is_empty() {
+            self.overrides_draft = merged_overrides;
+        }
+        if let Some(off) = rule_floor {
+            self.enable_floor_adjust = true;
+            self.floor_adjust_offset = off;
+        }
+    }
+
+    fn upsert_toggle_override(&mut self, target_path: &str, enabled: bool) {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.overrides_draft.iter_mut().find(|ov| {
+            ov.kind == OverrideKind::Toggle && ov.target_path.trim().eq_ignore_ascii_case(trimmed)
+        }) {
+            existing.enabled = enabled;
+        } else {
+            let mut d = OverrideDraft::new(OverrideKind::Toggle);
+            d.target_path = trimmed.to_owned();
+            d.enabled = enabled;
+            self.overrides_draft.push(d);
+        }
+        self.combo_rule_manual_edit = true;
+    }
+
+    fn upsert_blendshape_override(&mut self, target_path: &str, name: &str, value: f32) {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return;
+        }
+        let trimmed_path = target_path.trim();
+        if let Some(existing) = self.overrides_draft.iter_mut().find(|ov| {
+            ov.kind == OverrideKind::BlendShape
+                && ov.target_path.trim().eq_ignore_ascii_case(trimmed_path)
+                && ov.name.trim() == trimmed_name
+        }) {
+            existing.value = value;
+        } else {
+            let mut d = OverrideDraft::new(OverrideKind::BlendShape);
+            d.target_path = trimmed_path.to_owned();
+            d.name = trimmed_name.to_owned();
+            d.value = value;
+            self.overrides_draft.push(d);
+        }
+        self.combo_rule_manual_edit = true;
+    }
+
+    fn save_current_combination_rule(&mut self) -> Result<Vec<String>, String> {
+        let av_pk = self.avatar.clone().ok_or("アバターを選択してください")?;
+        if self.items.is_empty() {
+            return Err("組合せルールを保存するには衣装・アイテムを1つ以上選んでください".into());
+        }
+        let av_guid = self.selections.get(&av_pk).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+        let (remove_objects, floor_offset, overrides) = serialize_modifications(
+            &self.remove_objects_input,
+            self.enable_floor_adjust,
+            self.floor_adjust_offset,
+            &self.overrides_draft,
+        )?;
+        let mut mb_rem: Vec<String> = self.mod_base_strip_paths.iter().cloned().collect();
+        mb_rem.sort();
+        let mut mb_keep: Vec<String> = self.mod_base_keep_paths.iter().cloned().collect();
+        mb_keep.sort();
+
+        let path = self.workspace_path(1).join(".kaihenfactory/combination_rules.json");
+        let mut map = serde_json::Map::new();
+        if path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(arr) = parsed.get("rules").and_then(Value::as_array) {
+                        for entry in arr {
+                            let rid = entry["rule_id"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    combination_rule_pair_id(
+                                        entry["avatar_product_key"].as_str().unwrap_or(""),
+                                        entry["avatar_prefab_guid"].as_str().unwrap_or(""),
+                                        entry["item_product_key"].as_str().unwrap_or(""),
+                                        entry["item_prefab_guid"].as_str().unwrap_or(""),
+                                    )
+                                });
+                            map.insert(rid, entry.clone());
+                        }
+                    } else if let Some(obj) = parsed.as_object() {
+                        for (k, v) in obj {
+                            map.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let updated_at = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        let mut saved_ids = Vec::new();
+        for it_pk in &self.items {
+            let it_guid = self.selections.get(it_pk).map(|s| s.guid.to_ascii_lowercase()).unwrap_or_default();
+            let item_rem = self
+                .item_removals
+                .get(it_pk)
+                .map(|raw| parse_object_path_list(raw))
+                .transpose()?
+                .unwrap_or_default();
+            let rid = combination_rule_pair_id(&av_pk, &av_guid, it_pk, &it_guid);
+            let spec = if !av_guid.is_empty() && !it_guid.is_empty() {
+                4
+            } else if !it_guid.is_empty() {
+                3
+            } else if !av_guid.is_empty() {
+                2
+            } else {
+                1
+            };
+            let entry = json!({
+                "rule_id": rid,
+                "avatar_product_key": av_pk,
+                "avatar_prefab_guid": av_guid,
+                "item_product_key": it_pk,
+                "item_prefab_guid": it_guid,
+                "strip_base_clothing": self.mod_base_strip_clothing,
+                "mod_base_remove_objects": mb_rem,
+                "mod_base_keep_objects": mb_keep,
+                "remove_objects": remove_objects,
+                "item_remove_objects": item_rem,
+                "overrides": overrides,
+                "floor_adjust_offset": floor_offset,
+                "note": "Saved from GUI",
+                "source": "user_saved",
+                "updated_at": updated_at,
+                "specificity_rank": spec,
+            });
+            map.insert(rid.clone(), entry.clone());
+            if let Some(pos) = self.catalog.combination_rules.iter().position(|r| r["rule_id"].as_str() == Some(rid.as_str())) {
+                self.catalog.combination_rules[pos] = entry;
+            } else {
+                self.catalog.combination_rules.push(entry);
+            }
+            saved_ids.push(rid);
+        }
+        atomic_json(&path, &Value::Object(map), true)?;
+        self.active_combination_rule_ids = saved_ids.clone();
+        self.combo_rule_loaded_key = self.current_combination_key();
+        self.status = format!(
+            "現在の調整を組合せルールに保存しました（{}件）。次回から0トークンで自動適用されます。",
+            saved_ids.len()
+        );
+        Ok(saved_ids)
     }
 
     fn effective_item_fit(&self, key: &str) -> ItemFitDraft {
@@ -2700,6 +3193,13 @@ impl App {
             self.active_proposal_key = row["proposal_key"].as_str().map(str::to_owned);
         }
         self.compatible = false;
+        self.combo_rule_loaded_key = self.current_combination_key();
+        self.combo_rule_manual_edit = true;
+        self.active_combination_rule_ids = self
+            .matching_combination_rules()
+            .into_iter()
+            .filter_map(|(_, r)| r["rule_id"].as_str().map(str::to_owned))
+            .collect();
         Ok("コーデ設定を左側の「コーデ構成」に読み込みました。内容・対象を確認のうえ実行してください。".into())
     }
 
@@ -4244,6 +4744,18 @@ impl App {
 
                         ui.separator();
                         self.sync_mod_base_for_current_avatar(false);
+                        self.sync_combination_rules_for_current_selection(false);
+                        if !self.active_combination_rule_ids.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                theme::badge(ui, theme::Tone::Success, "保存済み組合せルール適用中");
+                                ui.label(
+                                    egui::RichText::new(format!("0トークン ({}件)", self.active_combination_rule_ids.len()))
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                )
+                                .on_hover_text(self.active_combination_rule_ids.join("\n"));
+                            });
+                        }
                         let mb_entry_cloned = self.current_mod_base_entry().cloned();
                         egui::CollapsingHeader::new("詳細オプション")
                             .id_salt("advanced-outfit-options")
@@ -4406,9 +4918,174 @@ impl App {
                                     .id_salt("avatar-modifications")
                                     .default_open(false)
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new("非表示にする既存オブジェクト（カンマ区切り）").small().color(theme::MUTED_FOREGROUND));
-                                        accessible_singleline_text_edit(ui, &mut self.remove_objects_input, "例: BaseDress, Shoes", f32::INFINITY);
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    self.avatar.is_some() && !self.items.is_empty() && self.child.is_none(),
+                                                    egui::Button::new("現在の調整を組合せルールに保存"),
+                                                )
+                                                .on_hover_text("現在のアバター×衣装のON/OFF・シェイプキー・除去・足元設定を .kaihenfactory/combination_rules.json に保存し、次回から0トークンで自動適用します。")
+                                                .on_disabled_hover_text("アバターと衣装を選び、他の処理が終わってから保存できます。")
+                                                .clicked()
+                                            {
+                                                match self.save_current_combination_rule() {
+                                                    Ok(_) => {
+                                                        let _ = self.refresh();
+                                                    }
+                                                    Err(e) => self.status = e,
+                                                }
+                                            }
+                                        });
                                         let base_pf = self.avatar.as_deref().and_then(|ak| self.selected_prefab_info(ak));
+                                        let selected_item_pfs: Vec<(String, PrefabCandidate)> = self
+                                            .items
+                                            .iter()
+                                            .filter_map(|k| {
+                                                let pf = self.selected_prefab_info(k)?;
+                                                let lbl = self
+                                                    .catalog
+                                                    .products
+                                                    .iter()
+                                                    .find(|p| &p.product_key == k)
+                                                    .map(|p| p.name.clone())
+                                                    .unwrap_or_else(|| k.clone());
+                                                Some((lbl, pf))
+                                            })
+                                            .collect();
+
+                                        // Clickable ON/OFF toggles for inspected Avatar & Selected Outfit renderer_nodes.
+                                        let mut toggle_nodes: Vec<(String, String, bool)> = Vec::new();
+                                        let mut seen_toggle_paths: HashSet<String> = HashSet::new();
+                                        if let Some(bp) = &base_pf {
+                                            for node in bp.renderer_nodes.iter().filter(|n| !is_helper_renderer_node(n)) {
+                                                let path = if !node.path.trim().is_empty() {
+                                                    node.path.trim()
+                                                } else {
+                                                    node.name.trim()
+                                                };
+                                                if path.is_empty() || !seen_toggle_paths.insert(path.to_ascii_lowercase()) {
+                                                    continue;
+                                                }
+                                                let name = if !node.name.trim().is_empty() {
+                                                    node.name.trim()
+                                                } else {
+                                                    path
+                                                };
+                                                toggle_nodes.push((format!("[アバター] {name}"), path.to_owned(), node.active));
+                                            }
+                                        }
+                                        for (item_lbl, ip) in &selected_item_pfs {
+                                            let short_item: String = item_lbl.chars().take(12).collect();
+                                            for node in ip.renderer_nodes.iter().filter(|n| !is_helper_renderer_node(n)) {
+                                                let path = if !node.path.trim().is_empty() {
+                                                    node.path.trim()
+                                                } else {
+                                                    node.name.trim()
+                                                };
+                                                if path.is_empty() || !seen_toggle_paths.insert(path.to_ascii_lowercase()) {
+                                                    continue;
+                                                }
+                                                let name = if !node.name.trim().is_empty() {
+                                                    node.name.trim()
+                                                } else {
+                                                    path
+                                                };
+                                                toggle_nodes.push((format!("[衣装:{short_item}] {name}"), path.to_owned(), node.active));
+                                            }
+                                        }
+                                        if !toggle_nodes.is_empty() {
+                                            egui::CollapsingHeader::new(format!(
+                                                "オブジェクト表示 ON/OFF（アバター / 選択衣装 · {}件）",
+                                                toggle_nodes.len()
+                                            ))
+                                            .id_salt("combo-renderer-toggles")
+                                            .default_open(false)
+                                            .show(ui, |ui| {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("combo-renderer-toggles-scroll")
+                                                    .max_height(150.0)
+                                                    .show(ui, |ui| {
+                                                        for (label, path, default_active) in &toggle_nodes {
+                                                            let mut enabled = self
+                                                                .overrides_draft
+                                                                .iter()
+                                                                .find(|ov| {
+                                                                    ov.kind == OverrideKind::Toggle
+                                                                        && ov.target_path.trim().eq_ignore_ascii_case(path)
+                                                                })
+                                                                .map(|ov| ov.enabled)
+                                                                .unwrap_or(*default_active);
+                                                            if ui.checkbox(&mut enabled, label).on_hover_text(path).changed() {
+                                                                self.upsert_toggle_override(path, enabled);
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                        }
+
+                                        // Quick BlendShape chips from BOTH avatar and selected outfit prefabs.
+                                        let avatar_shapes = base_pf
+                                            .as_ref()
+                                            .map(|bp| prioritize_blendshapes(&bp.blendshapes))
+                                            .unwrap_or_default();
+                                        let outfit_shapes: Vec<(String, String, Vec<String>)> = selected_item_pfs
+                                            .iter()
+                                            .filter_map(|(lbl, ip)| {
+                                                let prioritized = prioritize_blendshapes(&ip.blendshapes);
+                                                if prioritized.is_empty() {
+                                                    return None;
+                                                }
+                                                let default_target = ip
+                                                    .renderer_nodes
+                                                    .iter()
+                                                    .find(|n| n.renderer_type == "SkinnedMeshRenderer" && !n.path.is_empty())
+                                                    .map(|n| n.path.clone())
+                                                    .or_else(|| ip.attachable_paths.first().cloned())
+                                                    .unwrap_or_default();
+                                                Some((lbl.clone(), default_target, prioritized))
+                                            })
+                                            .collect();
+                                        if !avatar_shapes.is_empty() || !outfit_shapes.is_empty() {
+                                            egui::CollapsingHeader::new("クイック BlendShape（アバター / 選択衣装）")
+                                                .id_salt("combo-quick-blendshapes")
+                                                .default_open(false)
+                                                .show(ui, |ui| {
+                                                    if !avatar_shapes.is_empty() {
+                                                        ui.label(
+                                                            egui::RichText::new("アバター BlendShape")
+                                                                .small()
+                                                                .color(theme::MUTED_FOREGROUND),
+                                                        );
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            for shape in avatar_shapes.iter().take(12) {
+                                                                if ui.small_button(shape).clicked() {
+                                                                    self.upsert_blendshape_override("", shape, 100.0);
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                    for (item_lbl, target_path, shapes) in &outfit_shapes {
+                                                        let short_item: String = item_lbl.chars().take(16).collect();
+                                                        ui.label(
+                                                            egui::RichText::new(format!("衣装 BlendShape ({short_item})"))
+                                                                .small()
+                                                                .color(theme::MUTED_FOREGROUND),
+                                                        );
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            for shape in shapes.iter().take(12) {
+                                                                if ui.small_button(shape).on_hover_text(target_path).clicked() {
+                                                                    self.upsert_blendshape_override(target_path, shape, 100.0);
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                });
+                                        }
+
+                                        ui.label(egui::RichText::new("非表示にする既存オブジェクト（カンマ区切り）").small().color(theme::MUTED_FOREGROUND));
+                                        if accessible_singleline_text_edit(ui, &mut self.remove_objects_input, "例: BaseDress, Shoes", f32::INFINITY).changed() {
+                                            self.combo_rule_manual_edit = true;
+                                        }
                                         if let Some(bp) = &base_pf {
                                             if !bp.attachable_paths.is_empty() {
                                                 ui.horizontal_wrapped(|ui| {
@@ -4416,45 +5093,43 @@ impl App {
                                                         let lbl = path.rsplit('/').next().unwrap_or(path);
                                                         if ui.small_button(format!("非表示:{lbl}")).on_hover_text(path).clicked() {
                                                             append_csv_token(&mut self.remove_objects_input, path);
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if !bp.blendshapes.is_empty() {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    for shape in bp.blendshapes.iter().take(10) {
-                                                        if ui.small_button(shape).clicked() {
-                                                            let mut d = OverrideDraft::new(OverrideKind::BlendShape);
-                                                            d.name = shape.clone();
-                                                            self.overrides_draft.push(d);
+                                                            self.combo_rule_manual_edit = true;
                                                         }
                                                     }
                                                 });
                                             }
                                         }
                                         ui.horizontal(|ui| {
-                                            ui.checkbox(&mut self.enable_floor_adjust, "足元高さ調整 (m)");
+                                            if ui.checkbox(&mut self.enable_floor_adjust, "足元高さ調整 (m)").changed() {
+                                                self.combo_rule_manual_edit = true;
+                                            }
                                             if self.enable_floor_adjust {
-                                                ui.add(
+                                                if ui.add(
                                                     egui::DragValue::new(&mut self.floor_adjust_offset)
                                                         .range(-2.0..=2.0)
                                                         .speed(0.005)
                                                         .suffix(" m"),
-                                                );
+                                                ).changed() {
+                                                    self.combo_rule_manual_edit = true;
+                                                }
                                             }
                                         });
                                         ui.horizontal_wrapped(|ui| {
                                             if ui.button("+ BlendShape").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::BlendShape));
+                                                self.combo_rule_manual_edit = true;
                                             }
                                             if ui.button("+ Color").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::MaterialColor));
+                                                self.combo_rule_manual_edit = true;
                                             }
                                             if ui.button("+ Toggle").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::Toggle));
+                                                self.combo_rule_manual_edit = true;
                                             }
                                         });
                                         let mut remove_override_idx = None;
+                                        let mut override_edited = false;
                                         for (idx, ov) in self.overrides_draft.iter_mut().enumerate() {
                                             ui.push_id(idx, |ui| {
                                                 theme::card_frame(false).show(ui, |ui| {
@@ -4469,7 +5144,7 @@ impl App {
                                                             remove_override_idx = Some(idx);
                                                         }
                                                     });
-                                                    accessible_singleline_text_edit(
+                                                    if accessible_singleline_text_edit(
                                                         ui,
                                                         &mut ov.target_path,
                                                         if ov.kind == OverrideKind::BlendShape {
@@ -4478,32 +5153,48 @@ impl App {
                                                             "対象オブジェクト / パス"
                                                         },
                                                         f32::INFINITY,
-                                                    );
+                                                    ).changed() {
+                                                        override_edited = true;
+                                                    }
                                                     match ov.kind {
                                                         OverrideKind::BlendShape => {
-                                                            accessible_singleline_text_edit(ui, &mut ov.name, "BlendShape名", f32::INFINITY);
-                                                            ui.add(egui::Slider::new(&mut ov.value, 0.0..=100.0).text("重み"));
+                                                            if accessible_singleline_text_edit(ui, &mut ov.name, "BlendShape名", f32::INFINITY).changed() {
+                                                                override_edited = true;
+                                                            }
+                                                            if ui.add(egui::Slider::new(&mut ov.value, 0.0..=100.0).text("重み")).changed() {
+                                                                override_edited = true;
+                                                            }
                                                         }
                                                         OverrideKind::Toggle => {
-                                                            ui.checkbox(&mut ov.enabled, "表示 (ON)");
+                                                            if ui.checkbox(&mut ov.enabled, "表示 (ON)").changed() {
+                                                                override_edited = true;
+                                                            }
                                                         }
                                                         OverrideKind::MaterialColor => {
                                                             ui.horizontal(|ui| {
-                                                                accessible_singleline_text_edit(
+                                                                if accessible_singleline_text_edit(
                                                                     ui,
                                                                     &mut ov.name,
                                                                     "Shader Prop (_Color)",
                                                                     (ui.available_width() - 48.0).max(80.0),
-                                                                );
-                                                                ui.color_edit_button_srgba_unmultiplied(&mut ov.color);
+                                                                ).changed() {
+                                                                    override_edited = true;
+                                                                }
+                                                                if ui.color_edit_button_srgba_unmultiplied(&mut ov.color).changed() {
+                                                                    override_edited = true;
+                                                                }
                                                             });
                                                         }
                                                     }
                                                 });
                                             });
                                         }
+                                        if override_edited {
+                                            self.combo_rule_manual_edit = true;
+                                        }
                                         if let Some(idx) = remove_override_idx {
                                             self.overrides_draft.remove(idx);
+                                            self.combo_rule_manual_edit = true;
                                         }
                                     });
                             });
@@ -5150,6 +5841,7 @@ impl App {
                         let mut cancel_requested = None;
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
+                        let mut save_combo_rule_requested: Option<String> = None;
                         let mut rerun_selection_requested: Option<String> = None;
                         let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
@@ -5416,6 +6108,17 @@ impl App {
                                                 }
                                             }
                                         }
+                                        if found_req.is_some_and(request_has_saveable_combination_adjustments) {
+                                            if ui.add_enabled(idle, egui::Button::new("組合せルール保存"))
+                                                .on_hover_text("このコーデのON/OFF・シェイプキー調整を0トークン組合せルールとして保存します。")
+                                                .on_disabled_hover_text("他の処理が終わってから保存できます。")
+                                                .clicked()
+                                            {
+                                                if let Some(id) = sel_id {
+                                                    save_combo_rule_requested = Some(id.to_owned());
+                                                }
+                                            }
+                                        }
                                         if can_dismiss {
                                             if ui.add_enabled(idle, egui::Button::new("Upload対象から外す"))
                                                 .on_hover_text("生成済みアバターや履歴は残したままCAU対象から外します。")
@@ -5473,21 +6176,47 @@ impl App {
                                         }
                                     }
 
-                                    if let Some(checks) = row["visual_qa_checks"].as_array().filter(|a| !a.is_empty()) {
+                                    let checks_opt = row["visual_qa_checks"].as_array().filter(|a| !a.is_empty());
+                                    let auto_adj_opt = row["auto_combination_adjustments"].as_array().filter(|a| !a.is_empty());
+                                    let rule_hits_opt = row["combination_rule_hits"].as_array().filter(|a| !a.is_empty());
+                                    if checks_opt.is_some() || auto_adj_opt.is_some() || rule_hits_opt.is_some() {
+                                        let checks_cnt = checks_opt.map(|a| a.len()).unwrap_or(0);
                                         let removed_cnt = row["mod_base_applied_removals"].as_array().map(|a| a.len()).unwrap_or(0);
-                                        egui::CollapsingHeader::new(format!("視覚QA・素体除去の詳細（{}項目 / 素体除去 {}件）", checks.len(), removed_cnt))
+                                        let auto_cnt = auto_adj_opt.map(|a| a.len()).unwrap_or(0);
+                                        let title = if auto_cnt > 0 {
+                                            format!("視覚QA・素体除去・自動調整の詳細（QA {} / 素体 {} / 自動 {}）", checks_cnt, removed_cnt, auto_cnt)
+                                        } else {
+                                            format!("視覚QA・素体除去の詳細（{}項目 / 素体除去 {}件）", checks_cnt, removed_cnt)
+                                        };
+                                        egui::CollapsingHeader::new(title)
                                             .id_salt(("gallery-qa-checks", row["selection_id"].as_str().unwrap_or_default(), row["platform"].as_str().unwrap_or_default()))
                                             .default_open(false)
                                             .show(ui, |ui| {
-                                                for chk in checks {
-                                                    let sev = chk["severity"].as_str().unwrap_or("info");
-                                                    let sum = chk["summary"].as_str().unwrap_or("");
-                                                    let color = match sev {
-                                                        "critical" => theme::DANGER_FG,
-                                                        "warning" => theme::WARNING_FG,
-                                                        _ => theme::SUCCESS_FG,
-                                                    };
-                                                    ui.label(egui::RichText::new(format!("[{sev}] {sum}")).small().color(color));
+                                                if let Some(hits) = rule_hits_opt {
+                                                    for hit in hits {
+                                                        if let Some(s) = hit.as_str() {
+                                                            ui.label(egui::RichText::new(format!("[rule] {s}")).small().color(theme::SUCCESS_FG));
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(adjs) = auto_adj_opt {
+                                                    for adj in adjs {
+                                                        if let Some(s) = adj.as_str() {
+                                                            ui.label(egui::RichText::new(format!("[auto] {s}")).small().color(theme::MUTED_FOREGROUND));
+                                                        }
+                                                    }
+                                                }
+                                                if let Some(checks) = checks_opt {
+                                                    for chk in checks {
+                                                        let sev = chk["severity"].as_str().unwrap_or("info");
+                                                        let sum = chk["summary"].as_str().unwrap_or("");
+                                                        let color = match sev {
+                                                            "critical" => theme::DANGER_FG,
+                                                            "warning" => theme::WARNING_FG,
+                                                            _ => theme::SUCCESS_FG,
+                                                        };
+                                                        ui.label(egui::RichText::new(format!("[{sev}] {sum}")).small().color(color));
+                                                    }
                                                 }
                                             });
                                     }
@@ -5579,6 +6308,12 @@ impl App {
                         if let Some(id) = approve_visual_requested {
                             match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
                                 Ok(()) => self.status = "外観確認済みとして承認を記録中…".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if let Some(id) = save_combo_rule_requested {
+                            match self.start_task("save-combination-rule", &["--", id.as_str()]) {
+                                Ok(()) => self.status = "0トークン組合せルールを保存中…".into(),
                                 Err(e) => self.status = e,
                             }
                         }
@@ -7353,5 +8088,161 @@ mod tests {
         assert!(app.child.is_none());
         assert!(app.ready);
         assert_eq!(app.status, "Unity launched for review.");
+    }
+
+    #[test]
+    fn combination_rules_hydrate_preserve_manual_edits_and_save_atomically() {
+        let root = tempfile::tempdir().unwrap();
+        let unity_base = root.path().join("data");
+        let unity_ws = unity_base.join("KaihenFactory").join("default");
+        fs::create_dir_all(unity_ws.join(".kaihenfactory")).unwrap();
+
+        let av_guid = "a".repeat(32);
+        let it_guid = "b".repeat(32);
+        let catalog_json = json!({
+            "products": [
+                {
+                    "product_key": "local:b1",
+                    "name": "Milltina",
+                    "product_id": "1001",
+                    "selection_role": "avatar",
+                    "selection_action": "select_avatar",
+                    "can_select_avatar": true,
+                    "can_add_item": false,
+                    "selectable_prefab_count": 1,
+                    "package_count": 1,
+                    "packages": [{
+                        "source": "b1/av.unitypackage",
+                        "sha256": "1".repeat(64),
+                        "prefabs": [{
+                            "guid": av_guid,
+                            "path": "Assets/Milltina/Milltina.prefab",
+                            "blendshapes": ["MiscShape", "Shrink_Shoulder", "(Wear bra)Breasts_Big"],
+                            "renderer_nodes": [
+                                {"path": "Body", "name": "Body", "renderer_type": "SkinnedMeshRenderer", "active": true},
+                                {"path": "Horn_L", "name": "Horn_L", "renderer_type": "SkinnedMeshRenderer", "active": true},
+                                {"path": "FX_Particle", "name": "FX_Particle", "renderer_type": "ParticleSystemRenderer", "active": true}
+                            ]
+                        }]
+                    }]
+                },
+                {
+                    "product_key": "local:b2",
+                    "name": "Denwa Outfit",
+                    "product_id": "2001",
+                    "selection_role": "clothing",
+                    "selection_action": "toggle_item",
+                    "can_select_avatar": false,
+                    "can_add_item": true,
+                    "selectable_prefab_count": 1,
+                    "package_count": 1,
+                    "triggers_base_clothing_strip": true,
+                    "strip_trigger_prefab_guids": [it_guid],
+                    "packages": [{
+                        "source": "b2/denwa.unitypackage",
+                        "sha256": "2".repeat(64),
+                        "prefabs": [{
+                            "guid": it_guid,
+                            "path": "Assets/Denwa/Denwa_Milltina_Opaque.prefab",
+                            "blendshapes": ["Collar_Wide", "Breasts_Normal"],
+                            "renderer_nodes": [
+                                {"path": "Dress_Main", "name": "Dress_Main", "renderer_type": "SkinnedMeshRenderer", "active": true}
+                            ]
+                        }]
+                    }]
+                }
+            ],
+            "combination_rules": [
+                {
+                    "rule_id": "prod_pair",
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": "",
+                    "item_product_key": "local:b2",
+                    "item_prefab_guid": "",
+                    "strip_base_clothing": false,
+                    "overrides": [
+                        {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 20.0}
+                    ],
+                    "source": "user_saved",
+                    "updated_at": "100"
+                },
+                {
+                    "rule_id": "guid_pair_exact",
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": av_guid,
+                    "item_product_key": "local:b2",
+                    "item_prefab_guid": it_guid,
+                    "strip_base_clothing": true,
+                    "overrides": [
+                        {"kind": "blendshape", "target_path": "", "name": "Shrink_Shoulder", "value": 45.0},
+                        {"kind": "toggle", "target_path": "Horn_L", "enabled": false}
+                    ],
+                    "floor_adjust_offset": 0.025,
+                    "source": "user_saved",
+                    "updated_at": "200"
+                }
+            ]
+        });
+
+        let catalog: Catalog = serde_json::from_value(catalog_json).unwrap();
+        assert_eq!(catalog.combination_rules.len(), 2);
+        assert_eq!(catalog.products[0].packages[0].prefabs[0].renderer_nodes.len(), 3);
+        let prioritized = prioritize_blendshapes(&catalog.products[0].packages[0].prefabs[0].blendshapes);
+        assert_eq!(prioritized[0], "Shrink_Shoulder");
+        assert_eq!(prioritized[1], "(Wear bra)Breasts_Big");
+        assert!(is_helper_renderer_node(&catalog.products[0].packages[0].prefabs[0].renderer_nodes[2]));
+        assert!(!is_helper_renderer_node(&catalog.products[0].packages[0].prefabs[0].renderer_nodes[1]));
+
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.paths = [root.path().to_string_lossy().into_owned(), unity_base.to_string_lossy().into_owned()];
+        app.catalog = catalog;
+        app.avatar = Some("local:b1".into());
+        app.items = vec!["local:b2".into()];
+        app.selections.insert("local:b1".into(), SelectedPrefab { guid: av_guid.clone(), package: None });
+        app.selections.insert("local:b2".into(), SelectedPrefab { guid: it_guid.clone(), package: None });
+
+        app.sync_combination_rules_for_current_selection(false);
+        assert_eq!(app.active_combination_rule_ids, vec!["prod_pair", "guid_pair_exact"]);
+        assert!(app.mod_base_strip_clothing);
+        assert!(app.enable_floor_adjust);
+        assert!((app.floor_adjust_offset - 0.025).abs() < 1e-4);
+        let shrink = app
+            .overrides_draft
+            .iter()
+            .find(|ov| ov.kind == OverrideKind::BlendShape && ov.name == "Shrink_Shoulder")
+            .unwrap();
+        assert!((shrink.value - 45.0).abs() < 1e-4, "higher specificity guid pair rule must win");
+
+        // Manual edit sets combo_rule_manual_edit and is preserved across re-syncs.
+        app.upsert_toggle_override("Dress_Main", false);
+        app.upsert_blendshape_override("", "Shrink_Shoulder", 60.0);
+        assert!(app.combo_rule_manual_edit);
+        app.sync_combination_rules_for_current_selection(true);
+        let shrink_after = app
+            .overrides_draft
+            .iter()
+            .find(|ov| ov.kind == OverrideKind::BlendShape && ov.name == "Shrink_Shoulder")
+            .unwrap();
+        assert!((shrink_after.value - 60.0).abs() < 1e-4);
+
+        // Save current combination rule writes atomic JSON and updates in-memory catalog immediately.
+        let saved_ids = app.save_current_combination_rule().unwrap();
+        let expected_id = format!("{av_guid}__{it_guid}");
+        assert_eq!(saved_ids, vec![expected_id.clone()]);
+        let rules_path = unity_ws.join(".kaihenfactory/combination_rules.json");
+        assert!(rules_path.is_file());
+        let saved_json: Value = serde_json::from_str(&fs::read_to_string(&rules_path).unwrap()).unwrap();
+        assert_eq!(saved_json[&expected_id]["source"].as_str(), Some("user_saved"));
+        assert_eq!(saved_json[&expected_id]["overrides"].as_array().unwrap().len(), 3);
+        assert!(app.catalog.combination_rules.iter().any(|r| r["rule_id"].as_str() == Some(expected_id.as_str())));
+
+        // Gallery card saveable check helper.
+        assert!(!request_has_saveable_combination_adjustments(&json!({"items": [], "overrides": [{"kind": "toggle"}]})));
+        assert!(!request_has_saveable_combination_adjustments(&json!({"items": [{"product_key": "local:b2"}], "overrides": []})));
+        assert!(request_has_saveable_combination_adjustments(&json!({
+            "items": [{"product_key": "local:b2"}],
+            "overrides": [{"kind": "toggle", "target_path": "Horn_L", "enabled": false}]
+        })));
     }
 }
