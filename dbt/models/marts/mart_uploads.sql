@@ -55,7 +55,7 @@ with requests as (
         coalesce(result.combination_rule_hits, cast([] as varchar[])) as combination_rule_hits,
         coalesce(result.auto_combination_adjustments, cast([] as varchar[])) as auto_combination_adjustments,
         coalesce(va.visual_approved, false) as visual_approved,
-        (result.preview_status = 'rendered' and coalesce(len(result.preview_paths), 0) >= 4) as has_complete_previews,
+        coalesce(result.has_complete_previews, false) as has_complete_previews,
         result.scale_compensation, result.sdk_autofix_applied, result.validation_warnings,
         c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
         h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
@@ -147,7 +147,7 @@ select selection_id, platform, avatar_name, state,
         when state = 'upload_review_required' and historical_upload
             then '過去アップロード後に構成が変わっています。Unityで内容を確認してください。'
         when state = 'upload_review_required'
-            then '4アングル画像が未作成の旧履歴です。「このコーデで再編集」から作り直すか、不要なら「Upload対象から外す」を押してください。'
+            then '4アングル画像が揃っていません。「このコーデで再編集」から作り直すか、不要なら「Upload対象から外す」を押してください。'
         when state = 'pending'
             then '「保存済みを実行」で4アングル試着とCAU準備を作成できます。'
         when state = 'compatibility_unconfirmed'

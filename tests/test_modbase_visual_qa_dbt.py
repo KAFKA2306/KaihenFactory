@@ -200,12 +200,17 @@ class ModBaseAndVisualQaPythonTests(unittest.TestCase):
             res_obj["preview_paths"] = previews
             (res_dir / f"{sel_id}.json").write_text(json.dumps(res_obj), encoding="utf-8")
 
+            self.assertTrue(next(kaihen.current_results(unity, res_dir))["has_complete_previews"])
             _, _, ev1 = kaihen.approve_visual_review(unity, data, sel_id)
             _, _, ev2 = kaihen.approve_visual_review(unity, data, sel_id)
             self.assertEqual(ev1, ev2)
             ev_files = list(ev_dir.glob("*.json"))
             self.assertEqual(len(ev_files), 1)
             self.assertEqual(json.loads(ev_files[0].read_text())["event_type"], "visual_review_approved")
+            (prev_dir / "feet.png").unlink()
+            self.assertFalse(next(kaihen.current_results(unity, res_dir))["has_complete_previews"])
+            with self.assertRaisesRegex(ValueError, "previews are incomplete"):
+                kaihen.approve_visual_review(unity, data, sel_id)
 
 
 class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
@@ -479,11 +484,13 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             sel_legacy = str(uuid.uuid4())
             sel_review = str(uuid.uuid4())
             sel_pass = str(uuid.uuid4())
+            sel_missing_preview = str(uuid.uuid4())
             sel_mf_per_item = str(uuid.uuid4())
             sel_mf_from_res = str(uuid.uuid4())
             (sources / "requests.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "decision": "accepted", "avatar_name": "Legacy", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
                 json.dumps({"selection_id": sel_review, "decision": "accepted", "avatar_name": "ReviewReq", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
+                json.dumps({"selection_id": sel_missing_preview, "decision": "accepted", "avatar_name": "MissingPreview", "platforms": ["windows"], "items": []}),
                 json.dumps({
                     "selection_id": sel_pass, "decision": "accepted", "saved_at_ns": 100,
                     "avatar_name": "Passed", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
@@ -515,11 +522,15 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 }),
             ]) + "\n", encoding="utf-8")
             (sources / "results.ndjson").write_text("\n".join([
+                json.dumps({"selection_id": sel_missing_preview, "state": "cau_registered",
+                            "current_prefab_sha256": "face", "current_cau_present": True,
+                            "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"],
+                            "has_complete_previews": False, "visual_qa_status": "passed"}),
                 json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "4" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_legacy}.asset", "current_prefab_sha256": "dead", "current_cau_present": True, "preview_status": "skipped", "preview_paths": []}),
-                json.dumps({"selection_id": sel_review, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "5" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_review}.asset", "current_prefab_sha256": "beef", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_review, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "5" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_review}.asset", "current_prefab_sha256": "beef", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
             ]) + "\n", encoding="utf-8")
             (sources / "events.ndjson").write_text("", encoding="utf-8")
             (sources / "assets.ndjson").write_text("", encoding="utf-8")
@@ -614,6 +625,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(uploads[sel_legacy], ("upload_review_required", False))
                 self.assertEqual(uploads[sel_review], ("upload_review_required", True))
                 self.assertEqual(uploads[sel_pass], ("cau_registered", False))
+                self.assertEqual(uploads[sel_missing_preview], ("upload_review_required", False))
 
                 mf_pairs = {r[0] for r in con.execute(
                     "select source_profile_id from main.mart_combinations where compatibility_tier = 'convertible' and avatar_product_key = 'local:b2'"
