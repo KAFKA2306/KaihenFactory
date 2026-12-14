@@ -4,7 +4,9 @@
 
 **Unityを開かずに、次のコーデを選ぶ。**
 
-BOOTHの商品ページと同じ画像から衣装や髪型を選び、まとめて改変できます。Unityで見た目を確認したら、本人がCAUで一括アップロードを開始します。購入資産と改変履歴は端末内に保存します。
+BOOTHの商品画像から衣装や髪型を選び、まとめて改変できます。購入資産と改変履歴は端末内に保存します。
+
+**最初は、持っているアバターと対応衣装を1着ずつ選び、「4アングル試着を作成」を押します。** 画像を確認したあと、[VRChatで自分だけ試着](#自分だけで試着する)できます。試着にアップロード権限は不要です。
 
 [導入済みの方は起動へ](#2-起動する)
 
@@ -113,9 +115,18 @@ mise run propose-edit "保存済みコーデのselection_id" "目を少し丸く
 
 ## 5. VRChatへアップロードする
 
-SDKの `Avatar Creator Status` が `Not yet allowed` なら、`アップロード待ち` でも、できるのは下の試着までです。アップロードには [New User 以上の VRChat アカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)が必要です。Steam・Meta・Picoなどのプラットフォームアカウントで遊んでいる場合は、先に[公式のアカウント移行手順](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)を確認してください。
+### 自分だけで試着する
 
-Windowsで試着するには、Unityの `Assets/KaihenFactory/Prefabs` に生成されたPrefabをシーンに置き、VRChat SDKの `Builder` で [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。VRChatの `Avatars` → `SDK Test Avatars` で着替えられます。試着中の姿は自分にだけ見えます。
+4アングル画像はアプリ内の確認です。VRChatで着た姿を確認するには、Unityで `Assets/KaihenFactory/Prefabs` の生成Prefabをシーンに置き、SDKの `Builder` で試着用にビルドします。
+
+- **Windows：** [Build & Test](https://creators.vrchat.com/avatars/#local-avatar-testing) を選びます。
+- **Androidスマホ：** Unityに `Android Build Support` を入れ、Builderで `Android` を選びます。スマホを自分のPCにUSB接続し、デバッグを許可。スマホ側でVRChatのワールドに入り、Unityで [Build and Test New Build](https://creators.vrchat.com/platforms/android/build-test-mobile/#avatars) を押します。
+
+どちらも端末のVRChatで `Avatars` → `SDK Test Avatars` を開きます。試着した姿は自分にだけ見えます。Androidの試着はWindows版の確認にはなりません。
+
+### アップロードする
+
+SDKの `Avatar Creator Status` が `Not yet allowed` なら、アップロードはできません。必要なのは [New User以上のVRChatアカウント](https://help.vrchat.com/hc/en-us/articles/360062658813-Why-can-t-I-upload-avatars-or-worlds-yet)です。Steam・Meta・Picoなどで遊んでいる場合は、[公式のアカウント移行手順](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)を確認してください。
 
 GUIの中央「4アングル試着」タブで `CAU準備完了`（4アングルQA合格または確認承認済み）を確認したうえで、「Unity (CAU) を開く」（CLI: `mise run open-review`）からUnityを起動し、SDKにログインしてCAUの `Upload N Avatars`（1体なら `Upload This Avatar`）を押します。設定が自動選択されなければ、`Tools > KaihenFactory > Select pending CAU settings` を使います。
 
