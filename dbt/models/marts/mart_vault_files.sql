@@ -27,7 +27,35 @@ request_pages as (
             when count(*) over (partition by base_slug) > 1 or base_slug != selection_id
                 then base_slug || '-' || substr(md5(selection_id), 1, 6)
             else base_slug
-        end as slug
+        end as slug,
+        coalesce(len([x for x in r.items if lower(coalesce(x.fit_mode, '')) = 'mochifitter']), 0) > 0 as has_mf_item,
+        nullif(array_to_string(
+            list_distinct([
+                trim(x.source_character)
+                for x in r.items
+                if lower(coalesce(x.fit_mode, '')) = 'mochifitter'
+                    and nullif(trim(coalesce(x.source_character, '')), '') is not null
+            ]),
+            ', '
+        ), '') as items_mf_source_character,
+        nullif(array_to_string(
+            list_distinct([
+                trim(x.target_character)
+                for x in r.items
+                if lower(coalesce(x.fit_mode, '')) = 'mochifitter'
+                    and nullif(trim(coalesce(x.target_character, '')), '') is not null
+            ]),
+            ', '
+        ), '') as items_mf_target_character,
+        nullif(array_to_string(
+            list_distinct([
+                trim(x.profile_id)
+                for x in r.items
+                if lower(coalesce(x.fit_mode, '')) = 'mochifitter'
+                    and nullif(trim(coalesce(x.profile_id, '')), '') is not null
+            ]),
+            ', '
+        ), '') as items_mf_profile_id
     from request_slugs_raw r
 ),
 role_order as (
@@ -313,10 +341,12 @@ req_page_docs as (
             when rp.compatibility_confirmed and rp.compatibility_source = 'mochifitter' then 'MochiFitter自動変換'
             else '未確認'
         end || ' |' || chr(10) ||
-        '| 適用方式 (`fit_mode`) | `' || coalesce(nullif(rp.fit_mode, ''), 'native') || '`' ||
-        case when coalesce(nullif(rp.fit_mode, ''), 'native') = 'mochifitter'
-            then ' (' || coalesce(nullif(rp.source_character, ''), '?') || ' → ' || coalesce(nullif(rp.target_character, ''), '?') ||
-                 case when nullif(trim(coalesce(rp.profile_id, '')), '') is not null then ', Profile `' || rp.profile_id || '`' else '' end || ')'
+        '| 適用方式 (`fit_mode`) | `' || coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else 'native' end) || '`' ||
+        case when coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else 'native' end) = 'mochifitter'
+            then ' (' || coalesce(nullif(trim(coalesce(res.source_character, '')), ''), nullif(trim(coalesce(rp.source_character, '')), ''), rp.items_mf_source_character, '?') || ' → ' || coalesce(nullif(trim(coalesce(res.target_character, '')), ''), nullif(trim(coalesce(rp.target_character, '')), ''), rp.items_mf_target_character, '?') ||
+                 case when coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) is not null
+                     then ', Profile `' || coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) || '`'
+                     else '' end || ')'
             else '' end || ' |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
         '| 公開設定 (Visibility) | `' || coalesce(nullif(res.requested_visibility, ''), nullif(rp.visibility, ''), 'private') || '` |' || chr(10) ||
@@ -383,11 +413,11 @@ req_page_docs as (
             from {{ ref('mart_uploads') }} u
             where u.selection_id = rp.selection_id
         ), '| - | 未記録 | - | - | - |') || chr(10) || chr(10) ||
-        case when coalesce(nullif(res.fit_mode, ''), rp.fit_mode) = 'mochifitter' then
+        case when coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else '' end) = 'mochifitter' then
             '## MochiFitter 変換来歴' || chr(10) || chr(10) ||
-            '- 変換方向: `' || coalesce(nullif(res.source_character, ''), rp.source_character, '-') || ' → ' || coalesce(nullif(res.target_character, ''), rp.target_character, '-') || '`' ||
-            case when nullif(trim(coalesce(res.profile_id, rp.profile_id, '')), '') is not null
-                then ' · Profile ID: `' || coalesce(nullif(res.profile_id, ''), rp.profile_id) || '`'
+            '- 変換方向: `' || coalesce(nullif(trim(coalesce(res.source_character, '')), ''), nullif(trim(coalesce(rp.source_character, '')), ''), rp.items_mf_source_character, '-') || ' → ' || coalesce(nullif(trim(coalesce(res.target_character, '')), ''), nullif(trim(coalesce(rp.target_character, '')), ''), rp.items_mf_target_character, '-') || '`' ||
+            case when coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) is not null
+                then ' · Profile ID: `' || coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) || '`'
                 else '' end || chr(10) ||
             '- Stage 1 Config (Source → Template): `' || coalesce(nullif(res.mochifitter_stage1_config, ''), '-') || '`' || chr(10) ||
             '- Stage 2 Config (Template → Target): `' || coalesce(nullif(res.mochifitter_stage2_config, ''), '-') || '`' || chr(10) ||
