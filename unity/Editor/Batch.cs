@@ -1078,6 +1078,25 @@ namespace KaihenFactory {
             return false;
         }
 
+        static bool HasChestOrShrinkBlendshape(SkinnedMeshRenderer smr) {
+            var mesh = smr?.sharedMesh;
+            if (mesh == null) return false;
+            if (mesh.GetBlendShapeIndex("(Wear bra)Breasts_Big") >= 0 ||
+                mesh.GetBlendShapeIndex("Breasts_Big") >= 0 ||
+                mesh.GetBlendShapeIndex("Breasts_Cow") >= 0) {
+                return true;
+            }
+            for (var bi = 0; bi < mesh.blendShapeCount; bi++) {
+                var nm = mesh.GetBlendShapeName(bi) ?? "";
+                if (nm.StartsWith("Shrink_", StringComparison.OrdinalIgnoreCase) ||
+                    nm.IndexOf("Breasts_Big", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    nm.IndexOf("Breasts_Cow", StringComparison.OrdinalIgnoreCase) >= 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         static void SyncCompatibleNativeBodyBlendshapes(
             GameObject root, GameObject outfit, IEnumerable<GameObject> allOutfits,
             OverrideSpec[] overrides, List<string> warnings, List<string> autoAdjustments,
@@ -1091,10 +1110,12 @@ namespace KaihenFactory {
                 .ToArray();
             if (avatarBodySmrs.Length == 0) return;
 
-            var bodySmr = avatarBodySmrs.FirstOrDefault(r =>
-                r.name.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                r.sharedMesh.GetBlendShapeIndex("(Wear bra)Breasts_Big") >= 0 ||
-                r.sharedMesh.GetBlendShapeIndex("Breasts_Big") >= 0);
+            var bodySmr =
+                avatarBodySmrs.FirstOrDefault(HasChestOrShrinkBlendshape) ??
+                avatarBodySmrs.FirstOrDefault(r =>
+                    r.name.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    !string.Equals(r.name, "Body", StringComparison.Ordinal)) ??
+                avatarBodySmrs.FirstOrDefault(r => string.Equals(r.name, "Body", StringComparison.Ordinal));
 
             var hasOutfitVariants = false;
             var outfitSupportsBig = false;
@@ -1151,18 +1172,25 @@ namespace KaihenFactory {
                 moBounds.size.y >= 0.25f;
 
             // 1. Generalized Shrink / Chest / Body Safety Alignment on base avatar body.
-            if (bodySmr != null && bodySmr.sharedMesh != null && !hasNoBraSync) {
-                var appliedBody = new List<string>();
-                void ApplyIfUnset(string name, float val, bool above) {
-                    if (IsExplicitBlendShapeOverride(overrides, bodySmr, root, name)) return;
-                    var idx = bodySmr.sharedMesh.GetBlendShapeIndex(name);
+            if (!hasNoBraSync) {
+                var appliedBySmr = new Dictionary<SkinnedMeshRenderer, List<string>>();
+                var appliedSmrOrder = new List<SkinnedMeshRenderer>();
+                void ApplyIfUnset(SkinnedMeshRenderer smr, string name, float val, bool above) {
+                    if (smr == null || smr.sharedMesh == null) return;
+                    if (IsExplicitBlendShapeOverride(overrides, smr, root, name)) return;
+                    var idx = smr.sharedMesh.GetBlendShapeIndex(name);
                     if (idx < 0) return;
-                    var cur = bodySmr.GetBlendShapeWeight(idx);
+                    var cur = smr.GetBlendShapeWeight(idx);
                     if (above ? cur <= val + 0.01f : cur >= val - 0.01f) return;
-                    bodySmr.SetBlendShapeWeight(idx, val);
+                    smr.SetBlendShapeWeight(idx, val);
                     var entry = $"{name}={val:0.#}";
-                    appliedBody.Add(entry);
-                    autoAdjustments?.Add($"body_shrink_align: {bodySmr.name}.{entry}");
+                    if (!appliedBySmr.TryGetValue(smr, out var appliedList)) {
+                        appliedList = new List<string>();
+                        appliedBySmr[smr] = appliedList;
+                        appliedSmrOrder.Add(smr);
+                    }
+                    appliedList.Add(entry);
+                    autoAdjustments?.Add($"body_shrink_align: {smr.name}.{entry}");
                 }
                 var hasSpineShrink = HasShapePrefix(shapeChangerNames, "Shrink_Spine");
                 var hasChestShrink = HasShapePrefix(shapeChangerNames, "Shrink_Chest");
@@ -1174,35 +1202,41 @@ namespace KaihenFactory {
                     hasHipShrink || hasUpperLegShrink || hasWaistShrink || HasShapePrefix(shapeChangerNames, "Shrink_");
 
                 if (!outfitSupportsBig && (hasOutfitVariants || hasAnyShrink || (isMochiTorsoOutfit && !hasOutfitMaControl))) {
-                    var bodyMesh = bodySmr.sharedMesh;
-                    for (var bi = 0; bi < bodyMesh.blendShapeCount; bi++) {
-                        var bsName = bodyMesh.GetBlendShapeName(bi) ?? "";
-                        if (bsName.IndexOf("Breasts_Big", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            bsName.IndexOf("Breasts_Cow", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            bsName.IndexOf("Nipple_ON", StringComparison.OrdinalIgnoreCase) >= 0) {
-                            ApplyIfUnset(bsName, 0f, true);
+                    foreach (var smr in avatarBodySmrs) {
+                        var bodyMesh = smr.sharedMesh;
+                        if (bodyMesh == null) continue;
+                        for (var bi = 0; bi < bodyMesh.blendShapeCount; bi++) {
+                            var bsName = bodyMesh.GetBlendShapeName(bi) ?? "";
+                            if (bsName.IndexOf("Breasts_Big", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bsName.IndexOf("Breasts_Cow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bsName.IndexOf("Nipple_ON", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                ApplyIfUnset(smr, bsName, 0f, true);
+                            }
                         }
                     }
                 }
-                if (hasAnyShrink) {
+                if (hasAnyShrink && bodySmr != null && bodySmr.sharedMesh != null) {
                     if (hasUpperArmShrink && !HasShapePrefix(shapeChangerNames, "Shrink_Shoulder") && !hasChestShrink)
-                        ApplyIfUnset("Shrink_Shoulder", 25f, false);
+                        ApplyIfUnset(bodySmr, "Shrink_Shoulder", 25f, false);
                     if (hasHipShrink && !hasUpperLegShrink && !shapeChangerNames.Contains("Thigh_small")) {
                         if (bodySmr.sharedMesh.GetBlendShapeIndex("Thigh_small") >= 0)
-                            ApplyIfUnset("Thigh_small", 100f, false);
+                            ApplyIfUnset(bodySmr, "Thigh_small", 100f, false);
                         else if (bodySmr.sharedMesh.GetBlendShapeIndex("Shrink_Upper_leg_1") >= 0)
-                            ApplyIfUnset("Shrink_Upper_leg_1", 30f, false);
+                            ApplyIfUnset(bodySmr, "Shrink_Upper_leg_1", 30f, false);
                         else
-                            ApplyIfUnset("Shrink_Upper_leg", 30f, false);
+                            ApplyIfUnset(bodySmr, "Shrink_Upper_leg", 30f, false);
                     }
                     if (hasSpineShrink && hasHipShrink && !hasWaistShrink)
-                        ApplyIfUnset("Shrink_Waist", 50f, false);
+                        ApplyIfUnset(bodySmr, "Shrink_Waist", 50f, false);
                     if (hasUpperLegShrink && hasSpineShrink && !hasHipShrink)
-                        ApplyIfUnset("Shrink_Hip", 30f, false);
+                        ApplyIfUnset(bodySmr, "Shrink_Hip", 30f, false);
                 }
-                if (appliedBody.Count > 0) {
-                    EditorUtility.SetDirty(bodySmr);
-                    warnings.Add($"Auto-aligned '{bodySmr.name}' blendshapes: " + string.Join(", ", appliedBody));
+                foreach (var smr in appliedSmrOrder) {
+                    var appliedBody = appliedBySmr[smr];
+                    if (appliedBody.Count > 0) {
+                        EditorUtility.SetDirty(smr);
+                        warnings.Add($"Auto-aligned '{smr.name}' blendshapes: " + string.Join(", ", appliedBody));
+                    }
                 }
             }
 

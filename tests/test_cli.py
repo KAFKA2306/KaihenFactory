@@ -476,6 +476,10 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("floor_adjust_offset", batch_cs)
         self.assertIn("VisemeSkinnedMesh", batch_cs)
         self.assertIn("Headless VRChat SDK diagnostics ran in batchmode", batch_cs)
+        # 4. SyncCompatibleNativeBodyBlendshapes avoids head "Body" collision and zeros chest shapes across all avatar body SMRs.
+        self.assertIn("HasChestOrShrinkBlendshape", batch_cs)
+        self.assertIn('!string.Equals(r.name, "Body", StringComparison.Ordinal)', batch_cs)
+        self.assertIn("foreach (var smr in avatarBodySmrs)", batch_cs)
 
 
 class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
