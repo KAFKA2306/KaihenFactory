@@ -620,6 +620,24 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 ).fetchall()}
                 self.assertEqual(mf_pairs, {"195", "196"})
 
+                # Verify outfit_suggestion_cards SQL against real dbt mart_combinations schema (multi-route convertible card).
+                card_cur = con.execute(kaihen.OUTFIT_SUGGESTION_CARDS_SQL)
+                card_cols = [c[0] for c in card_cur.description]
+                card_rows = [dict(zip(card_cols, r)) for r in card_cur.fetchall()]
+                conv_cards = [
+                    c for c in card_rows
+                    if c["avatar_product_key"] == "local:b2" and c["compatibility_tier"] == "convertible"
+                ]
+                self.assertTrue(conv_cards, "expected convertible suggestion cards for local:b2")
+                multi_conv = [c for c in conv_cards if c["route_count"] > 1]
+                self.assertTrue(multi_conv, "expected multi-route convertible card with route_count > 1")
+                for c in multi_conv:
+                    self.assertIsNone(c["route"])
+                    self.assertIsNotNone(c["default_route"])
+                    self.assertIn("profiles_owned", c)
+                    self.assertIn("profiles_free", c)
+                    self.assertTrue(c["evidence"])
+
                 targets = dict(con.execute(
                     "select profile_id, (installed_locally, missing_local, forward_config_found, reverse_config_found) "
                     "from main.mart_mochifitter_free_targets"
