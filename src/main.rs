@@ -2027,24 +2027,114 @@ fn is_helper_renderer_node(node: &PrefabRendererNode) -> bool {
         .any(|tok| hay.contains(tok))
 }
 
+fn is_priority_body_blendshape(shape: &str) -> bool {
+    let low = shape.trim().to_ascii_lowercase();
+    low.contains("shrink_")
+        || low.contains("breast")
+        || low.contains("bust")
+        || low.contains("nipple")
+        || low.contains("thigh")
+        || low.contains("waist")
+        || low.contains("chest")
+        || low.contains("belly")
+        || low.contains("squeeze")
+        || low.contains("foot_heel")
+        || low.contains("hip_")
+        || low.contains("_hip")
+}
+
 fn prioritize_blendshapes(shapes: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut priority = Vec::new();
     let mut rest = Vec::new();
+    let mut vrc_rest = Vec::new();
     for s in shapes {
         let trimmed = s.trim();
-        if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
+        if trimmed.is_empty() || trimmed.contains("---") || !seen.insert(trimmed.to_owned()) {
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
-        if low.contains("shrink_") || low.contains("breast") || low.contains("thigh") || low.contains("waist") || low.contains("chest") {
+        if low.starts_with("vrc.") {
+            vrc_rest.push(trimmed.to_owned());
+        } else if is_priority_body_blendshape(trimmed) {
             priority.push(trimmed.to_owned());
         } else {
             rest.push(trimmed.to_owned());
         }
     }
     priority.extend(rest);
+    priority.extend(vrc_rest);
     priority
+}
+
+fn default_avatar_blendshape_target(pf: &PrefabCandidate, shape: &str) -> String {
+    let active_smrs: Vec<&PrefabRendererNode> = pf
+        .renderer_nodes
+        .iter()
+        .filter(|n| {
+            n.renderer_type == "SkinnedMeshRenderer"
+                && n.active
+                && !n.path.is_empty()
+                && !is_helper_renderer_node(n)
+        })
+        .collect();
+    if active_smrs.len() == 1 {
+        return active_smrs[0].path.clone();
+    }
+    if is_priority_body_blendshape(shape) {
+        let non_exact_body: Vec<&&PrefabRendererNode> = active_smrs
+            .iter()
+            .filter(|n| {
+                let leaf = n.name.trim();
+                leaf.to_ascii_lowercase().contains("body") && leaf != "Body"
+            })
+            .collect();
+        if non_exact_body.len() == 1 {
+            return non_exact_body[0].path.clone();
+        }
+        if non_exact_body.is_empty() {
+            let exact_body: Vec<&&PrefabRendererNode> = active_smrs
+                .iter()
+                .filter(|n| n.name.trim() == "Body")
+                .collect();
+            if exact_body.len() == 1 {
+                return exact_body[0].path.clone();
+            }
+        }
+    }
+    String::new()
+}
+
+fn default_outfit_blendshape_target(pf: &PrefabCandidate) -> String {
+    let non_helper_smrs: Vec<&PrefabRendererNode> = pf
+        .renderer_nodes
+        .iter()
+        .filter(|n| {
+            n.renderer_type == "SkinnedMeshRenderer"
+                && !n.path.is_empty()
+                && !is_helper_renderer_node(n)
+        })
+        .collect();
+    let active_smrs: Vec<&&PrefabRendererNode> =
+        non_helper_smrs.iter().filter(|n| n.active).collect();
+    if active_smrs.len() == 1 {
+        return active_smrs[0].path.clone();
+    }
+    if non_helper_smrs.len() == 1 {
+        return non_helper_smrs[0].path.clone();
+    }
+    active_smrs
+        .first()
+        .map(|n| n.path.clone())
+        .or_else(|| non_helper_smrs.first().map(|n| n.path.clone()))
+        .or_else(|| {
+            pf.renderer_nodes
+                .iter()
+                .find(|n| n.renderer_type == "SkinnedMeshRenderer" && !n.path.is_empty())
+                .map(|n| n.path.clone())
+        })
+        .or_else(|| pf.attachable_paths.first().cloned())
+        .unwrap_or_default()
 }
 
 fn request_has_saveable_combination_adjustments(req: &Value) -> bool {
@@ -5064,16 +5154,19 @@ impl App {
                                                     }
                                                 });
                                             }
-                                            if !ip.blendshapes.is_empty() {
+                                            let prioritized_item_shapes = prioritize_blendshapes(&ip.blendshapes);
+                                            if !prioritized_item_shapes.is_empty() {
+                                                let default_target = default_outfit_blendshape_target(ip);
                                                 ui.horizontal_wrapped(|ui| {
-                                                    for shape in ip.blendshapes.iter().take(6) {
-                                                        if ui.small_button(format!("Shape:{shape}")).clicked() {
-                                                            let mut d = OverrideDraft::new(OverrideKind::BlendShape);
-                                                            d.name = shape.clone();
-                                                            if let Some(first_path) = ip.attachable_paths.first() {
-                                                                d.target_path = first_path.clone();
-                                                            }
-                                                            self.overrides_draft.push(d);
+                                                    for shape in prioritized_item_shapes.iter().take(6) {
+                                                        let btn = ui.small_button(format!("Shape:{shape}"));
+                                                        let btn = if default_target.is_empty() {
+                                                            btn
+                                                        } else {
+                                                            btn.on_hover_text(&default_target)
+                                                        };
+                                                        if btn.clicked() {
+                                                            self.upsert_blendshape_override(&default_target, shape, 100.0);
                                                         }
                                                     }
                                                 });
@@ -5415,13 +5508,7 @@ impl App {
                                                 if prioritized.is_empty() {
                                                     return None;
                                                 }
-                                                let default_target = ip
-                                                    .renderer_nodes
-                                                    .iter()
-                                                    .find(|n| n.renderer_type == "SkinnedMeshRenderer" && !n.path.is_empty())
-                                                    .map(|n| n.path.clone())
-                                                    .or_else(|| ip.attachable_paths.first().cloned())
-                                                    .unwrap_or_default();
+                                                let default_target = default_outfit_blendshape_target(ip);
                                                 Some((lbl.clone(), default_target, prioritized))
                                             })
                                             .collect();
@@ -5438,8 +5525,18 @@ impl App {
                                                         );
                                                         ui.horizontal_wrapped(|ui| {
                                                             for shape in avatar_shapes.iter().take(12) {
-                                                                if ui.small_button(shape).clicked() {
-                                                                    self.upsert_blendshape_override("", shape, 100.0);
+                                                                let avatar_target = base_pf
+                                                                    .as_ref()
+                                                                    .map(|bp| default_avatar_blendshape_target(bp, shape))
+                                                                    .unwrap_or_default();
+                                                                let btn = ui.small_button(shape);
+                                                                let btn = if avatar_target.is_empty() {
+                                                                    btn
+                                                                } else {
+                                                                    btn.on_hover_text(&avatar_target)
+                                                                };
+                                                                if btn.clicked() {
+                                                                    self.upsert_blendshape_override(&avatar_target, shape, 100.0);
                                                                 }
                                                             }
                                                         });
@@ -9264,5 +9361,131 @@ mod tests {
         assert!(app.status.contains("定期同期の登録に失敗しました"));
         assert!(!app.status.contains("Task did not confirm catalog and Vault publication"));
         assert!(root.path().join("logs/last-failed-task.log").is_file());
+    }
+
+    #[test]
+    fn prioritize_blendshapes_surfaces_body_deformation_skips_dividers_and_defers_vrc() {
+        let raw: Vec<String> = vec![
+            "vrc.v_aa",
+            "vrc.blink",
+            "---Breasts---",
+            "-------",
+            "Eye_Smile",
+            "Thigh_small",
+            "Panty_squeeze",
+            "Sock_squeeze",
+            "Shrink_Clothes_on",
+            "(Wear bra)Breasts_Big",
+            "Nipple_ON",
+            "Belly_Big",
+            "Foot_heel",
+            "Thigh_small",
+            "   ",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let prioritized = prioritize_blendshapes(&raw);
+        assert_eq!(
+            prioritized,
+            vec![
+                "Thigh_small",
+                "Panty_squeeze",
+                "Sock_squeeze",
+                "Shrink_Clothes_on",
+                "(Wear bra)Breasts_Big",
+                "Nipple_ON",
+                "Belly_Big",
+                "Foot_heel",
+                "Eye_Smile",
+                "vrc.v_aa",
+                "vrc.blink",
+            ]
+        );
+    }
+
+    #[test]
+    fn default_blendshape_targets_avoid_face_body_and_helper_collisions() {
+        let milltina = PrefabCandidate {
+            renderer_nodes: vec![
+                PrefabRendererNode {
+                    path: "Body".into(),
+                    name: "Body".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+                PrefabRendererNode {
+                    path: "Milltina_body".into(),
+                    name: "Milltina_body".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+                PrefabRendererNode {
+                    path: "Milltina_clothes".into(),
+                    name: "Milltina_clothes".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+                PrefabRendererNode {
+                    path: "Collider_Helper".into(),
+                    name: "Collider_Helper".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(default_avatar_blendshape_target(&milltina, "Shrink_Clothes_on"), "Milltina_body");
+        assert_eq!(default_avatar_blendshape_target(&milltina, "Panty_squeeze"), "Milltina_body");
+        assert_eq!(default_avatar_blendshape_target(&milltina, "(Wear bra)Breasts_Big"), "Milltina_body");
+        // Non-body shapes leave target_path empty for Batch.cs ApplyOverrides disambiguation.
+        assert_eq!(default_avatar_blendshape_target(&milltina, "Eye_Smile"), "");
+
+        // Single-body avatars resolve exact "Body" for body deformation shapes.
+        let combined_body = PrefabCandidate {
+            renderer_nodes: vec![
+                PrefabRendererNode {
+                    path: "Body".into(),
+                    name: "Body".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+                PrefabRendererNode {
+                    path: "Hair".into(),
+                    name: "Hair".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(default_avatar_blendshape_target(&combined_body, "Thigh_small"), "Body");
+
+        // Outfit target skips helper and inactive renderers.
+        let outfit = PrefabCandidate {
+            renderer_nodes: vec![
+                PrefabRendererNode {
+                    path: "Proxy_Helper".into(),
+                    name: "Proxy_Helper".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+                PrefabRendererNode {
+                    path: "Dress_Alt".into(),
+                    name: "Dress_Alt".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: false,
+                },
+                PrefabRendererNode {
+                    path: "Dress_Main".into(),
+                    name: "Dress_Main".into(),
+                    renderer_type: "SkinnedMeshRenderer".into(),
+                    active: true,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(default_outfit_blendshape_target(&outfit), "Dress_Main");
     }
 }

@@ -502,6 +502,97 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("HasChestOrShrinkBlendshape", batch_cs)
         self.assertIn('!string.Equals(r.name, "Body", StringComparison.Ordinal)', batch_cs)
         self.assertIn("foreach (var smr in avatarBodySmrs)", batch_cs)
+        # 5. Zero-reset of body deformation blendshapes, 400-cap InspectPrefabs, and ApplyOverrides disambiguation.
+        self.assertIn("IsProtectedNonBodyBlendshape", batch_cs)
+        self.assertIn("IsBreastSizeVariant", batch_cs)
+        self.assertIn("Mathf.Abs(cur) <= 0.01f", batch_cs)
+        self.assertIn("above: cur > 0f, isZeroReset: true", batch_cs)
+        self.assertIn('$"body_reset_zero: {smr.name}.{entry}"', batch_cs)
+        self.assertIn('$"Auto-reset \'{smr.name}\' blendshapes to 0: "', batch_cs)
+        self.assertIn("const int maxBlendShapes = 400;", batch_cs)
+        self.assertNotIn("bshapes.Count < 200", batch_cs)
+        self.assertIn("var nonOutfit = active.Where(r => !IsInsideAnyOutfit(r.transform)).ToArray();", batch_cs)
+
+    def test_sync_prefab_inspections_v2_to_v3_only_requeues_200_capped_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            data = unity / "Library" / "KaihenFactory"
+            db_dir = root / "db"
+            sources = root / "sources"
+            for d in (booth, unity, data, db_dir, sources):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Case 1: v2 cache with only <200 blendshapes upgrades seamlessly to v3 without Unity.
+            cache_path = sources / "prefab_inspection_cache.json"
+            small_entry = {
+                "cache_key": "asset:small",
+                "source_kind": "asset",
+                "prefab_guid": "a" * 32,
+                "prefab_path": "Assets/Small.prefab",
+                "preview_png": False,
+                "preview_source": "none",
+                "preview_reason": "skip",
+                "error": "",
+                "blendshapes": ["Breasts_Big", "Shrink_Waist"],
+            }
+            kaihen.save(cache_path, {"inspector_version": 2, "entries": {"asset:small": small_entry}})
+            targets_small = {
+                "asset:small": {
+                    "cache_key": "asset:small",
+                    "source_kind": "asset",
+                    "prefab_guid": "a" * 32,
+                    "prefab_path": "Assets/Small.prefab",
+                    "preview_output_path": str(sources / "small.png"),
+                    "need_preview": False,
+                    "priority": 0,
+                }
+            }
+            ndjson_path, digest = kaihen.sync_prefab_inspections(booth, unity, data, db_dir, sources, targets_small)
+            self.assertEqual(len(digest), 64)
+            rows_small = [json.loads(line) for line in Path(ndjson_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(rows_small), 1)
+            upgraded = kaihen.read_json(cache_path)
+            self.assertEqual(upgraded["inspector_version"], kaihen.INSPECTOR_VERSION)
+            self.assertEqual(upgraded["entries"]["asset:small"]["blendshapes"], ["Breasts_Big", "Shrink_Waist"])
+
+            # Case 2: v2 cache containing a 200-capped avatar entry keeps the cached row while Unity is locked
+            # and leaves inspector_version at 2 so it will re-inspect once Unity closes.
+            capped_entry = {
+                "cache_key": "asset:capped",
+                "source_kind": "asset",
+                "prefab_guid": "b" * 32,
+                "prefab_path": "Assets/Milltina.prefab",
+                "preview_png": False,
+                "preview_source": "none",
+                "preview_reason": "skip",
+                "error": "",
+                "blendshapes": [f"vrc.shape_{i}" for i in range(200)],
+            }
+            kaihen.save(cache_path, {
+                "inspector_version": 2,
+                "entries": {"asset:small": small_entry, "asset:capped": capped_entry},
+            })
+            (unity / "Temp").mkdir(parents=True, exist_ok=True)
+            (unity / "Temp" / "UnityLockfile").write_text("locked", encoding="utf-8")
+            targets_both = {
+                **targets_small,
+                "asset:capped": {
+                    "cache_key": "asset:capped",
+                    "source_kind": "asset",
+                    "prefab_guid": "b" * 32,
+                    "prefab_path": "Assets/Milltina.prefab",
+                    "preview_output_path": str(sources / "capped.png"),
+                    "need_preview": False,
+                    "priority": 0,
+                },
+            }
+            ndjson_both, _ = kaihen.sync_prefab_inspections(booth, unity, data, db_dir, sources, targets_both)
+            rows_both = [json.loads(line) for line in Path(ndjson_both).read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(rows_both), 2)
+            still_v2 = kaihen.read_json(cache_path)
+            self.assertEqual(still_v2["inspector_version"], 2)
 
 
 class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):

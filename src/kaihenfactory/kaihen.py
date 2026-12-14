@@ -1642,7 +1642,7 @@ def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
     return len(catalog["products"]), len(files)
 
 
-INSPECTOR_VERSION = 2
+INSPECTOR_VERSION = 3
 
 
 def _unity_output_dir_files(unity, selection_id):
@@ -1789,15 +1789,19 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
     cache_path = safe(sources, "prefab_inspection_cache.json")
     ndjson_path = safe(sources, "prefab_inspections.ndjson")
     cached_entries = {}
+    cached_version = 0
     if cache_path.is_file():
         try:
             cached_obj = read_json(cache_path)
-            if isinstance(cached_obj, dict) and cached_obj.get("inspector_version") == INSPECTOR_VERSION:
+            ver = cached_obj.get("inspector_version") if isinstance(cached_obj, dict) else None
+            if ver in (INSPECTOR_VERSION, 2):
                 raw_entries = cached_obj.get("entries")
                 if isinstance(raw_entries, dict):
                     cached_entries = dict(raw_entries)
+                    cached_version = ver
         except (OSError, json.JSONDecodeError, ValueError):
             cached_entries = {}
+            cached_version = 0
 
     unipeek_bin = _find_unipeek_bin()
     unipeek_updated = False
@@ -1809,6 +1813,9 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
             continue
         err_str = cached.get("error") or ""
         if err_str and not err_str.startswith("Prefab not found"):
+            pending.append(item)
+            continue
+        if cached_version < INSPECTOR_VERSION and len(cached.get("blendshapes") or ()) >= 200:
             pending.append(item)
             continue
         preview_missing_only = (
@@ -1826,7 +1833,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
             pending.append(item)
             continue
 
-    if unipeek_updated and not pending:
+    if (unipeek_updated or (cached_entries and cached_version < INSPECTOR_VERSION)) and not pending:
         save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
 
     if pending:
@@ -1876,8 +1883,10 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
             inspect_logs.mkdir(parents=True, exist_ok=True)
             total = len(batches)
             abort_batches = False
+            all_batches_ok = True
             for b_idx, (b_assets, b_pkgs) in enumerate(batches, 1):
                 if abort_batches:
+                    all_batches_ok = False
                     break
                 print(
                     f"KAIHEN_PROGRESS: UnityでPrefab構造・サムネイルを検査中 ({b_idx}/{total}: "
@@ -1975,8 +1984,12 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                             entry["preview_source"] = "unipeek"
                                             entry["preview_reason"] = ""
                                         cached_entries[ck] = entry
-                                save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
+                                save(cache_path, {
+                                    "inspector_version": cached_version if cached_version in (2,) else INSPECTOR_VERSION,
+                                    "entries": cached_entries,
+                                })
                             else:
+                                all_batches_ok = False
                                 log_text = inspect_log.read_text(encoding="utf-8", errors="replace") if inspect_log.is_file() else ""
                                 if "Scripts have compiler errors." in log_text or "No valid Unity Editor license" in log_text:
                                     abort_batches = True
@@ -1986,8 +1999,10 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                     flush=True,
                                 )
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    all_batches_ok = False
                     print(f"Prefab詳細検査バッチ {b_idx}/{total} エラー: {exc}", file=sys.stderr, flush=True)
-            save(cache_path, {"inspector_version": INSPECTOR_VERSION, "entries": cached_entries})
+            final_version = INSPECTOR_VERSION if all_batches_ok else (cached_version or INSPECTOR_VERSION)
+            save(cache_path, {"inspector_version": final_version, "entries": cached_entries})
 
     active_rows = [
         cached_entries[ck]
@@ -5537,7 +5552,8 @@ def propose_edit(unity, data, selection_id, instruction):
         raise ValueError("改変元Prefabを一意に検査できません。再同期して確認してください")
     prefab = matches[0]
     candidates = [{"kind": "blendshape", "target_path": "", "name": name}
-                  for name in sorted(set(prefab.get("blendshapes") or [])) if name]
+                  for name in sorted(set(prefab.get("blendshapes") or []))
+                  if name and "---" not in name]
     attachable = set(prefab.get("attachable_paths") or [])
     nodes = prefab.get("renderer_nodes") or []
     for node in nodes:
