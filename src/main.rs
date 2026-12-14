@@ -255,6 +255,36 @@ fn resolve_mochifitter_avatar_name<'a>(
         .unwrap_or(avatar_product_id)
 }
 
+fn format_mochifitter_profile_row_label(p: &Value) -> String {
+    let profile_id = p["profile_id"].as_str().unwrap_or("").trim();
+    let avatar_name = p["avatar_name"].as_str().unwrap_or("").trim();
+    let price = if p["free"].as_bool() == Some(true) {
+        "無料"
+    } else {
+        "有料/要確認"
+    };
+    let origin = if p["official"].as_bool() == Some(true) {
+        "公式"
+    } else {
+        "非公式"
+    };
+    let dl_status = if p["installed_locally"].as_bool() == Some(true) {
+        "Unity導入済み"
+    } else if p["product_saved"].as_bool() == Some(true) {
+        "BOOTH保存済み"
+    } else {
+        "未導入"
+    };
+    let prefix = if profile_id.is_empty() {
+        avatar_name.to_owned()
+    } else if avatar_name.is_empty() {
+        format!("#{profile_id}")
+    } else {
+        format!("#{profile_id} {avatar_name}")
+    };
+    format!("{prefix} / {price} / {origin} / {dl_status}")
+}
+
 fn dedup_preserve_order(urls: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -5455,20 +5485,7 @@ impl App {
                                         p["avatar_product_id"].as_str() == Some(id) && p[direction].as_bool() == Some(true)
                                     }) {
                                         found = true;
-                                        let dl_status = if p["installed_locally"].as_bool() == Some(true) {
-                                            "Unity導入済み"
-                                        } else if p["product_saved"].as_bool() == Some(true) {
-                                            "BOOTH保存済み"
-                                        } else {
-                                            "未導入"
-                                        };
-                                        let label = format!(
-                                            "{} / {} / {} / {}",
-                                            p["avatar_name"].as_str().unwrap_or(""),
-                                            if p["free"].as_bool() == Some(true) { "無料" } else { "有料/要確認" },
-                                            if p["official"].as_bool() == Some(true) { "公式" } else { "非公式" },
-                                            dl_status
-                                        );
+                                        let label = format_mochifitter_profile_row_label(p);
                                         if let Some(url) = p["download_url"].as_str().filter(|u| is_safe_https_url(u)) {
                                             ui.hyperlink_to(label, url);
                                         } else {
@@ -5520,13 +5537,13 @@ impl App {
                                         }
                                         self.status = if owned_booth_urls.len() > open_count {
                                             format!(
-                                                "所持アバターの未導入無料BOOTH {}件中 先頭{}件をブラウザで開きました。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。",
+                                                "所持アバターの未導入無料BOOTH {}件中 先頭{}件をブラウザで開きました（保存後「再同期」）。",
                                                 owned_booth_urls.len(),
                                                 open_count
                                             )
                                         } else {
                                             format!(
-                                                "所持アバターの未導入無料BOOTH {}件をブラウザで開きました。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。",
+                                                "所持アバターの未導入無料BOOTH {}件をブラウザで開きました（保存後「再同期」）。",
                                                 open_count
                                             )
                                         };
@@ -8849,6 +8866,46 @@ mod tests {
         assert_eq!(
             resolve_mochifitter_avatar_name("9999999", &products, &profiles),
             "9999999"
+        );
+    }
+
+    #[test]
+    fn mochifitter_profile_row_label_includes_profile_id_prefix() {
+        let p_097 = json!({
+            "profile_id": "097",
+            "avatar_name": "ミルティナ",
+            "free": true,
+            "official": true,
+            "installed_locally": true
+        });
+        let p_232 = json!({
+            "profile_id": "232",
+            "avatar_name": "ミルティナ",
+            "free": true,
+            "official": false,
+            "product_saved": true
+        });
+        let p_no_id = json!({
+            "profile_id": "",
+            "avatar_name": "ミルティナ",
+            "free": false,
+            "official": false
+        });
+        assert_eq!(
+            format_mochifitter_profile_row_label(&p_097),
+            "#097 ミルティナ / 無料 / 公式 / Unity導入済み"
+        );
+        assert_eq!(
+            format_mochifitter_profile_row_label(&p_232),
+            "#232 ミルティナ / 無料 / 非公式 / BOOTH保存済み"
+        );
+        assert_eq!(
+            format_mochifitter_profile_row_label(&p_no_id),
+            "ミルティナ / 有料/要確認 / 非公式 / 未導入"
+        );
+        assert_ne!(
+            format_mochifitter_profile_row_label(&p_097),
+            format_mochifitter_profile_row_label(&p_232)
         );
     }
 }
