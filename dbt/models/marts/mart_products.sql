@@ -22,6 +22,7 @@ successful as (
 prefab_enriched_by_pkg as (
     select
         p.product_key,
+        pkg.source as package_source,
         pkg.sha256 as package_sha256,
         list(
             struct_pack(
@@ -76,7 +77,7 @@ prefab_enriched_by_pkg as (
      and ap.package_source = pkg.source
      and ap.package_sha256 = pkg.sha256
      and lower(ap.prefab_guid) = lower(pf.guid)
-    group by p.product_key, pkg.sha256
+    group by p.product_key, pkg.source, pkg.sha256
 ),
 packages_rebuilt as (
     select
@@ -96,6 +97,7 @@ packages_rebuilt as (
     cross join unnest(coalesce(p.packages, [])) as t_pkg(pkg)
     left join prefab_enriched_by_pkg pe
       on pe.product_key = p.product_key
+     and pe.package_source = pkg.source
      and pe.package_sha256 = pkg.sha256
     group by p.product_key
 ),

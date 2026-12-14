@@ -357,6 +357,41 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                         ],
                     }],
                 }),
+                json.dumps({
+                    "product_key": "local:b8", "booth_folder": "b8", "product_id": "100008",
+                    "name": "Duplicate Archive Avatar", "product_type": "3Dキャラクター",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [
+                        {
+                            "package_path": "dup_av.unitypackage", "source": "synthetic/v1/dup_av.unitypackage",
+                            "sha256": "8" * 64, "inspection_error": None,
+                            "prefabs": [
+                                {"guid": "44" * 16, "path": "Assets/DupAv/DupAv.prefab", "preview_png": True,
+                                 "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                                {"guid": "55" * 16, "path": "Assets/DupAv/DupAv_kisekae.prefab", "preview_png": True,
+                                 "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                            ],
+                            "assets": [
+                                {"guid": "44" * 16, "path": "Assets/DupAv/DupAv.prefab"},
+                                {"guid": "55" * 16, "path": "Assets/DupAv/DupAv_kisekae.prefab"},
+                            ],
+                        },
+                        {
+                            "package_path": "dup_av.unitypackage", "source": "synthetic/v1 (1)/dup_av.unitypackage",
+                            "sha256": "8" * 64, "inspection_error": None,
+                            "prefabs": [
+                                {"guid": "44" * 16, "path": "Assets/DupAv/DupAv.prefab", "preview_png": True,
+                                 "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                                {"guid": "55" * 16, "path": "Assets/DupAv/DupAv_kisekae.prefab", "preview_png": True,
+                                 "role_hint": "avatar", "has_mesh_hint": True, "has_ma_or_vf_hint": True},
+                            ],
+                            "assets": [
+                                {"guid": "44" * 16, "path": "Assets/DupAv/DupAv.prefab"},
+                                {"guid": "55" * 16, "path": "Assets/DupAv/DupAv_kisekae.prefab"},
+                            ],
+                        },
+                    ],
+                }),
             ]) + "\n", encoding="utf-8")
 
             (sources / "prefab_inspections.ndjson").write_text("\n".join([
@@ -477,6 +512,33 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     "blendshapes": [],
                     "materials": [],
                     "attachable_paths": [],
+                    "renderer_nodes": [],
+                }),
+                json.dumps({
+                    "cache_key": f"pkg:{'8' * 64}:{'55' * 16}",
+                    "source_kind": "package",
+                    "package_sha256": "8" * 64,
+                    "prefab_guid": "55" * 16,
+                    "prefab_path": "Assets/DupAv/DupAv_kisekae.prefab",
+                    "prefab_asset_type": "Variant",
+                    "has_avatar_descriptor": True,
+                    "has_pipeline_manager": True,
+                    "has_animator": True,
+                    "is_humanoid": True,
+                    "has_skinned_mesh": True,
+                    "has_mesh_renderer": False,
+                    "has_modular_avatar": False,
+                    "has_vrcfury": False,
+                    "preview_png": True,
+                    "missing_scripts": 0,
+                    "preview_source": "unity_asset_preview",
+                    "preview_reason": "",
+                    "error": "",
+                    "source_prefab_chain": [],
+                    "nested_prefabs": [],
+                    "blendshapes": ["Belly_Big", "Thigh_small", "(Wear bra)Breasts_Big"],
+                    "materials": [],
+                    "attachable_paths": ["DupAv_body"],
                     "renderer_nodes": [],
                 }),
             ]) + "\n", encoding="utf-8")
@@ -715,6 +777,18 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 # Finding #2: Non-skinned prop/parasol (Higasa) does NOT trigger ModBase base-clothing stripping.
                 self.assertFalse(prod_defaults["local:b7"][2])
                 self.assertEqual(prod_defaults["local:b7"][3], [])
+
+                # Duplicate archives with identical sha256 must NOT duplicate prefabs inside each package.
+                dup_pkgs = con.execute(
+                    "select packages from main.mart_products where product_key = 'local:b8'"
+                ).fetchone()[0]
+                self.assertEqual(len(dup_pkgs), 2)
+                for pkg in dup_pkgs:
+                    pf_guids = [pf["guid"] for pf in pkg["prefabs"]]
+                    self.assertEqual(len(pf_guids), 2, f"expected 2 unique prefabs per package, got {pf_guids}")
+                    self.assertEqual(sorted(pf_guids), ["44" * 16, "55" * 16])
+                    kisekae = next(pf for pf in pkg["prefabs"] if pf["guid"] == "55" * 16)
+                    self.assertEqual(kisekae["blendshapes"], ["Belly_Big", "Thigh_small", "(Wear bra)Breasts_Big"])
 
                 # mart_combination_rules unifies user_saved + history_promoted ranked by specificity.
                 combo_rules = con.execute(

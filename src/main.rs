@@ -3727,13 +3727,27 @@ impl App {
     fn selected_prefab_info(&self, key: &str) -> Option<PrefabCandidate> {
         let sel = self.selections.get(key)?;
         let prod = self.catalog.products.iter().find(|p| p.product_key == key)?;
-        let mut candidates = prod.packages
+        let mut matched: Option<(&str, &PrefabCandidate)> = None;
+        for pkg in prod
+            .packages
             .iter()
             .filter(|pkg| sel.package.is_none() || sel.matches_archive(pkg))
-            .flat_map(|pkg| pkg.prefabs.iter())
-            .filter(|pf| pf.guid == sel.guid);
-        let prefab = candidates.next()?;
-        candidates.next().is_none().then(|| prefab.clone())
+        {
+            for pf in pkg.prefabs.iter().filter(|pf| pf.guid == sel.guid) {
+                match matched {
+                    None => matched = Some((pkg.sha256.as_str(), pf)),
+                    Some((sha, prev)) => {
+                        if sha != pkg.sha256.as_str() || prev.path != pf.path {
+                            return None;
+                        }
+                        if !prev.inspected && pf.inspected {
+                            matched = Some((pkg.sha256.as_str(), pf));
+                        }
+                    }
+                }
+            }
+        }
+        matched.map(|(_, pf)| pf.clone())
     }
 
     fn apply_proposal(&mut self, row: &Value) -> Result<String, String> {
@@ -9487,5 +9501,57 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(default_outfit_blendshape_target(&outfit), "Dress_Main");
+    }
+
+    #[test]
+    fn selected_prefab_info_tolerates_identical_duplicate_archives_but_rejects_version_ambiguity() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        let mut product = sample_product("local:dup", "Milltina", "avatar", Some("1"), vec![]);
+        let shared_sha = "e".repeat(64);
+        product.packages[0].source = "b/v1/Milltina.unitypackage".into();
+        product.packages[0].sha256 = shared_sha.clone();
+        product.packages[0].prefabs[0].path = "Assets/Milltina/Milltina_kisekae.prefab".into();
+        product.packages[0].prefabs[0].inspected = true;
+        product.packages[0].prefabs[0].blendshapes = vec!["Belly_Big".into(), "Thigh_small".into()];
+
+        // Duplicate prefab inside the same package (legacy catalog row) + duplicate archive copy with identical sha256.
+        let dup_pf = product.packages[0].prefabs[0].clone();
+        product.packages[0].prefabs.push(dup_pf);
+        let mut copy_pkg = product.packages[0].clone();
+        copy_pkg.source = "b/v1 (1)/Milltina.unitypackage".into();
+        product.packages.push(copy_pkg);
+
+        let guid = product.packages[0].prefabs[0].guid.clone();
+        app.catalog.products.push(product);
+
+        // Bound to one archive copy: resolves cleanly despite legacy duplicate prefab entries.
+        app.selections.insert(
+            "local:dup".into(),
+            SelectedPrefab {
+                guid: guid.clone(),
+                package: Some(json!({"source": "b/v1/Milltina.unitypackage", "sha256": shared_sha})),
+            },
+        );
+        assert_eq!(
+            app.selected_prefab_info("local:dup").unwrap().blendshapes,
+            ["Belly_Big", "Thigh_small"]
+        );
+
+        // Unbound (package: None) across identical-sha256 duplicate copies: still unambiguous.
+        app.selections.get_mut("local:dup").unwrap().package = None;
+        assert_eq!(
+            app.selected_prefab_info("local:dup").unwrap().blendshapes,
+            ["Belly_Big", "Thigh_small"]
+        );
+
+        // Adding a genuinely different archive version (different sha256) makes unbound selection ambiguous -> None.
+        let mut other_ver = app.catalog.products[0].packages[0].clone();
+        other_ver.source = "b/v2/Milltina.unitypackage".into();
+        other_ver.sha256 = "f".repeat(64);
+        other_ver.prefabs.truncate(1);
+        app.catalog.products[0].packages.push(other_ver);
+        assert!(app.selected_prefab_info("local:dup").is_none());
     }
 }
