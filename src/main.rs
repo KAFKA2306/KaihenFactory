@@ -451,22 +451,14 @@ struct Product {
     #[serde(default)]
     can_remove_item: bool,
     #[serde(default)]
-    #[allow(dead_code)]
-    is_selectable: bool,
-    #[serde(default)]
     selection_block_reason: Option<String>,
     #[serde(default)]
     selection_status: String,
     #[serde(default)]
     card_subtitle: String,
     #[serde(default)]
-    #[allow(dead_code)]
-    selectable_prefab_count: u64,
-    #[serde(default)]
     listed_outfit_count: u64,
     image_uri: Option<String>,
-    #[allow(dead_code)]
-    package_count: u64,
     #[serde(default)]
     packages: Vec<PackageCandidate>,
     #[serde(default)]
@@ -659,87 +651,19 @@ struct DownloadQueue {
     #[serde(default)]
     unfetched_registered: Vec<DownloadQueueRegisteredItem>,
     #[serde(default)]
-    #[allow(dead_code)]
-    free_candidates: Vec<DownloadQueueFreeCandidate>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    mochifitter_recommended: Vec<DownloadQueueMochiFitterItem>,
-    #[serde(default)]
     summary: DownloadQueueSummary,
 }
 
 #[derive(Clone, Default, Deserialize)]
 struct DownloadQueueRegisteredItem {
     #[serde(default)]
-    #[allow(dead_code)]
-    product_id: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    name: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    category: Option<String>,
-    #[serde(default)]
     booth_url: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    reason: String,
-}
-
-#[derive(Clone, Default, Deserialize)]
-struct DownloadQueueFreeCandidate {
-    #[serde(default)]
-    #[allow(dead_code)]
-    product_id: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    title: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    booth_url: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    discovery_class: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    matched_avatar_names: Vec<String>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-struct DownloadQueueMochiFitterItem {
-    #[serde(default)]
-    #[allow(dead_code)]
-    profile_id: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    avatar_name: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    download_url: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    priority_reason: String,
 }
 
 #[derive(Clone, Default, Deserialize)]
 struct DownloadQueueSummary {
     #[serde(default)]
-    #[allow(dead_code)]
-    unfetched_registered_total: usize,
-    #[serde(default)]
     unfetched_registered_3d: usize,
-    #[serde(default)]
-    #[allow(dead_code)]
-    unfetched_registered_outfit: usize,
-    #[serde(default)]
-    #[allow(dead_code)]
-    free_candidates_total: usize,
-    #[serde(default)]
-    #[allow(dead_code)]
-    mochifitter_recommended_total: usize,
-    #[serde(default)]
-    #[allow(dead_code)]
-    generated_at_utc: Option<String>,
 }
 
 fn load_download_queue(project_root: &Path) -> Option<DownloadQueue> {
@@ -7171,14 +7095,11 @@ mod tests {
             can_select_avatar: role == "avatar",
             can_add_item: matches!(role, "clothing" | "hair" | "accessory" | "item"),
             can_remove_item: true,
-            is_selectable: role == "avatar" || matches!(role, "clothing" | "hair" | "accessory" | "item"),
             selection_block_reason: None,
             selection_status: "適合未確認".into(),
             card_subtitle: "衣装・靴".into(),
-            selectable_prefab_count: 1,
             listed_outfit_count: 0,
             image_uri: None,
-            package_count: 1,
             packages: vec![PackageCandidate {
                 source: "b1/test.unitypackage".into(),
                 sha256: "a".repeat(64),
@@ -7240,7 +7161,6 @@ mod tests {
     #[test]
     fn products_without_prefabs_remain_visible_but_cannot_be_selected() {
         let mut product = sample_product("local:b4252664", "New NecoMaid", "avatar", Some("4252664"), vec![]);
-        product.package_count = 0;
         product.packages.clear();
         product.can_select_avatar = false;
         product.selection_block_reason = Some("UnityPackage未取得".into());
@@ -7354,7 +7274,6 @@ mod tests {
         };
         app.selections.insert(product.product_key.clone(), binding);
         product.packages.push(newer);
-        product.package_count = 2;
         app.catalog.products.push(product);
 
         assert_eq!(app.selected_prefab_info("local:b1").unwrap().blendshapes, ["NewShape"]);
@@ -8665,11 +8584,7 @@ mod tests {
         fs::write(&queue_path, serde_json::to_vec(&queue_json).unwrap()).unwrap();
         let queue = load_download_queue(&unity_ws).expect("valid download-queue.json should load");
         assert_eq!(queue.unfetched_registered.len(), 3);
-        assert_eq!(queue.summary.unfetched_registered_total, 3);
         assert_eq!(queue.summary.unfetched_registered_3d, 2);
-        assert_eq!(queue.summary.unfetched_registered_outfit, 1);
-        assert_eq!(queue.free_candidates.len(), 1);
-        assert_eq!(queue.mochifitter_recommended.len(), 1);
         assert_eq!(
             unfetched_registered_booth_urls(&queue),
             vec![
