@@ -281,8 +281,30 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 self.assertEqual(rc_empty, 2)
                 mock_popen.assert_not_called()
 
-                # Catalog with cau_registered + Temp/UnityLockfile present -> exit 0, no duplicate Unity launch.
-                catalog_path.write_text(json.dumps({"uploads": [{"state": "cau_registered"}]}), encoding="utf-8")
+                # A stale catalog can still say CAU-ready after a preview is removed.
+                selection = str(uuid.uuid4())
+                catalog_path.write_text(json.dumps({
+                    "uploads": [{"state": "cau_registered", "selection_id": selection}],
+                }), encoding="utf-8")
+                previews = [f".kaihenfactory/previews/{selection}/{angle}.png"
+                            for angle in ("front", "diagonal", "back", "feet")]
+                (unity / previews[0]).parent.mkdir(parents=True)
+                for preview in previews:
+                    (unity / preview).write_bytes(b"fixture")
+                result = unity / ".kaihenfactory/results" / f"{selection}.json"
+                result.parent.mkdir(parents=True, exist_ok=True)
+                result.write_text(json.dumps({
+                    "selection_id": selection, "preview_status": "rendered", "preview_paths": previews,
+                }), encoding="utf-8")
+                (unity / previews[-1]).unlink()
+                with mock.patch.object(kaihen, "_unity_project_is_open", return_value=False), \
+                     mock.patch("builtins.print") as message:
+                    self.assertEqual(kaihen.main(["open-review"]), 2)
+                    mock_popen.assert_not_called()
+                    self.assertIn("再同期", message.call_args.args[0])
+                (unity / previews[-1]).write_bytes(b"fixture")
+
+                # With all four views restored, the existing open-editor guard is preserved.
                 lockfile = unity / "Temp" / "UnityLockfile"
                 lockfile.parent.mkdir(parents=True, exist_ok=True)
                 lockfile.write_text("", encoding="utf-8")

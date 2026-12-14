@@ -2894,10 +2894,18 @@ def open_review(unity, data, explicit=False):
             print("KAIHEN_REVIEW_NOTICE: カタログがまだ同期されていません。先に「再同期」を実行してください。", flush=True)
         return "no_pending"
     catalog = read_json(catalog_path)
-    if not any(row.get("state") == "cau_registered" for row in catalog.get("uploads") or ()):
+    pending = {identity(row) for row in catalog.get("uploads") or () if row.get("state") == "cau_registered"}
+    if not pending:
         if explicit:
             print("KAIHEN_REVIEW_NOTICE: CAU準備完了のアバターがありません。先に「4アングル試着を作成」と「外観OK（CAU準備完了へ）」を完了してください。", flush=True)
         return "no_pending"
+    # The catalog can outlive its preview files. Use the same gate as visual approval.
+    for selection_id in sorted(pending):
+        path = safe(unity, f".kaihenfactory/results/{selection_id}.json")
+        result = read_json(path) if path.is_file() else {}
+        if result.get("selection_id") != selection_id or not has_complete_previews(unity, result):
+            print("KAIHEN_REVIEW_NOTICE: 試着画像がそろっていないアバターがあります。「再同期」でCAU準備完了一覧を更新してください。", flush=True)
+            return "no_pending"
     if _unity_project_is_open(unity):
         print("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.", flush=True)
         return "already_open"
