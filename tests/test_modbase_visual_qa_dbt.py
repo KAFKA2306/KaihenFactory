@@ -479,6 +479,8 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             sel_legacy = str(uuid.uuid4())
             sel_review = str(uuid.uuid4())
             sel_pass = str(uuid.uuid4())
+            sel_mf_per_item = str(uuid.uuid4())
+            sel_mf_from_res = str(uuid.uuid4())
             (sources / "requests.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "decision": "accepted", "avatar_name": "Legacy", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
                 json.dumps({"selection_id": sel_review, "decision": "accepted", "avatar_name": "ReviewReq", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
@@ -489,11 +491,35 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     "items": [{"product_key": "local:b3", "prefab_guid": item_guid, "remove_objects": []}],
                     "overrides": [{"kind": "blendshape", "target_path": "", "name": "Shrink_Chest_1", "value": 80.0, "enabled": False, "rgba": []}],
                 }),
+                json.dumps({
+                    "selection_id": sel_mf_per_item, "decision": "accepted", "saved_at_ns": 200,
+                    "avatar_name": "MochiPerItem", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                    "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "mochifitter",
+                    "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "",
+                    "items": [{
+                        "product_key": "local:b3", "prefab_guid": item_guid,
+                        "fit_mode": "mochifitter", "source_character": "shinano", "target_character": "inaba",
+                        "profile_id": "520->195", "remove_objects": [],
+                    }],
+                }),
+                json.dumps({
+                    "selection_id": sel_mf_from_res, "decision": "accepted", "saved_at_ns": 300,
+                    "avatar_name": "MochiFromRes", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                    "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "mochifitter",
+                    "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "",
+                    "items": [{
+                        "product_key": "local:b3", "prefab_guid": item_guid,
+                        "fit_mode": "mochifitter", "source_character": "", "target_character": "",
+                        "profile_id": "", "remove_objects": [],
+                    }],
+                }),
             ]) + "\n", encoding="utf-8")
             (sources / "results.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "4" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_legacy}.asset", "current_prefab_sha256": "dead", "current_cau_present": True, "preview_status": "skipped", "preview_paths": []}),
                 json.dumps({"selection_id": sel_review, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "5" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_review}.asset", "current_prefab_sha256": "beef", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
                 json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
             ]) + "\n", encoding="utf-8")
             (sources / "events.ndjson").write_text("", encoding="utf-8")
             (sources / "assets.ndjson").write_text("", encoding="utf-8")
@@ -618,6 +644,24 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 forward_row, = [line for line in vault.splitlines() if "| `196` |" in line]
                 self.assertIn("順方向の設定あり", forward_row)
                 self.assertNotIn("逆方向の設定あり", forward_row)
+
+                req_mf_item_md, = con.execute(
+                    "select content from main.mart_vault_files where path = ?",
+                    [f"wiki/requests/{sel_mf_per_item}.md"],
+                ).fetchone()
+                self.assertIn("`mochifitter` (shinano → inaba, Profile `520->195`)", req_mf_item_md)
+                self.assertIn("- 変換方向: `shinano → inaba` · Profile ID: `520->195`", req_mf_item_md)
+                self.assertNotIn("? → ?", req_mf_item_md)
+                self.assertNotIn("- → -", req_mf_item_md)
+
+                req_mf_res_md, = con.execute(
+                    "select content from main.mart_vault_files where path = ?",
+                    [f"wiki/requests/{sel_mf_from_res}.md"],
+                ).fetchone()
+                self.assertIn("`mochifitter` (milltina → inaba, Profile `911->195`)", req_mf_res_md)
+                self.assertIn("- 変換方向: `milltina → inaba` · Profile ID: `911->195`", req_mf_res_md)
+                self.assertNotIn("? → ?", req_mf_res_md)
+                self.assertNotIn("- → -", req_mf_res_md)
 
                 prod_defaults = {
                     row[0]: (row[1], row[2], row[3], list(row[4] or ()))

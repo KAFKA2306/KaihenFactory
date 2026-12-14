@@ -1080,7 +1080,8 @@ namespace KaihenFactory {
 
         static void SyncCompatibleNativeBodyBlendshapes(
             GameObject root, GameObject outfit, IEnumerable<GameObject> allOutfits,
-            OverrideSpec[] overrides, List<string> warnings, List<string> autoAdjustments) {
+            OverrideSpec[] overrides, List<string> warnings, List<string> autoAdjustments,
+            bool isMochiFitter = false) {
             if (outfit == null) return;
             var outfitList = (allOutfits ?? new[] { outfit }).Where(o => o != null).ToArray();
             bool IsInsideAnyOutfit(Transform tr) => outfitList.Any(o => tr.IsChildOf(o.transform));
@@ -1092,7 +1093,8 @@ namespace KaihenFactory {
 
             var bodySmr = avatarBodySmrs.FirstOrDefault(r =>
                 r.name.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                r.sharedMesh.GetBlendShapeIndex("(Wear bra)Breasts_Big") >= 0);
+                r.sharedMesh.GetBlendShapeIndex("(Wear bra)Breasts_Big") >= 0 ||
+                r.sharedMesh.GetBlendShapeIndex("Breasts_Big") >= 0);
 
             var hasOutfitVariants = false;
             var outfitSupportsBig = false;
@@ -1118,10 +1120,12 @@ namespace KaihenFactory {
             var shapeChangerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var syncedLocalShapes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var hasNoBraSync = false;
+            var hasOutfitMaControl = false;
             foreach (var mb in outfit.GetComponentsInChildren<MonoBehaviour>(true)) {
                 if (mb == null) continue;
                 var tn = mb.GetType().Name;
                 if (tn == "ModularAvatarBlendshapeSync") {
+                    hasOutfitMaControl = true;
                     var prop = new SerializedObject(mb).FindProperty("Bindings");
                     if (prop != null && prop.isArray) {
                         for (var i = 0; i < prop.arraySize; i++) {
@@ -1131,6 +1135,7 @@ namespace KaihenFactory {
                         }
                     }
                 } else if (tn == "ModularAvatarShapeChanger") {
+                    hasOutfitMaControl = true;
                     var prop = new SerializedObject(mb).FindProperty("Shapes");
                     if (prop != null && prop.isArray) {
                         for (var i = 0; i < prop.arraySize; i++) {
@@ -1140,6 +1145,10 @@ namespace KaihenFactory {
                     }
                 }
             }
+
+            var isMochiTorsoOutfit = isMochiFitter &&
+                ComputeVisibleAvatarBounds(root, requireActive: true, r => r.transform.IsChildOf(outfit.transform), out var moBounds) &&
+                moBounds.size.y >= 0.25f;
 
             // 1. Generalized Shrink / Chest / Body Safety Alignment on base avatar body.
             if (bodySmr != null && bodySmr.sharedMesh != null && !hasNoBraSync) {
@@ -1164,10 +1173,16 @@ namespace KaihenFactory {
                 var hasAnyShrink = hasSpineShrink || hasChestShrink || hasUpperArmShrink ||
                     hasHipShrink || hasUpperLegShrink || hasWaistShrink || HasShapePrefix(shapeChangerNames, "Shrink_");
 
-                if (!outfitSupportsBig && (hasOutfitVariants || hasAnyShrink)) {
-                    ApplyIfUnset("(Wear bra)Breasts_Big", 0f, true);
-                    ApplyIfUnset("(Wear bra)Breasts_Cow", 0f, true);
-                    ApplyIfUnset("(Wear bra)Nipple_ON", 0f, true);
+                if (!outfitSupportsBig && (hasOutfitVariants || hasAnyShrink || (isMochiTorsoOutfit && !hasOutfitMaControl))) {
+                    var bodyMesh = bodySmr.sharedMesh;
+                    for (var bi = 0; bi < bodyMesh.blendShapeCount; bi++) {
+                        var bsName = bodyMesh.GetBlendShapeName(bi) ?? "";
+                        if (bsName.IndexOf("Breasts_Big", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            bsName.IndexOf("Breasts_Cow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            bsName.IndexOf("Nipple_ON", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            ApplyIfUnset(bsName, 0f, true);
+                        }
+                    }
                 }
                 if (hasAnyShrink) {
                     if (hasUpperArmShrink && !HasShapePrefix(shapeChangerNames, "Shrink_Shoulder") && !hasChestShrink)
@@ -1190,6 +1205,8 @@ namespace KaihenFactory {
                     warnings.Add($"Auto-aligned '{bodySmr.name}' blendshapes: " + string.Join(", ", appliedBody));
                 }
             }
+
+            if (isMochiFitter) return;
 
             // 2. Cross-Mesh Avatar -> Outfit Active BlendShape Mirroring (weight > 0.5f -> currently ~0f).
             var activeExact = new Dictionary<string, float>(StringComparer.Ordinal);
@@ -2755,6 +2772,19 @@ namespace KaihenFactory {
             }
         }
 
+        static string DeriveMochiFitterResultField(
+            string topLevel, ItemFitResult[] itemFitResults, Func<ItemFitResult, string> selector) {
+            if (!string.IsNullOrWhiteSpace(topLevel)) return topLevel;
+            if (itemFitResults == null || itemFitResults.Length == 0) return "";
+            var vals = itemFitResults
+                .Where(r => r != null && string.Equals(r.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase))
+                .Select(r => (selector(r) ?? "").Trim())
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            return vals.Length > 0 ? string.Join(", ", vals) : "";
+        }
+
         static void FinalizeAvatarVariant(
             Job job, string data, GameObject avatar, GameObject[] items, List<string> createdAssets,
             string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids,
@@ -2822,10 +2852,10 @@ namespace KaihenFactory {
                 }
                 for (var i = 0; i < attachedOutfits.Count; i++) {
                     var spec = FitSpecForItem(job, i);
-                    if (!string.Equals(spec.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase)) {
-                        SyncCompatibleNativeBodyBlendshapes(
-                            instance, attachedOutfits[i], attachedOutfits, job.overrides, warnings, autoCombinationAdjustments);
-                    }
+                    var isMochiFitter = string.Equals(spec.fit_mode, "mochifitter", StringComparison.OrdinalIgnoreCase);
+                    SyncCompatibleNativeBodyBlendshapes(
+                        instance, attachedOutfits[i], attachedOutfits, job.overrides, warnings, autoCombinationAdjustments,
+                        isMochiFitter);
                 }
                 ApplyOverrides(instance, job, cowMaterials, createdAssets);
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
@@ -2863,6 +2893,10 @@ namespace KaihenFactory {
                         ? "Preserve existing avatar visibility on VRChat during update."
                         : "Private upload setting requested.");
 
+                var resultSourceCharacter = DeriveMochiFitterResultField(job.source_character, itemFitResults, r => r.source_character);
+                var resultTargetCharacter = DeriveMochiFitterResultField(job.target_character, itemFitResults, r => r.target_character);
+                var resultProfileId = DeriveMochiFitterResultField(job.profile_id, itemFitResults, r => r.profile_id);
+
                 if (qaStatus == "failed") {
                     var failResult = new Result {
                         selection_id = job.selection_id, request_hash = job.request_hash,
@@ -2872,8 +2906,8 @@ namespace KaihenFactory {
                         requested_visibility = requestedVis, visibility_note = visNote,
                         upload_setting_id = "", state = "visual_qa_failed",
                         fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
-                        source_character = job.source_character, target_character = job.target_character,
-                        profile_id = job.profile_id,
+                        source_character = resultSourceCharacter, target_character = resultTargetCharacter,
+                        profile_id = resultProfileId,
                         mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
                         converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
                         converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
@@ -2929,8 +2963,8 @@ namespace KaihenFactory {
                     requested_visibility = requestedVis, visibility_note = visNote,
                     upload_setting_id = cau, state = "cau_registered",
                     fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
-                    source_character = job.source_character, target_character = job.target_character,
-                    profile_id = job.profile_id,
+                    source_character = resultSourceCharacter, target_character = resultTargetCharacter,
+                    profile_id = resultProfileId,
                     mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
                     converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
                     converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),

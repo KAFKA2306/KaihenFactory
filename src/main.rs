@@ -231,6 +231,98 @@ fn is_safe_booth_image_url(url: &str) -> bool {
     url.starts_with("https://booth.pximg.net/") && !url.contains(char::is_whitespace)
 }
 
+fn resolve_mochifitter_avatar_name<'a>(
+    avatar_product_id: &'a str,
+    products: &'a [Product],
+    profiles: &'a [Value],
+) -> &'a str {
+    products
+        .iter()
+        .find(|a| a.product_id.as_deref() == Some(avatar_product_id))
+        .map(|a| a.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            profiles.iter().find_map(|p| {
+                if p["avatar_product_id"].as_str() == Some(avatar_product_id) {
+                    p["avatar_name"]
+                        .as_str()
+                        .filter(|name| !name.trim().is_empty())
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or(avatar_product_id)
+}
+
+fn dedup_preserve_order(urls: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for url in urls {
+        if seen.insert(url.clone()) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+fn is_missing_free_mochifitter_target(target: &Value) -> bool {
+    target["missing_local"].as_bool() == Some(true) && target["free"].as_bool() == Some(true)
+}
+
+fn is_priority_mochifitter_target(target: &Value) -> bool {
+    target["owned_avatar"].as_bool() == Some(true)
+        || target["convertible_item_count"].as_i64().unwrap_or(0) > 0
+}
+
+fn safe_mochifitter_target_url(target: &Value, allow_external: bool) -> Option<String> {
+    let url = target["download_url"].as_str()?;
+    match target["url_kind"].as_str() {
+        Some("booth") if is_safe_booth_item_url(url) => Some(url.to_owned()),
+        Some("external") if allow_external && is_safe_https_url(url) => Some(url.to_owned()),
+        _ => None,
+    }
+}
+
+fn mochifitter_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
+    dedup_preserve_order(
+        targets
+            .iter()
+            .filter(|t| is_missing_free_mochifitter_target(t))
+            .filter_map(|t| safe_mochifitter_target_url(t, false)),
+    )
+}
+
+fn mochifitter_priority_missing_free_urls(targets: &[Value]) -> Vec<String> {
+    dedup_preserve_order(
+        targets
+            .iter()
+            .filter(|t| is_missing_free_mochifitter_target(t) && is_priority_mochifitter_target(t))
+            .filter_map(|t| safe_mochifitter_target_url(t, true)),
+    )
+}
+
+fn mochifitter_priority_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
+    dedup_preserve_order(
+        targets
+            .iter()
+            .filter(|t| is_missing_free_mochifitter_target(t) && is_priority_mochifitter_target(t))
+            .filter_map(|t| safe_mochifitter_target_url(t, false)),
+    )
+}
+
+fn mochifitter_owned_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
+    dedup_preserve_order(
+        targets
+            .iter()
+            .filter(|t| {
+                is_missing_free_mochifitter_target(t)
+                    && t["owned_avatar"].as_bool() == Some(true)
+            })
+            .filter_map(|t| safe_mochifitter_target_url(t, false)),
+    )
+}
+
 // Read registration only. Obsidian owns its registry and the initial registration UI.
 fn obsidian_vault_id(target: &Path) -> Option<String> {
     #[cfg(target_os = "windows")]
@@ -5347,13 +5439,11 @@ impl App {
                                             if targets.iter().any(|(_, target, direction)| *target == id.as_str() && *direction == "reverse") {
                                                 continue;
                                             }
-                                            let name = self
-                                                .catalog
-                                                .products
-                                                .iter()
-                                                .find(|a| a.product_id.as_deref() == Some(id.as_str()))
-                                                .map(|a| a.name.as_str())
-                                                .unwrap_or(id.as_str());
+                                            let name = resolve_mochifitter_avatar_name(
+                                                id.as_str(),
+                                                &self.catalog.products,
+                                                &self.catalog.mochifitter_profiles,
+                                            );
                                             targets.push((name, id, "reverse"));
                                         }
                                     }
@@ -5389,24 +5479,69 @@ impl App {
                                         ui.label("この方向の公開プロファイルは未確認");
                                     }
                                 }
-                                let missing_free: Vec<&Value> = self.catalog.mochifitter_free_targets.iter()
-                                    .filter(|t| t["missing_local"].as_bool() == Some(true) && t["free"].as_bool() == Some(true))
-                                    .collect();
-                                let booth_urls: Vec<String> = missing_free.iter()
-                                    .filter(|t| t["url_kind"].as_str() == Some("booth"))
-                                    .filter_map(|t| t["download_url"].as_str().filter(|u| is_safe_booth_item_url(u)).map(str::to_owned))
-                                    .collect();
+                                let booth_urls = mochifitter_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
+                                let priority_urls = mochifitter_priority_missing_free_urls(&self.catalog.mochifitter_free_targets);
+                                let priority_booth_urls = mochifitter_priority_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
+                                let owned_booth_urls = mochifitter_owned_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
+                                let priority_external_count = priority_urls.len().saturating_sub(priority_booth_urls.len());
                                 ui.add_space(theme::SPACE_1);
-                                if ui.add_enabled(
-                                    !booth_urls.is_empty(),
-                                    egui::Button::new(format!("未導入無料BOOTH URL一括コピー ({}件)", booth_urls.len())),
-                                )
-                                .on_disabled_hover_text("未導入の無料BOOTHプロファイルはありません。")
-                                .clicked()
-                                {
-                                    ui.ctx().copy_text(booth_urls.join("\n"));
-                                    self.status = format!("未導入無料MochiFitter URL {}件をクリップボードへコピーしました。", booth_urls.len());
-                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.add_enabled(
+                                        !priority_urls.is_empty(),
+                                        egui::Button::new(format!("必要無料URL一括コピー ({}件)", priority_urls.len())),
+                                    )
+                                    .on_hover_text(format!(
+                                        "所持アバターおよび着せ替え候補に必要な未導入無料URLを重複除去してコピーします（BOOTH {}件 / 外部 {}件）。",
+                                        priority_booth_urls.len(),
+                                        priority_external_count
+                                    ))
+                                    .on_disabled_hover_text("所持アバター・着せ替え候補に必要な未導入無料プロファイルはありません。")
+                                    .clicked()
+                                    {
+                                        ui.ctx().copy_text(priority_urls.join("\n"));
+                                        self.status = format!(
+                                            "必要な未導入無料MochiFitter URL {}件（BOOTH {}件 / 外部 {}件）をクリップボードへコピーしました。",
+                                            priority_urls.len(),
+                                            priority_booth_urls.len(),
+                                            priority_external_count
+                                        );
+                                    }
+                                    if ui.add_enabled(
+                                        !owned_booth_urls.is_empty(),
+                                        egui::Button::new(format!("所持BOOTHをブラウザで開く ({}件)", owned_booth_urls.len())),
+                                    )
+                                    .on_hover_text("所持アバターの未導入無料BOOTHページを最大5件までブラウザで開きます。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。")
+                                    .on_disabled_hover_text("所持アバターに未導入の無料BOOTHプロファイルはありません。")
+                                    .clicked()
+                                    {
+                                        let open_count = owned_booth_urls.len().min(5);
+                                        for url in owned_booth_urls.iter().take(open_count) {
+                                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                        }
+                                        self.status = if owned_booth_urls.len() > open_count {
+                                            format!(
+                                                "所持アバターの未導入無料BOOTH {}件中 先頭{}件をブラウザで開きました。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。",
+                                                owned_booth_urls.len(),
+                                                open_count
+                                            )
+                                        } else {
+                                            format!(
+                                                "所持アバターの未導入無料BOOTH {}件をブラウザで開きました。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。",
+                                                open_count
+                                            )
+                                        };
+                                    }
+                                    if ui.add_enabled(
+                                        !booth_urls.is_empty(),
+                                        egui::Button::new(format!("未導入無料BOOTH URL一括コピー ({}件)", booth_urls.len())),
+                                    )
+                                    .on_disabled_hover_text("未導入の無料BOOTHプロファイルはありません。")
+                                    .clicked()
+                                    {
+                                        ui.ctx().copy_text(booth_urls.join("\n"));
+                                        self.status = format!("未導入無料MochiFitter BOOTH URL {}件をクリップボードへコピーしました。", booth_urls.len());
+                                    }
+                                });
                                 ui.hyperlink_to("公開プロファイル一覧", "https://github.com/eringiriri/mochifitter_list");
                             });
                     }
@@ -8534,5 +8669,186 @@ mod tests {
         app.load_catalog().unwrap();
         let app_queue = app.download_queue.as_ref().expect("App::load_catalog should load download_queue");
         assert_eq!(app_queue.unfetched_registered.len(), 3);
+    }
+
+    #[test]
+    fn mochifitter_url_helpers_deduplicate_prioritize_and_filter_safe_urls() {
+        let targets = vec![
+            json!({
+                "profile_id": "1",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 3,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/1001"
+            }),
+            // Duplicate BOOTH URL for another profile on the same item page
+            json!({
+                "profile_id": "2",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 1,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/1001"
+            }),
+            // Priority convertible-only BOOTH URL
+            json!({
+                "profile_id": "3",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": false,
+                "convertible_item_count": 2,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/2002"
+            }),
+            // Priority convertible external HTTPS URL
+            json!({
+                "profile_id": "4",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": false,
+                "convertible_item_count": 1,
+                "url_kind": "external",
+                "download_url": "https://docs.google.com/spreadsheets/d/example"
+            }),
+            // Duplicate external URL
+            json!({
+                "profile_id": "5",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 0,
+                "url_kind": "external",
+                "download_url": "https://docs.google.com/spreadsheets/d/example"
+            }),
+            // Non-priority missing free BOOTH URL (neither owned nor convertible)
+            json!({
+                "profile_id": "6",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": false,
+                "convertible_item_count": 0,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/3003"
+            }),
+            // Already installed (should be excluded from all)
+            json!({
+                "profile_id": "7",
+                "missing_local": false,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 5,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/4004"
+            }),
+            // Paid (should be excluded from all)
+            json!({
+                "profile_id": "8",
+                "missing_local": true,
+                "free": false,
+                "owned_avatar": true,
+                "convertible_item_count": 5,
+                "url_kind": "booth",
+                "download_url": "https://booth.pm/ja/items/5005"
+            }),
+            // Unsafe BOOTH URL (wrong host / http / whitespace)
+            json!({
+                "profile_id": "9",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 1,
+                "url_kind": "booth",
+                "download_url": "https://evil.example/ja/items/6006"
+            }),
+            // Unsafe external URL (http:// and javascript:)
+            json!({
+                "profile_id": "10",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 1,
+                "url_kind": "external",
+                "download_url": "http://insecure.example/item"
+            }),
+            json!({
+                "profile_id": "11",
+                "missing_local": true,
+                "free": true,
+                "owned_avatar": true,
+                "convertible_item_count": 1,
+                "url_kind": "external",
+                "download_url": "javascript:alert(1)"
+            }),
+        ];
+
+        assert_eq!(
+            mochifitter_missing_free_booth_urls(&targets),
+            vec![
+                "https://booth.pm/ja/items/1001".to_string(),
+                "https://booth.pm/ja/items/2002".to_string(),
+                "https://booth.pm/ja/items/3003".to_string(),
+            ]
+        );
+        assert_eq!(
+            mochifitter_priority_missing_free_urls(&targets),
+            vec![
+                "https://booth.pm/ja/items/1001".to_string(),
+                "https://booth.pm/ja/items/2002".to_string(),
+                "https://docs.google.com/spreadsheets/d/example".to_string(),
+            ]
+        );
+        assert_eq!(
+            mochifitter_priority_missing_free_booth_urls(&targets),
+            vec![
+                "https://booth.pm/ja/items/1001".to_string(),
+                "https://booth.pm/ja/items/2002".to_string(),
+            ]
+        );
+        assert_eq!(
+            mochifitter_owned_missing_free_booth_urls(&targets),
+            vec!["https://booth.pm/ja/items/1001".to_string()]
+        );
+    }
+
+    #[test]
+    fn mochifitter_reverse_avatar_name_falls_back_to_profiles_then_id() {
+        let products: Vec<Product> = serde_json::from_value(json!([
+            {
+                "product_key": "local:b1",
+                "name": "所持アバターA",
+                "product_id": "100001",
+                "package_count": 0
+            }
+        ]))
+        .unwrap();
+        let profiles = vec![
+            json!({
+                "avatar_product_id": "100001",
+                "avatar_name": "プロファイル側名称"
+            }),
+            json!({
+                "avatar_product_id": "6106863",
+                "avatar_name": "しなの"
+            }),
+        ];
+
+        // Owned product name takes precedence over profile name.
+        assert_eq!(
+            resolve_mochifitter_avatar_name("100001", &products, &profiles),
+            "所持アバターA"
+        );
+        // Unowned avatar ID resolves cleanly from mochifitter_profiles.
+        assert_eq!(
+            resolve_mochifitter_avatar_name("6106863", &products, &profiles),
+            "しなの"
+        );
+        // Unknown ID falls back to the raw ID string.
+        assert_eq!(
+            resolve_mochifitter_avatar_name("9999999", &products, &profiles),
+            "9999999"
+        );
     }
 }
