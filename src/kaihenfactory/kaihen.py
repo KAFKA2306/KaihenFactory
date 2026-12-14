@@ -513,6 +513,22 @@ def current_cau_present(unity, row):
     return setting.is_file() and meta.is_file()
 
 
+def has_complete_previews(unity, result):
+    if result.get("preview_status") != "rendered":
+        return False
+    folder = f".kaihenfactory/previews/{identity(result)}"
+    expected = {f"{folder}/{angle}.png" for angle in ("front", "diagonal", "back", "feet")}
+    paths = result.get("preview_paths")
+    if not isinstance(paths, list) or len(paths) != len(expected):
+        return False
+    if not all(isinstance(path, str) and path in expected for path in paths) or set(paths) != expected:
+        return False
+    try:
+        return all(safe(unity, path).is_file() for path in paths)
+    except (OSError, ValueError):
+        return False
+
+
 def current_results(unity, directory):
     for row in history_rows(directory):
         relative, _ = output_paths(identity(row))
@@ -525,7 +541,12 @@ def current_results(unity, directory):
             match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta.read_text(encoding="utf-8"), re.M)
             if match and match.group(1).lower() == str(row.get("output_prefab_guid", "")).lower():
                 sha = hash_file(path).hex()
-        yield {**row, "current_prefab_sha256": sha, "current_cau_present": current_cau_present(unity, row)}
+        yield {
+            **row,
+            "current_prefab_sha256": sha,
+            "current_cau_present": current_cau_present(unity, row),
+            "has_complete_previews": has_complete_previews(unity, row),
+        }
 
 
 def current_events(unity, directory):
@@ -3603,11 +3624,8 @@ def approve_visual_review(unity, data, selection_id):
     result = read_json(result_path)
     if result.get("state") != "cau_registered" or result.get("visual_qa_status") == "failed":
         raise ValueError("Selection is not eligible for visual review approval")
-    if result.get("preview_status") != "rendered":
-        raise ValueError("4-angle Unity previews are missing; rebuild before approving")
-    preview_paths = [p for p in (result.get("preview_paths") or []) if isinstance(p, str) and p.strip()]
-    if len(preview_paths) < 4 or any(not safe(unity, rel).is_file() for rel in preview_paths):
-        raise ValueError("One or more rendered preview images are missing on disk; rebuild before approving")
+    if not has_complete_previews(unity, result):
+        raise ValueError("4-angle Unity previews are incomplete; rebuild before approving")
 
     output, _ = output_paths(id_)
     prefab_file = safe(unity, output)
