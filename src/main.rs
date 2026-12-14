@@ -1023,7 +1023,7 @@ fn unused_outfit_disabled_reason(
     tier: &str,
     has_conversion: bool,
     profiles_owned: bool,
-    profiles_free: bool,
+    _profiles_free: bool,
 ) -> Option<&'static str> {
     if is_selected {
         return None;
@@ -1031,14 +1031,157 @@ fn unused_outfit_disabled_reason(
     if !has_catalog {
         return Some("カタログ同期完了後に追加できます");
     }
-    if tier == "convertible" && !has_conversion {
-        return Some(if !profiles_owned && !profiles_free {
-            "変換元アバター/PF未準備（クローゼットから追加）"
-        } else {
-            "変換候補が複数あり（クローゼットから追加）"
-        });
+    if tier == "convertible" && !has_conversion && !profiles_owned {
+        return Some("変換元アバター/PF未導入（「もちふぃった～プロファイル」参照）");
     }
     None
+}
+
+#[derive(Clone)]
+struct OutfitSuggestionCard {
+    key: String,
+    name: String,
+    image_uri: Option<String>,
+    tier: String,
+    tier_label: String,
+    conversion: Option<(PreviousPrefab, ItemFitDraft)>,
+    evidence: String,
+    profiles_owned: bool,
+    profiles_free: bool,
+    route_count: usize,
+}
+
+fn parse_mochifitter_route_conversion(route: &Value) -> Option<(PreviousPrefab, ItemFitDraft)> {
+    if route["fit_mode"].as_str()? != "mochifitter" {
+        return None;
+    }
+    let binding: PreviousPrefab = serde_json::from_value(route["prefab"].clone()).ok()?;
+    let fit = ItemFitDraft {
+        fit_mode: FitMode::MochiFitter,
+        source_character: route["source_character"].as_str()?.to_owned(),
+        target_character: route["target_character"].as_str()?.to_owned(),
+        profile_id: route["profile_id"].as_str()?.to_owned(),
+    };
+    [
+        &binding.guid,
+        &binding.source,
+        &binding.sha256,
+        &fit.source_character,
+        &fit.target_character,
+        &fit.profile_id,
+    ]
+    .iter()
+    .all(|s| !s.trim().is_empty())
+    .then_some((binding, fit))
+}
+
+fn outfit_suggestion_card_from_row(row: &Value, product: &Product) -> OutfitSuggestionCard {
+    let route = &row["route"];
+    let default_route = &row["default_route"];
+    let profiles_owned = row["profiles_owned"]
+        .as_bool()
+        .or_else(|| route["profiles_owned"].as_bool())
+        .or_else(|| default_route["profiles_owned"].as_bool())
+        .unwrap_or(false);
+    let profiles_free = row["profiles_free"]
+        .as_bool()
+        .or_else(|| route["profiles_free"].as_bool())
+        .or_else(|| default_route["profiles_free"].as_bool())
+        .unwrap_or(false);
+    let route_count = row["route_count"]
+        .as_u64()
+        .unwrap_or_else(|| if route.is_null() { 0 } else { 1 }) as usize;
+    let conversion = if !route.is_null() {
+        parse_mochifitter_route_conversion(route)
+    } else if default_route["profiles_owned"].as_bool() == Some(true) {
+        parse_mochifitter_route_conversion(default_route)
+    } else {
+        None
+    };
+    OutfitSuggestionCard {
+        key: product.product_key.clone(),
+        name: product.name.clone(),
+        image_uri: product.image_uri.clone(),
+        tier: row["compatibility_tier"].as_str().unwrap_or("listed").to_owned(),
+        tier_label: row["compatibility_label"].as_str().unwrap_or("商品記載").to_owned(),
+        conversion,
+        evidence: row["evidence"].as_str().unwrap_or("").trim().to_owned(),
+        profiles_owned,
+        profiles_free,
+        route_count,
+    }
+}
+
+fn disambiguated_prefab_labels(paths: &[&str]) -> Vec<String> {
+    let parsed: Vec<Vec<String>> = paths
+        .iter()
+        .map(|raw| {
+            let mut parts: Vec<String> = raw
+                .split(['/', '\\'])
+                .filter(|seg| !seg.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if let Some(last) = parts.last_mut() {
+                let stem = Path::new(last.as_str())
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(last.as_str())
+                    .to_owned();
+                *last = stem;
+            }
+            parts
+        })
+        .collect();
+
+    let mut depths = vec![1usize; parsed.len()];
+    let label_at = |parts: &[String], depth: usize, fallback: &str| -> String {
+        if parts.is_empty() {
+            return fallback.to_owned();
+        }
+        let take = depth.min(parts.len());
+        parts[parts.len() - take..].join("/")
+    };
+
+    loop {
+        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, parts) in parsed.iter().enumerate() {
+            let lbl = label_at(parts, depths[i], paths[i]);
+            groups.entry(lbl.to_lowercase()).or_default().push(i);
+        }
+        let mut progressed = false;
+        for idxs in groups.values() {
+            if idxs.len() > 1 {
+                for &i in idxs {
+                    if depths[i] < parsed[i].len() {
+                        depths[i] += 1;
+                        progressed = true;
+                    }
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    parsed
+        .iter()
+        .enumerate()
+        .map(|(i, parts)| label_at(parts, depths[i], paths[i]))
+        .collect()
+}
+
+fn format_background_sync_install_output(output: &str) -> String {
+    if let Some(line) = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("KaihenFactory "))
+    {
+        line.to_owned()
+    } else {
+        "0トークン定期同期 (Task Scheduler) を登録しました。".to_owned()
+    }
 }
 
 fn upload_state_tone(state: Option<&str>) -> theme::Tone {
@@ -2484,12 +2627,15 @@ impl App {
                         );
                     });
 
-                    let mut candidates: Vec<_> = package
+                    let prefab_paths: Vec<&str> = package.prefabs.iter().map(|f| f.path.as_str()).collect();
+                    let prefab_labels = disambiguated_prefab_labels(&prefab_paths);
+                    let mut candidates: Vec<(&PrefabCandidate, String)> = package
                         .prefabs
                         .iter()
-                        .filter(|f| prefab_term.is_empty() || f.path.to_lowercase().contains(&prefab_term))
+                        .zip(prefab_labels)
+                        .filter(|(f, _)| prefab_term.is_empty() || f.path.to_lowercase().contains(&prefab_term))
                         .collect();
-                    candidates.sort_by_key(|f| {
+                    candidates.sort_by_key(|(f, _)| {
                         let is_util = f.prefab_role.as_deref() == Some("utility");
                         let mod_rank = if avatar {
                             if f.is_mod_base_variant { 0 } else { 1 }
@@ -2510,7 +2656,8 @@ impl App {
                         );
                         let preview_row_visible = ui.is_rect_visible(preview_row);
                         ui.horizontal_top(|ui| {
-                            for prefab in row_chunk {
+                            for (prefab, label) in row_chunk {
+                                let prefab = *prefab;
                                 let active = current_selection.as_ref().is_some_and(|selection| {
                                     selection.guid == prefab.guid && selection.matches_archive(package)
                                 });
@@ -2593,13 +2740,9 @@ impl App {
                                                 resp.on_hover_text(&hover_text).clicked()
                                             }
                                         };
-                                        let stem = Path::new(&prefab.path)
-                                            .file_stem()
-                                            .and_then(|s| s.to_str())
-                                            .unwrap_or(&prefab.path);
                                         let title_clicked = ui
                                             .add(
-                                                egui::Button::new(stem)
+                                                egui::Button::new(label.as_str())
                                                     .selected(active)
                                                     .wrap_mode(egui::TextWrapMode::Wrap),
                                             )
@@ -3377,6 +3520,43 @@ impl App {
         self.restore_selection_from_request(row, false, false, false).map(|_| ())
     }
 
+    fn add_item(&mut self, key: &str, reuse_known: bool) {
+        let Some(p) = self.catalog.products.iter().find(|p| p.product_key == key).cloned() else {
+            return;
+        };
+        if !self.items.iter().any(|k| k == &p.product_key) {
+            self.items.push(p.product_key.clone());
+        }
+        if let Some(default_pf) = p
+            .default_item_prefab
+            .as_ref()
+            .or(p.previous_item.as_ref())
+            .or(p.single_prefab.as_ref())
+        {
+            self.selections.insert(p.product_key.clone(), SelectedPrefab::from(default_pf));
+        }
+        self.compatible = false;
+        if reuse_known {
+            self.reuse_known_combination();
+        }
+    }
+
+    fn apply_outfit_suggestion_card(&mut self, chosen: &OutfitSuggestionCard) {
+        self.add_item(&chosen.key, false);
+        if let Some((binding, fit)) = &chosen.conversion {
+            self.selections.insert(chosen.key.clone(), SelectedPrefab::from(binding));
+            self.item_fits.insert(chosen.key.clone(), fit.clone());
+        } else {
+            self.item_fits.remove(&chosen.key);
+        }
+        if chosen.route_count > 1 {
+            self.status = format!(
+                "{} を衣装に追加しました（Prefab/変換候補が {}件あります。必要に応じて「適用方式・詳細」または「Prefab調整」で調整してください）。",
+                chosen.name, chosen.route_count
+            );
+        }
+    }
+
     fn reuse_known_combination(&mut self) {
         let row = {
             let mut matches = self.matching_product_history();
@@ -4053,6 +4233,12 @@ impl App {
                             notice
                         };
                         self.refresh_cached_flags();
+                    } else if task == "background-sync-install" && status.success() {
+                        self.ready = self.pre_task_ready;
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                        self.status = format_background_sync_install_output(&output);
+                        self.refresh_cached_flags();
                     } else if task == "propose-edit" && status.success() {
                         self.ready = self.pre_task_ready;
                         self.retry_attempt = 0;
@@ -4137,13 +4323,17 @@ impl App {
                         }
                         self.refresh_cached_flags();
                     } else {
-                        if matches!(task, "check-setup" | "propose-edit" | "open-review") {
+                        if matches!(task, "check-setup" | "propose-edit" | "open-review" | "background-sync-install") {
                             self.ready = self.pre_task_ready;
                             self.pending_ai_edit_clear = None;
                         }
                         self.retry_attempt = 0;
                         self.refresh_cached_flags();
-                        self.status = format!("Task did not confirm catalog and Vault publication ({status})\n{output}");
+                        self.status = if task == "background-sync-install" {
+                            format!("定期同期の登録に失敗しました ({status})\n{output}")
+                        } else {
+                            format!("Task did not confirm catalog and Vault publication ({status})\n{output}")
+                        };
                     }
                     if published && (status.success() || status.code() == Some(2)) {
                         self.retry_attempt = 0;
@@ -4152,6 +4342,7 @@ impl App {
                     let task_succeeded = (task == "check-setup" && (status.success() || status.code() == Some(2)))
                         || (task == "open-review" && (status.success() || status.code() == Some(2)))
                         || (task == "propose-edit" && status.success())
+                        || (task == "background-sync-install" && status.success())
                         || (published && status.success() && self.ready);
                     let persist_log = (status.code() != Some(75) || self.retry_at.is_none()) && !task_succeeded;
                     if persist_log {
@@ -4487,6 +4678,24 @@ impl App {
                         {
                             match self.start_task("check-setup", &[]) {
                                 Ok(()) => self.status = "環境診断 (check-setup) を実行中...".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        let bg_sync_supported = cfg!(target_os = "windows");
+                        if ui.add_enabled(
+                            bg_sync_supported && idle && !self.config_error && self.paths.iter().all(|p| !p.is_empty()),
+                            egui::Button::new("定期同期を登録 (Task Scheduler)"),
+                        )
+                        .on_hover_text("Windowsタスクスケジューラに0トークン定期同期タスク（ログイン時＋60分毎）を登録します。")
+                        .on_disabled_hover_text(if !bg_sync_supported {
+                            "定期同期の自動登録は Windows のみ対応しています。"
+                        } else {
+                            "保存先を設定し、他の処理が終わってから実行してください。"
+                        })
+                        .clicked()
+                        {
+                            match self.start_task("background-sync-install", &[]) {
+                                Ok(()) => self.status = "0トークン定期同期 (Task Scheduler) を登録中...".into(),
                                 Err(e) => self.status = e,
                             }
                         }
@@ -6701,17 +6910,6 @@ impl App {
                         }
 
                         ui.add_space(theme::SPACE_3);
-                        struct OutfitSuggestionCard {
-                            key: String,
-                            name: String,
-                            image_uri: Option<String>,
-                            tier: String,
-                            tier_label: String,
-                            conversion: Option<(PreviousPrefab, ItemFitDraft)>,
-                            evidence: String,
-                            profiles_owned: bool,
-                            profiles_free: bool,
-                        }
                         let av_key = self.avatar.as_deref();
                         let outfit_cards: Vec<OutfitSuggestionCard> = self
                             .catalog
@@ -6721,35 +6919,7 @@ impl App {
                             .filter_map(|row| {
                                 let key = row["item_product_key"].as_str()?;
                                 let product = self.catalog.products.iter().find(|p| p.product_key == key && p.can_item())?;
-                                let route = &row["route"];
-                                let conversion = (|| {
-                                    if route["fit_mode"].as_str()? != "mochifitter" {
-                                        return None;
-                                    }
-                                    let binding: PreviousPrefab = serde_json::from_value(route["prefab"].clone()).ok()?;
-                                    let fit = ItemFitDraft {
-                                        fit_mode: FitMode::MochiFitter,
-                                        source_character: route["source_character"].as_str()?.to_owned(),
-                                        target_character: route["target_character"].as_str()?.to_owned(),
-                                        profile_id: route["profile_id"].as_str()?.to_owned(),
-                                    };
-                                    [&binding.guid, &binding.source, &binding.sha256,
-                                     &fit.source_character, &fit.target_character, &fit.profile_id]
-                                        .iter().all(|s| !s.trim().is_empty()).then_some((binding, fit))
-                                })();
-                                Some(OutfitSuggestionCard {
-                                    key: key.to_owned(),
-                                    name: product.name.clone(),
-                                    image_uri: product.image_uri.clone(),
-                                    tier: row["compatibility_tier"].as_str().unwrap_or("listed").to_owned(),
-                                    tier_label: row["compatibility_label"].as_str().unwrap_or("商品記載").to_owned(),
-                                    conversion,
-                                    evidence: if route.is_null() { String::new() } else {
-                                        row["evidence"].as_str().unwrap_or("").to_owned()
-                                    },
-                                    profiles_owned: route["profiles_owned"].as_bool().unwrap_or(false),
-                                    profiles_free: route["profiles_free"].as_bool().unwrap_or(false),
-                                })
+                                Some(outfit_suggestion_card_from_row(row, product))
                             })
                             .collect();
 
@@ -6829,30 +6999,8 @@ impl App {
                                 });
                             });
                             if let Some(index) = add {
-                                let chosen = &outfit_cards[index];
-                                self.items.push(chosen.key.clone());
-                                if let Some((binding, fit)) = &chosen.conversion {
-                                    self.selections.insert(chosen.key.clone(), SelectedPrefab::from(binding));
-                                    self.item_fits.insert(chosen.key.clone(), fit.clone());
-                                } else {
-                                    self.item_fits.remove(&chosen.key);
-                                    if let Some(default_pf) = self
-                                        .catalog
-                                        .products
-                                        .iter()
-                                        .find(|p| p.product_key == chosen.key)
-                                        .and_then(|p| {
-                                            p.default_item_prefab
-                                                .as_ref()
-                                                .or(p.previous_item.as_ref())
-                                                .or(p.single_prefab.as_ref())
-                                        })
-                                        .cloned()
-                                    {
-                                        self.selections.insert(chosen.key.clone(), SelectedPrefab::from(&default_pf));
-                                    }
-                                }
-                                self.compatible = false;
+                                let chosen = outfit_cards[index].clone();
+                                self.apply_outfit_suggestion_card(&chosen);
                             }
                         }
 
@@ -8049,10 +8197,14 @@ mod tests {
         assert_eq!(wait_actions.avatar_button, None);
         assert_eq!(wait_actions.item_button, None);
 
-        // Unused convertible outfit without fixed route explains why button is disabled.
+        // Unused convertible outfit without owned profile explains why button is disabled.
         assert_eq!(
             unused_outfit_disabled_reason(true, false, "convertible", false, false, false),
-            Some("変換元アバター/PF未準備（クローゼットから追加）")
+            Some("変換元アバター/PF未導入（「もちふぃった～プロファイル」参照）")
+        );
+        assert_eq!(
+            unused_outfit_disabled_reason(true, false, "convertible", false, true, true),
+            None
         );
         assert_eq!(
             unused_outfit_disabled_reason(true, false, "convertible", true, false, false),
@@ -8822,5 +8974,295 @@ mod tests {
             format_mochifitter_profile_row_label(&p_097),
             format_mochifitter_profile_row_label(&p_232)
         );
+    }
+
+    #[test]
+    fn multi_prefab_convertible_outfit_suggestion_card_is_enabled_and_applies_default_route() {
+        let product: Product = serde_json::from_value(json!({
+            "product_key": "local:swim",
+            "name": "Sample Multi-Prefab Outfit",
+            "product_id": "555555",
+            "selection_role": "clothing",
+            "selection_action": "toggle_item",
+            "can_select_avatar": false,
+            "can_add_item": true,
+            "package_count": 1
+        }))
+        .unwrap();
+        let guid = "a".repeat(32);
+        let sha = "1".repeat(64);
+        let multi_owned_row = json!({
+            "avatar_product_key": "local:milltina",
+            "item_product_key": "local:swim",
+            "compatibility_tier": "convertible",
+            "compatibility_label": "変換可能",
+            "profiles_owned": true,
+            "profiles_free": true,
+            "route_count": 10,
+            "route": null,
+            "default_route": {
+                "fit_mode": "mochifitter",
+                "source_character": "shinano",
+                "target_character": "milltina",
+                "profile_id": "520->232",
+                "prefab": {"guid": guid, "source": "sample/multi_outfit.unitypackage", "sha256": sha},
+                "profiles_owned": true,
+                "profiles_free": true
+            },
+            "evidence": "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"
+        });
+        let card = outfit_suggestion_card_from_row(&multi_owned_row, &product);
+        assert!(card.profiles_owned);
+        assert!(card.profiles_free);
+        assert_eq!(card.route_count, 10);
+        assert_eq!(card.evidence, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)");
+        assert!(card.conversion.is_some());
+        assert_eq!(
+            unused_outfit_disabled_reason(
+                true,
+                false,
+                card.tier.as_str(),
+                card.conversion.is_some(),
+                card.profiles_owned,
+                card.profiles_free,
+            ),
+            None
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.catalog.products = vec![product.clone()];
+        app.apply_outfit_suggestion_card(&card);
+        assert_eq!(app.items, vec!["local:swim".to_owned()]);
+        assert_eq!(app.selections["local:swim"].guid, guid);
+        let fit = app.item_fits.get("local:swim").expect("default_route conversion applied");
+        assert_eq!(fit.fit_mode, FitMode::MochiFitter);
+        assert_eq!(fit.source_character, "shinano");
+        assert_eq!(fit.target_character, "milltina");
+        assert_eq!(fit.profile_id, "520->232");
+        assert!(app.status.contains("適用方式・詳細"));
+        assert!(app.status.contains("Prefab調整"));
+
+        // Multi-prefab unowned card retains evidence and explains missing profiles cleanly.
+        let multi_unowned_row = json!({
+            "avatar_product_key": "local:milltina",
+            "item_product_key": "local:swim",
+            "compatibility_tier": "convertible",
+            "compatibility_label": "変換可能",
+            "profiles_owned": false,
+            "profiles_free": true,
+            "route_count": 4,
+            "route": null,
+            "default_route": {
+                "fit_mode": "mochifitter",
+                "source_character": "kikyo",
+                "target_character": "milltina",
+                "profile_id": "400->232",
+                "prefab": {"guid": guid, "source": "sample/multi_outfit.unitypackage", "sha256": sha},
+                "profiles_owned": false,
+                "profiles_free": true
+            },
+            "evidence": "MochiFitter変換可能 (桔梗 → ミルティナ, Profile #400→#232)"
+        });
+        let unowned_card = outfit_suggestion_card_from_row(&multi_unowned_row, &product);
+        assert!(!unowned_card.profiles_owned);
+        assert!(unowned_card.profiles_free);
+        assert!(unowned_card.conversion.is_none());
+        assert_eq!(unowned_card.evidence, "MochiFitter変換可能 (桔梗 → ミルティナ, Profile #400→#232)");
+        assert_eq!(
+            unused_outfit_disabled_reason(
+                true,
+                false,
+                unowned_card.tier.as_str(),
+                unowned_card.conversion.is_some(),
+                unowned_card.profiles_owned,
+                unowned_card.profiles_free,
+            ),
+            Some("変換元アバター/PF未導入（「もちふぃった～プロファイル」参照）")
+        );
+
+        // Legacy catalog without top-level profiles_owned/default_route falls back to route fields.
+        let legacy_row = json!({
+            "avatar_product_key": "local:milltina",
+            "item_product_key": "local:swim",
+            "compatibility_tier": "convertible",
+            "compatibility_label": "変換可能",
+            "route": {
+                "fit_mode": "mochifitter",
+                "source_character": "shinano",
+                "target_character": "milltina",
+                "profile_id": "520->232",
+                "prefab": {"guid": guid, "source": "sample/multi_outfit.unitypackage", "sha256": sha},
+                "profiles_owned": true,
+                "profiles_free": true
+            },
+            "evidence": "legacy evidence"
+        });
+        let legacy_card = outfit_suggestion_card_from_row(&legacy_row, &product);
+        assert!(legacy_card.profiles_owned);
+        assert!(legacy_card.profiles_free);
+        assert_eq!(legacy_card.route_count, 1);
+        assert!(legacy_card.conversion.is_some());
+    }
+
+    #[test]
+    fn disambiguated_prefab_labels_adds_parent_folders_only_on_stem_collisions() {
+        assert_eq!(
+            disambiguated_prefab_labels(&[
+                "Assets/Outfit/Dress_White.prefab",
+                "Assets/Outfit/Dress_Black.prefab",
+            ]),
+            vec!["Dress_White".to_owned(), "Dress_Black".to_owned()]
+        );
+
+        assert_eq!(
+            disambiguated_prefab_labels(&[
+                "Assets/Sample/Blue/Outfit_Variant.prefab",
+                "Assets/Sample/Pink/Outfit_Variant.prefab",
+                "Assets/Sample/Unique.prefab",
+            ]),
+            vec![
+                "Blue/Outfit_Variant".to_owned(),
+                "Pink/Outfit_Variant".to_owned(),
+                "Unique".to_owned(),
+            ]
+        );
+
+        // Shared immediate parent folder expands to grandparent to keep labels distinct.
+        assert_eq!(
+            disambiguated_prefab_labels(&[
+                "Assets/Sample/Blue/Prefab/Outfit_Variant.prefab",
+                "Assets\\Sample\\Pink\\Prefab\\Outfit_Variant.prefab",
+            ]),
+            vec![
+                "Blue/Prefab/Outfit_Variant".to_owned(),
+                "Pink/Prefab/Outfit_Variant".to_owned(),
+            ]
+        );
+
+        // Identical paths terminate cleanly without looping.
+        assert_eq!(
+            disambiguated_prefab_labels(&[
+                "Assets/FC/Same.prefab",
+                "Assets/FC/Same.prefab",
+            ]),
+            vec!["Assets/FC/Same".to_owned(), "Assets/FC/Same".to_owned()]
+        );
+    }
+
+    #[test]
+    fn background_sync_install_button_and_task_completion_preserve_ready_without_error_log() {
+        assert_eq!(
+            format_background_sync_install_output(
+                "KaihenFactory 0.1.0 | task: background-sync-install\nRegistered Windows Task Scheduler task: KaihenFactory-BackgroundSync (at logon + every 60m, Hidden)\n"
+            ),
+            "Registered Windows Task Scheduler task: KaihenFactory-BackgroundSync (at logon + every 60m, Hidden)"
+        );
+        assert_eq!(
+            format_background_sync_install_output("KaihenFactory 0.1.0 | task: background-sync-install\n"),
+            "0トークン定期同期 (Task Scheduler) を登録しました。"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": root.path().join("booth").to_string_lossy().to_string(),
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.ready = true;
+        app.show_env_drawer = true;
+
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_ui(ctx);
+            },
+        );
+        let update = output.platform_output.accesskit_update.expect("accesskit update");
+        assert!(
+            update.nodes.iter().any(|(_, node)| node.label() == Some("定期同期を登録 (Task Scheduler)")),
+            "Env drawer must expose the background-sync-install button"
+        );
+
+        // Successful background-sync-install preserves ready=true, updates status from stdout, and writes no failed log.
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "KaihenFactory 0.1.0 | task: background-sync-install").unwrap();
+        writeln!(
+            log,
+            "Registered Windows Task Scheduler task: KaihenFactory-BackgroundSync (at logon + every 60m, Hidden)"
+        )
+        .unwrap();
+        log.as_file_mut().flush().unwrap();
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+
+        app.pre_task_ready = true;
+        app.ready = false;
+        app.child = Some(
+            RunningTask::spawn(child, log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none());
+        assert!(app.ready, "pre_task_ready must be restored");
+        assert!(app.status.contains("Registered Windows Task Scheduler task:"));
+        assert!(!app.status.contains("Task did not confirm catalog and Vault publication"));
+        assert!(
+            !root.path().join("logs/last-failed-task.log").is_file(),
+            "successful background-sync-install must not write last-failed-task.log"
+        );
+
+        // Failed background-sync-install restores ready=pre_task_ready, reports clean failure, and writes last-failed-task.log.
+        let mut fail_log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(fail_log, "schtasks.exe /Create failed (exit 1): Access denied").unwrap();
+        fail_log.as_file_mut().flush().unwrap();
+        #[cfg(target_os = "windows")]
+        let fail_child = Command::new("cmd").args(["/C", "exit", "1"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let fail_child = Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
+
+        app.pre_task_ready = true;
+        app.ready = false;
+        app.child = Some(
+            RunningTask::spawn(fail_child, fail_log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none());
+        assert!(app.ready);
+        assert!(app.status.contains("定期同期の登録に失敗しました"));
+        assert!(!app.status.contains("Task did not confirm catalog and Vault publication"));
+        assert!(root.path().join("logs/last-failed-task.log").is_file());
     }
 }

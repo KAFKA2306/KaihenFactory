@@ -2314,6 +2314,68 @@ def install_background_sync_task(*, task_name=BACKGROUND_SYNC_TASK_NAME, interva
     return 0
 
 
+OUTFIT_SUGGESTION_CARDS_SQL = """with ranked as (
+    select *, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1
+                                       when 'convertible' then 2 else 3 end as tier_rank,
+        bool_or(used_before) over (partition by avatar_product_key, item_product_key) as ever_used
+    from main.mart_combinations
+    qualify dense_rank() over (
+        partition by avatar_product_key, item_product_key order by tier_rank
+    ) = 1
+), cards as (
+    select avatar_product_key, item_product_key, tier_rank, compatibility_tier,
+        min(compatibility_label) as compatibility_label,
+        bool_or(coalesce(mochifitter_profiles_owned, false)) as profiles_owned,
+        bool_or(coalesce(mochifitter_profiles_owned, false)
+                or (coalesce(source_profile_free, false) and coalesce(target_profile_free, false))) as profiles_free,
+        list(distinct struct_pack(
+            fit_mode := fit_mode, source_character := source_character,
+            target_character := target_character, profile_id := profile_id,
+            prefab := struct_pack(guid := item_prefab_guid, source := item_package_source,
+                                  sha256 := item_package_sha256),
+            profiles_owned := coalesce(mochifitter_profiles_owned, false),
+            profiles_free := coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
+        )) as routes,
+        first(struct_pack(
+            fit_mode := fit_mode, source_character := source_character,
+            target_character := target_character, profile_id := profile_id,
+            prefab := struct_pack(guid := item_prefab_guid, source := item_package_source,
+                                  sha256 := item_package_sha256),
+            profiles_owned := coalesce(mochifitter_profiles_owned, false),
+            profiles_free := coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
+        ) order by
+            coalesce(mochifitter_profiles_owned, false) desc,
+            (coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) desc,
+            fit_mode nulls last,
+            source_character nulls last,
+            target_character nulls last,
+            profile_id nulls last,
+            item_package_source nulls last,
+            item_prefab_guid nulls last
+        ) as default_route,
+        coalesce(
+            first(evidence order by
+                coalesce(mochifitter_profiles_owned, false) desc,
+                (coalesce(source_profile_free, false) and coalesce(target_profile_free, false)) desc,
+                fit_mode nulls last,
+                source_character nulls last,
+                target_character nulls last,
+                profile_id nulls last,
+                item_package_source nulls last,
+                item_prefab_guid nulls last
+            ),
+            min(evidence)
+        ) as evidence
+    from ranked where not ever_used
+    group by all
+)
+select * exclude (routes),
+    len(routes) as route_count,
+    case when len(routes) = 1 then routes[1] end as route
+from cards
+order by avatar_product_key, tier_rank, item_product_key"""
+
+
 def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         from concurrent.futures import ThreadPoolExecutor
         platform_support = check_platform_support_for_unity(unity)
@@ -2518,33 +2580,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     convertible_item_count, priority_score, priority_reason
                     from main.mart_mochifitter_free_targets
                     order by priority_score desc, avatar_name, profile_id"""),
-                ("outfit_suggestion_cards", """with ranked as (
-                    select *, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1
-                                                       when 'convertible' then 2 else 3 end as tier_rank,
-                        bool_or(used_before) over (partition by avatar_product_key, item_product_key) as ever_used
-                    from main.mart_combinations
-                    qualify dense_rank() over (
-                        partition by avatar_product_key, item_product_key order by tier_rank
-                    ) = 1
-                ), cards as (
-                    select avatar_product_key, item_product_key, tier_rank, compatibility_tier,
-                        min(compatibility_label) as compatibility_label,
-                        list(distinct struct_pack(
-                            fit_mode := fit_mode, source_character := source_character,
-                            target_character := target_character, profile_id := profile_id,
-                            prefab := struct_pack(guid := item_prefab_guid, source := item_package_source,
-                                                  sha256 := item_package_sha256),
-                            profiles_owned := coalesce(mochifitter_profiles_owned, false),
-                            profiles_free := coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
-                        )) as routes,
-                        min(evidence) as evidence
-                    from ranked where not ever_used
-                    group by all
-                )
-                select * exclude (routes),
-                    case when len(routes) = 1 then routes[1] end as route
-                from cards
-                order by avatar_product_key, tier_rank, item_product_key"""),
+                ("outfit_suggestion_cards", OUTFIT_SUGGESTION_CARDS_SQL),
                 ("free_booth_candidates", """select product_id, title, category, selection_role,
                     discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
                     matched_avatar_keys, matched_avatar_names, matched_count

@@ -714,6 +714,90 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
         self.assertIn("run background-sync", args)
         self.assertIn("Kaihen''s Factory", args)
 
+    def test_outfit_suggestion_cards_sql_handles_multi_prefab_and_multi_route_mochifitter(self):
+        import duckdb
+
+        with duckdb.connect(":memory:") as db:
+            db.execute("""
+                create table main.mart_combinations (
+                    avatar_product_key varchar,
+                    item_product_key varchar,
+                    compatibility_tier varchar,
+                    compatibility_label varchar,
+                    used_before boolean,
+                    fit_mode varchar,
+                    source_character varchar,
+                    target_character varchar,
+                    profile_id varchar,
+                    item_prefab_guid varchar,
+                    item_package_source varchar,
+                    item_package_sha256 varchar,
+                    mochifitter_profiles_owned boolean,
+                    source_profile_free boolean,
+                    target_profile_free boolean,
+                    evidence varchar
+                )
+            """)
+            rows = [
+                # Multi-prefab convertible outfit with owned profiles (3 prefabs -> route is NULL, default_route is owned)
+                ("local:av1", "local:multi_owned", "convertible", "変換可能", False, "mochifitter", "shinano", "milltina", "520->232", "bbbb" * 8, "pkg/swim_b.unitypackage", "2" * 64, True, True, True, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"),
+                ("local:av1", "local:multi_owned", "convertible", "変換可能", False, "mochifitter", "shinano", "milltina", "520->232", "aaaa" * 8, "pkg/swim_a.unitypackage", "1" * 64, True, True, True, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"),
+                ("local:av1", "local:multi_owned", "convertible", "変換可能", False, "mochifitter", "shinano", "milltina", "520->232", "cccc" * 8, "pkg/swim_c.unitypackage", "3" * 64, True, True, True, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"),
+                # Multi-route convertible outfit mixing an unowned route (alphabetically earlier) and an owned route
+                ("local:av1", "local:mixed_routes", "convertible", "変換可能", False, "mochifitter", "aoi", "milltina", "100->232", "1111" * 8, "pkg/a.unitypackage", "4" * 64, False, False, True, "MochiFitter変換可能 (アオイ → ミルティナ, Profile #100→#232)"),
+                ("local:av1", "local:mixed_routes", "convertible", "変換可能", False, "mochifitter", "shinano", "milltina", "520->232", "2222" * 8, "pkg/b.unitypackage", "5" * 64, True, True, True, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"),
+                # Single-route convertible outfit (route populated & backward-compatible)
+                ("local:av1", "local:single_owned", "convertible", "変換可能", False, "mochifitter", "shinano", "milltina", "520->232", "3333" * 8, "pkg/s.unitypackage", "6" * 64, True, True, True, "MochiFitter変換可能 (しなの → ミルティナ, Profile #520→#232)"),
+                # Multi-prefab convertible outfit with unowned paid profiles
+                ("local:av1", "local:multi_unowned", "convertible", "変換可能", False, "mochifitter", "kikyo", "milltina", "400->232", "4444" * 8, "pkg/u1.unitypackage", "7" * 64, False, False, False, "MochiFitter変換可能 (桔梗 → ミルティナ, Profile #400→#232)"),
+                ("local:av1", "local:multi_unowned", "convertible", "変換可能", False, "mochifitter", "kikyo", "milltina", "400->232", "5555" * 8, "pkg/u2.unitypackage", "8" * 64, False, False, False, "MochiFitter変換可能 (桔梗 → ミルティナ, Profile #400→#232)"),
+            ]
+            db.executemany(
+                "insert into main.mart_combinations values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            cursor = db.execute(kaihen.OUTFIT_SUGGESTION_CARDS_SQL)
+            columns = [c[0] for c in cursor.description]
+            cards = {row["item_product_key"]: row for row in (dict(zip(columns, r)) for r in cursor.fetchall())}
+
+        # Multi-prefab owned: route stays None for backward compat, profiles_owned=True, deterministic default_route & evidence kept.
+        multi_owned = cards["local:multi_owned"]
+        self.assertIsNone(multi_owned["route"])
+        self.assertEqual(multi_owned["route_count"], 3)
+        self.assertTrue(multi_owned["profiles_owned"])
+        self.assertTrue(multi_owned["profiles_free"])
+        self.assertEqual(multi_owned["default_route"]["prefab"]["guid"], "aaaa" * 8)
+        self.assertEqual(multi_owned["default_route"]["prefab"]["source"], "pkg/swim_a.unitypackage")
+        self.assertTrue(multi_owned["default_route"]["profiles_owned"])
+        self.assertIn("Profile #520→#232", multi_owned["evidence"])
+
+        # Mixed routes: owned route beats alphabetically-earlier unowned route.
+        mixed = cards["local:mixed_routes"]
+        self.assertIsNone(mixed["route"])
+        self.assertEqual(mixed["route_count"], 2)
+        self.assertTrue(mixed["profiles_owned"])
+        self.assertTrue(mixed["profiles_free"])
+        self.assertEqual(mixed["default_route"]["source_character"], "shinano")
+        self.assertEqual(mixed["default_route"]["profile_id"], "520->232")
+        self.assertTrue(mixed["default_route"]["profiles_owned"])
+        self.assertIn("しなの → ミルティナ", mixed["evidence"])
+
+        # Single-route: route populated and matches default_route.
+        single = cards["local:single_owned"]
+        self.assertIsNotNone(single["route"])
+        self.assertEqual(single["route_count"], 1)
+        self.assertEqual(single["route"], single["default_route"])
+        self.assertTrue(single["profiles_owned"])
+
+        # Multi-prefab unowned: profiles_owned=False, profiles_free=False, evidence kept.
+        multi_unowned = cards["local:multi_unowned"]
+        self.assertIsNone(multi_unowned["route"])
+        self.assertEqual(multi_unowned["route_count"], 2)
+        self.assertFalse(multi_unowned["profiles_owned"])
+        self.assertFalse(multi_unowned["profiles_free"])
+        self.assertFalse(multi_unowned["default_route"]["profiles_owned"])
+        self.assertIn("Profile #400→#232", multi_unowned["evidence"])
+
 
 if __name__ == "__main__":
     unittest.main()
