@@ -149,6 +149,11 @@ def build_release(
     if has_eula:
         shutil.copy2(eula_path, stage_dir / "EULA-ja.txt")
 
+    readme_ja_path = repo_root / "installer" / "README-ja.txt"
+    has_readme_ja = readme_ja_path.is_file()
+    if has_readme_ja:
+        shutil.copy2(readme_ja_path, stage_dir / "README-ja.txt")
+
     zip_name = f"KaihenFactory-{version}-windows-x64-portable.zip"
     zip_path = out_dir / zip_name
     inventory = build_deterministic_zip(stage_dir, zip_path)
@@ -191,6 +196,8 @@ def build_release(
             cmd.append("/DHAVE_LICENSE")
         if has_eula:
             cmd.append("/DHAVE_EULA")
+        if has_readme_ja:
+            cmd.append("/DHAVE_README_JA")
         cmd.append(str(nsi_path))
         proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0 or not installer_path.is_file():
@@ -202,6 +209,7 @@ def build_release(
         "version": version,
         "license_included": has_license,
         "eula_included": has_eula,
+        "readme_ja_included": has_readme_ja,
         "portable_zip": str(zip_path),
         "portable_zip_sha256": sha256_file(zip_path),
         "installer_exe": str(installer_path) if not skip_installer else None,

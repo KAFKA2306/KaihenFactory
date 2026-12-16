@@ -100,6 +100,9 @@ Section "KaihenFactory" SecMain
 !ifdef HAVE_EULA
   File "${STAGE_DIR}\EULA-ja.txt"
 !endif
+!ifdef HAVE_README_JA
+  File "${STAGE_DIR}\README-ja.txt"
+!endif
 !ifdef HAVE_LICENSE
   File "${STAGE_DIR}\LICENSE"
 !endif
@@ -143,6 +146,7 @@ Section "Uninstall"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
   Delete "$INSTDIR\sbom.spdx.json"
   Delete "$INSTDIR\EULA-ja.txt"
+  Delete "$INSTDIR\README-ja.txt"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\Uninstall.exe"
 
