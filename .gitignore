@@ -1,6 +1,9 @@
 # Deny by default. Only public design and implementation may be contributed.
 *
 !/.gitignore
+!/.github/
+!/.github/workflows/
+!/.github/workflows/verify.yml
 !/MISSION.md
 !/README.md
 !/docs/
