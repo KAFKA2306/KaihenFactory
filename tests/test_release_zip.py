@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_release_zip import REQUIRED, unique_keys, verify
+from verify_release_zip import LICENSE_FILE, REQUIRED, unique_keys, verify
 
 
 class ReleaseZipTest(unittest.TestCase):
@@ -19,16 +19,23 @@ class ReleaseZipTest(unittest.TestCase):
         self.files = {name: name.encode() for name in REQUIRED}
         self.inventory = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
 
-    def check(self, expected, extra=None):
+    def check(self, expected, extra=None, *, require_license=False):
         with ZipFile(self.zip, "w") as zipped:
             for name, data in self.files.items():
                 zipped.writestr(name, data)
             if extra:
                 zipped.writestr(*extra)
-        verify(self.zip, expected)
+        verify(self.zip, expected, require_license=require_license)
 
     def test_reviewed_bytes_pass(self):
         self.check(self.inventory)
+        license_digest = hashlib.sha256(b"license").hexdigest()
+        self.files[LICENSE_FILE] = b"license"
+        self.check(self.inventory | {LICENSE_FILE: license_digest}, require_license=True)
+
+    def test_missing_license_fails_when_required(self):
+        with self.assertRaisesRegex(ValueError, "missing required"):
+            self.check(self.inventory, require_license=True)
 
     def test_unknown_or_mutated_bytes_fail(self):
         with self.assertRaisesRegex(ValueError, "differs"):
@@ -47,7 +54,10 @@ class ReleaseZipTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "collision"):
             self.check(self.inventory | {"KaihenFactory.exe": "0" * 64}, ("KaihenFactory.exe", b"x"))
         with self.assertRaisesRegex(ValueError, "directory collision"):
-            self.check(self.inventory | {"LICENSE/child": "0" * 64}, ("LICENSE/child", b"x"))
+            self.check(
+                self.inventory | {"kaihenfactory.exe/child": "0" * 64},
+                ("kaihenfactory.exe/child", b"x"),
+            )
 
     def test_symlink_fails(self):
         info = ZipInfo("link")

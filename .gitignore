@@ -40,7 +40,9 @@
 !/src/**/*.rs
 !/src/kaihenfactory/**/*.py
 !/scripts/
-!/scripts/verify_release_zip.py
+!/scripts/*.py
+!/installer/
+!/installer/KaihenFactory.nsi
 !/tests/
 !/tests/**/*.py
 !/unity/

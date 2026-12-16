@@ -7,7 +7,8 @@ import stat
 from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-REQUIRED = {"kaihenfactory.exe", "LICENSE", "THIRD_PARTY_NOTICES.txt", "sbom.spdx.json"}
+REQUIRED = {"kaihenfactory.exe", "THIRD_PARTY_LICENSES.txt", "sbom.spdx.json"}
+LICENSE_FILE = "LICENSE"
 PRIVATE = {
     "config.json", "library", "assets", "packages", "projectsettings", "usersettings",
     "logs", "sources", "vault", "checkpoints", "python", "python.exe", "uv.exe",
@@ -40,8 +41,9 @@ def safe_name(name):
     )
 
 
-def verify(archive, inventory):
-    if not isinstance(inventory, dict) or not REQUIRED <= inventory.keys():
+def verify(archive, inventory, *, require_license=False):
+    required = REQUIRED | ({LICENSE_FILE} if require_license else set())
+    if not isinstance(inventory, dict) or not required <= inventory.keys():
         raise ValueError("missing required release files")
     if any(
         not safe_name(name) or not isinstance(digest, str) or not SHA.fullmatch(digest)
@@ -76,9 +78,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("inventory", type=Path, help="independently reviewed path-to-SHA-256 JSON")
+    parser.add_argument(
+        "--require-license",
+        action="store_true",
+        help="require root LICENSE file to be present in archive and inventory",
+    )
     args = parser.parse_args()
     inventory = json.loads(args.inventory.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
-    verify(args.archive, inventory)
+    verify(args.archive, inventory, require_license=args.require_license)
     with args.archive.open("rb") as stream:
         print(hashlib.file_digest(stream, "sha256").hexdigest())
 
