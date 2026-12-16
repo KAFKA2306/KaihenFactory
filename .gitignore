@@ -31,6 +31,8 @@
 !/src/**/
 !/src/**/*.rs
 !/src/kaihenfactory/**/*.py
+!/scripts/
+!/scripts/verify_release_zip.py
 !/tests/
 !/tests/**/*.py
 !/unity/
