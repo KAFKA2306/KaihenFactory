@@ -1,15 +1,18 @@
 # MISSION
 
-購入済みのBOOTH資産からコーデを選ぶだけで、VRChatで使えるアバターを作る。利用者はGUID・パッケージ構成・変換設定を調べず、選択と外観確認に集中する。既存の改変ツールに処理を委譲し、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を各利用者の環境で提供する。
+Unityもプログラミングも知らない18歳の利用者が、BOOTHで購入してからVRChatで改変したアバターを使用するまで、口頭説明・コマンド入力・設定手動編集なしで完遂できる販売品質の製品を提供する。利用者はGUID・パッケージ構成・変換設定・開発ツールを扱わず、GUI上の選択と外観確認に集中する。既存の改変ツールに処理を委譲し、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を各利用者の環境で提供する。
 
-## 完成条件
+## 販売品質の完成条件
 
-- 初回導入・既存環境の両方で、購入済み資産と無料の取得候補を画像から探せる。資産追加・更新・消失が通常の同期に反映される。
-- アバター単体、対応衣装、変換衣装、髪、小物、ギミックを自由に組み合わせ、改変元・色・BlendShape・Toggle・除去・親付け・足元・名前・Platformを指定できる。アイテムごとに通常適用か変換かを決める。未指定の外観・機能は保つ。
-- 所持済み未使用のコーデを画像・根拠・費用付きで提案し、過去の選択・採否・修正を再利用する。手動選択・条件指定・定期提案は同じ入力と実行経路を使う。
-- コーデを保存・修正・複製・取消・一括改変・再開できる。生成後にUploadを見送っても資産と履歴を失わない。元資産を編集せず、改変したPrefabの外観と足元を確認できる。
-- 本人がCAUを開始し、新規非公開または既存アバターの更新としてWindows・Quest・iOSの指定先にUploadできる。公開状態の変更は本人が公式機能で行う。完成とはVRChatのAvatarsメニューから利用でき、同じ選択から商品、入出力Prefab、CAU設定、Blueprint ID、全指定Platformの成功をたどれること。
-- 実行不能な場合は原因、不足資産、取得・再開方法をまとめて示す。条件が変わらない失敗を自動再試行せず、独立したコーデは処理を続ける。公開知見を既存の対応情報・障害・対処に関連付け、未実証の情報を成功と扱わない。
+- **コマンド入力0・開発環境0・設定手動編集0**: 初回導入、環境診断、同期、改変、4アングル外観確認、CAU起動までをGUI操作だけで完結させ、PowerShell等のコマンド入力、`git`・`mise`・`uv`・`cargo`・`dbt`等の開発環境構築、`config.json`やスクリプト・VPM設定の手動編集を利用者に要求しない。開発・ビルド・保守用のCLI/mise入口は販売製品体験から完全に分離する。
+- **口頭説明なしで迷わない体験**: 不足環境（BOOTH Library Manager・Unity 2022.3.22f1・Build Support・vrc-get・任意高速化ツール）の案内から、アバター・衣装選択、変換経路決定、外観確認、VRChatローカル試着・Upload手順までを固定位置の日本語UIと明確な状態表示で導く。
+- **初回導入・既存環境と探索**: 購入済み資産と無料の取得候補を画像から探せる。資産追加・更新・消失が通常の同期に反映される。
+- **自由な組み合わせと保全**: アバター単体、対応衣装、変換衣装、髪、小物、ギミックを自由に組み合わせ、改変元・色・BlendShape・Toggle・除去・親付け・足元・名前・Platformを指定できる。アイテムごとに通常適用か変換かを決める。未指定の外観・機能は保つ。
+- **通常操作0トークン・追加費用0**: 同期、依存解決、SQLモデル実行、Vault生成、所持済み未使用コーデの提案（画像・根拠・費用付き）、4アングル外観・フィットQA、組合せルール適用はすべて0トークンで決定的に実行する。過去の選択・採否・修正を再利用し、手動選択・条件指定・定期提案は同じ入力と実行経路を使う。
+- **非破壊の保存・再編集・取消**: コーデを保存・修正・複製・取消・一括改変・再開できる。生成後にUploadを見送っても元資産・履歴を失わない。元資産を編集せず、改変したPrefabの外観と足元を確認できる。
+- **本人認証・購入・Uploadの尊重**: BOOTHの購入・認証・DL・解凍は公式[BOOTH Library Manager](https://booth.pm/announcements/893)、Unityライセンス認証はUnity Hub、VRChatログイン・試着・CAU開始・公開設定変更は本人が公式画面で直接行い、代理実行や権限迂回をしない。完成とはVRChatのAvatarsメニューから利用でき、同じ選択から商品、入出力Prefab、CAU設定、Blueprint ID、全指定Platformの成功をたどれること。
+- **失敗時の自己説明と局所停止**: 実行不能な場合は原因、不足資産、取得・再開方法をまとめて示す。条件が変わらない失敗を自動再試行せず、独立したコーデは処理を続ける。公開知見を既存の対応情報・障害・対処に関連付け、未実証の情報を成功と扱わない。
+- **開発環境と販売環境の完全分離**: 開発用ツール（`dbt-core` ビルド時コンパイラ、`pytest`、`cargo`、`vrchat.blackstartx.gesture-manager` 等）とローカル開発環境情報（購入履歴・ローカルパス・`config.json`・`avtr_`/`usr_` ID）を公開ソースおよび販売配布物から完全に切り離す。
 
 開発は[Kafstyler](https://github.com/KAFKA2306/kafstyler/blob/main/AGENTS.md)に従う。未完了の開発作業は[Issues](https://github.com/KAFKA2306/KaihenFactory/issues)、現行機能と利用手順は[README](README.md)を正本とする。実装・カタログ同期・Prefab生成・外観確認・Upload成功を区別し、実行していない成果を完了としない。
 
@@ -19,13 +22,13 @@
 
 | 正本 | 責務 |
 | --- | --- |
-| [README](README.md) / [mise.toml](mise.toml) | 導入・利用・実行入口 |
-| ローカルconfig.json | 保存先・workspace・環境設定 |
+| [README](README.md) / [mise.toml](mise.toml) | 導入・利用・開発/保守入口 |
+| ローカルconfig.json | GUI経由で保持する保存先・workspace・環境設定 |
 | [BOOTH Library Manager](https://booth.pm/announcements/893) | 購入・保存・登録情報 |
-| [GUI](src/main.rs) | 利用者入力・表示 |
-| [CLI](src/kaihenfactory/kaihen.py) / [資産取込](src/kaihenfactory/unitypackage.py) | 取得・抽出・実行・資産保全 |
-| [dbt](dbt/) | 結合・分類・適用可否・状態・表示データ |
-| [Unity拡張](unity/) / [VPM依存](unity/package.json) | Editor上の処理・導入版 |
+| [GUI](src/main.rs) + 組込DuckDB実行基盤 | 利用者入力・表示・コンパイル済みdbt SQL実行 |
+| [CLI](src/kaihenfactory/kaihen.py) / [資産取込](src/kaihenfactory/unitypackage.py) | 取得・抽出・Unity実行オーケストレーション・資産保全 |
+| [dbt](dbt/)（SQL正本）＋コンパイル済みパイプライン | 結合・分類・適用可否・状態・表示データ・Vault定義 |
+| [Unity拡張](unity/) / [VPM依存](unity/package.json) | Editor上の処理・必須コア/条件付きVPM契約 |
 | ローカルrequests・results・events・knowledge | 選択・実行結果・障害・出典付き知見 |
 
 BOOTHの認証・購入・DL・解凍は既存ツールに任せ、無料・有料を同じ取り込み経路で扱う。登録DBは[形式](https://github.com/Harukoto-Project/BLM_importer/blob/be88b5e454ea9a19415dcd72f8c55b225d0813cf/main/services/database.ts)に従って読み取り専用とする。商品IDの確認なしにローカル資産と公開候補を統合しない。購入と保存は別の事実とする。
@@ -34,11 +37,11 @@ Unity・DB・Vaultは同じworkspaceに属する兄弟ディレクトリとし�
 
 ## dbt / DuckDB
 
-Pythonは購入ファイル・Unity資産・manifest・履歴を抽出し、C#はEditorでしか確定しないPrefabの型・継承・入れ子・参照・編集可能な項目を取得する。入力の出典・相対パス・識別子・内容を結び、欠損はNULL、取得失敗は明示する。
+資産抽出は購入ファイル・Unity資産・manifest・履歴を構造化し、C#はEditorでしか確定しないPrefabの型・継承・入れ子・参照・編集可能な項目を取得する。入力の出典・相対パス・識別子・内容を結び、欠損はNULL、取得失敗は明示する。
 
 データの粒度は商品、資産GUID、Prefab、商品間の対応根拠、アイテムごとの適用経路、選択と結果、選択×Platform、問題と適用範囲を区別する。商品説明上の対応・実物Prefabの適合・変換成功・Upload成功を混同しない。配布元Prefab・改変元・派生Prefabを区別する。過去のavatars2509の資産・改変・CAU履歴は読み取り専用の移行元とする。
 
-[dbt公式構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)に従い、結合・分類・差分・適用可否・集計・Vault生成をSQLに集約する。GUIとVaultは同じ結果を読む。フィールド・状態・モデルの定義は[stagingとmarts](dbt/models/)を正本とし、Python・Rustに同じ判定を増やさない。実行直前の入力・権限・ファイル安全性は実行境界で確定する。
+[dbt公式構成](https://docs.getdbt.com/best-practices/how-we-structure/1-guide-overview)に従い、結合・分類・差分・適用可否・集計・Vault生成をSQLに集約する。GUIとVaultは同じ結果を読む。フィールド・状態・モデルの定義は[stagingとmarts](dbt/models/)を正本とし、別言語側に同じ判定を重複実装しない。実行時は[dbt](dbt/)から決定的にコンパイルされたSQLとDAG順をRust組込のDuckDB (`duckdb-rs`) で実行し、利用者端末に `dbt-core` / `dbt-duckdb` を要求しない。実行直前の入力・権限・ファイル安全性は実行境界で確定する。
 
 ## 組み合わせの選択
 
@@ -50,21 +53,19 @@ Pythonは購入ファイル・Unity資産・manifest・履歴を抽出し、C#�
 
 ## Unityでの改変
 
-[vrc-get](https://github.com/vrc-get/vrc-get)と公式SDK対応Unity版を使う。管理対象のVPM依存は[導入契約](unity/package.json)に合わせ、推移依存はVPMに任せる。Unity拡張は[unity/](unity/)からEmbedded packageへ一方向反映し、配布用metaは決定的に生成する。管理外の環境・利用者の変更を上書きしない。
+[vrc-get](https://github.com/vrc-get/vrc-get)と公式SDK対応Unity版を使う。管理対象のVPM依存は[導入契約](unity/package.json)に合わせ、通常時に必須なコアパッケージと、利用条件（Quest/iOS出力・VRCFury利用・FaceEmo利用）を満たす時だけ追加する条件付きパッケージを分離し、推移依存はVPMに任せる。開発PlayMode確認専用の `vrchat.blackstartx.gesture-manager` は販売・実行時VPM依存から除外する。Unity拡張は[unity/](unity/)からEmbedded packageへ一方向反映し、配布用metaは決定的に生成する。管理外の環境・利用者の変更を上書きしない。
 
 ### 既存機能の利用
 
-| 工程 | 委譲先 |
-| --- | --- |
-| 対応衣装・ギミック | [Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)・[VRCFury](https://vrcfury.com/components/) |
-| 非対応衣装 | [MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・適用条件を満たすRetargetOutfit |
-| 表情・外観 | [FaceEmo](https://suzuryg.github.io/face-emo/)・[lilToon](https://github.com/lilxyzw/lilToon)・[VRChat SDK](https://creators.vrchat.com/avatars/) |
-| 標準調整 | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster) |
-| 非破壊最適化 | [NDMF](https://github.com/bdunderscore/ndmf)・[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/) |
-| Platform変換・外観確認 | [VRCQuestTools](https://github.com/kurotu/VRCQuestTools)・[Gesture Manager](https://github.com/BlackStartx/VRC-Gesture-Manager)・Unity/SDK標準機能 |
-| Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader) |
+| 工程 | 委譲先 | 導入区分 |
+| --- | --- | --- |
+| 基盤・対応衣装 | [VRChat SDK](https://creators.vrchat.com/avatars/)・[NDMF](https://github.com/bdunderscore/ndmf)・[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)・[lilToon](https://github.com/lilxyzw/lilToon) | 必須コア |
+| 標準4ツール | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster)・[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/) | 必須コア |
+| Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader) | 必須コア |
+| 非対応衣装 | [MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・適用条件を満たすRetargetOutfit | 利用者所持時 |
+| 条件付き拡張 | [VRCFury](https://vrcfury.com/components/)・[FaceEmo](https://suzuryg.github.io/face-emo/)・[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) | 必要時のみ追加 |
 
-標準4ツール（LLC・Floor Adjuster・AAO・LAC）は既存設定を優先して適用する。それ以外の機能は必要な場合だけ追加し、重複処理や上流実装の再発明を避ける。
+標準4ツール（LLC・Floor Adjuster・AAO・LAC）は既存設定を優先して適用する。条件付き拡張は該当コンポーネントまたはQuest/iOSビルド指定がある場合にのみ追加し、重複処理や上流実装の再発明を避ける。
 
 ### 資産特定と衣装適用
 
@@ -96,7 +97,7 @@ Vault・DuckDB・カタログは再生成可能な派生物。人はGUIとObsidi
 
 ## 実行契約
 
-通常操作はmise、Pythonはuv、Unityは必要な時だけBatchmodeまたは対話Editorを起動する。Unity・DB・Vaultへの書き込みは同一workspaceで直列化する。同期は取得・dbt・表示更新とUnity準備だけを行い、改変・Uploadを開始しない。通常改変は確定入力→必要な依存→生成→記録→外観確認・CAUへ進む。
+通常利用の入口は単体GUIアプリとし、内部でUnityは必要な時だけBatchmodeまたは対話Editorを起動する。開発・保守操作は[mise.toml](mise.toml)と`uv`で実行する。Unity・DB・Vaultへの書き込みは同一workspaceで直列化する。同期は取得・SQL実行・表示更新とUnity準備だけを行い、改変・Uploadを開始しない。通常改変は確定入力→必要な依存→生成→記録→外観確認・CAUへ進む。
 
 変更通知・差分・入力の同一性に基づき必要なものだけ取得・処理・生成する。不要な全件走査・再展開・通信・再計算・キャッシュ・常駐をなくす。GUIは最後の正常なカタログで起動でき、未取得を正常な空として扱わない。異常は原因を返し、失敗した範囲だけ停止する。
 

@@ -1620,17 +1620,92 @@ def public_knowledge_rows(unity, db_dir):
     return rows, err_msg
 
 
+def _find_kaihen_exe():
+    exe_name = "kaihenfactory.exe" if os.name == "nt" else "kaihenfactory"
+    candidates = []
+    env_exe = os.environ.get("KAIHEN_EXE")
+    if env_exe:
+        candidates.append(Path(env_exe))
+    candidates.extend([
+        ROOT / exe_name,
+        ROOT / "target" / "release" / exe_name,
+        ROOT / "target" / "debug" / exe_name,
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _run_dbt_pipeline(db_dir, dictionary, dictionary_error, compatibility_error):
+    use_python_dbt = os.environ.get("KAIHEN_DBT_ENGINE") == "python_dbt"
+    exe = None if use_python_dbt else _find_kaihen_exe()
+    if exe is not None:
+        cmd = [
+            str(exe),
+            "--run-dbt-pipeline",
+            "--data-root",
+            db_dir.as_posix(),
+            "--vrcatalogue-root",
+            dictionary.as_posix(),
+            "--vrcatalogue-ready",
+            "1" if dictionary_error is None else "0",
+            "--compatibility-ready",
+            "1" if compatibility_error is None else "0",
+        ]
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            raise RuntimeError(f"duckdb-rs pipeline stopped: {detail or f'exit {res.returncode}'}")
+        return
+    try:
+        from dbt.cli.main import dbtRunner
+        from dbt.adapters.factory import reset_adapters
+    except ImportError as exc:
+        raise RuntimeError(
+            "kaihenfactory バイナリおよび dbt-duckdb のいずれも利用できません"
+        ) from exc
+    result = dbtRunner().invoke([
+        "run", "--project-dir", str(ROOT / "dbt"),
+        "--profiles-dir", str(ROOT / "dbt"),
+        "--no-send-anonymous-usage-stats",
+    ])
+    reset_adapters()
+    if not result.success:
+        raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
+
+
 def sync_fingerprint(booth, unity, target, source_hashes, dictionary_error, compatibility_error, profile_error,
                      free_catalog_error=None, knowledge_error=None, *, platform_support=None):
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
     files = [Path(__file__), Path(__file__).with_name("unitypackage.py"),
               ROOT / "dbt/dbt_project.yml", ROOT / "dbt/profiles.yml"]
+    compiled_pipeline = ROOT / "dbt/compiled/pipeline.json"
+    if compiled_pipeline.is_file():
+        files.append(compiled_pipeline)
     for directory in ("models", "macros"):
         files.extend(sorted(p for p in (ROOT / "dbt" / directory).rglob("*")
                             if p.is_file() and p.suffix in (".sql", ".yml", ".yaml")))
+    pkg_versions = []
+    for name in ("dbt-core", "dbt-duckdb", "duckdb"):
+        try:
+            pkg_versions.append(version(name))
+        except PackageNotFoundError:
+            pkg_versions.append("absent")
+    engine = "python_dbt" if os.environ.get("KAIHEN_DBT_ENGINE") == "python_dbt" else (
+        "duckdb-rs" if _find_kaihen_exe() is not None else "python_dbt"
+    )
     return digest(json.dumps({
         "roots": [str(booth), str(unity), str(target)],
-        "versions": [version(name) for name in ("dbt-core", "dbt-duckdb", "duckdb")],
+        "engine": engine,
+        "versions": pkg_versions,
         "public": [VRCATALOGUE_REV, dictionary_error, compatibility_error, MOCHIFITTER_REV, profile_error, free_catalog_error, knowledge_error],
         "platform_support": platform_support or {},
         "inputs": [*source_hashes, *((str(p), hash_file(p).hex()) for p in files)],
@@ -2560,16 +2635,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             print(f"KAIHEN_SYNC_RESULT: 変更なし：商品 {products}件・Vault {documents}ファイル（dbt再構築なし）", flush=True)
             return public_inputs
         print("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中", flush=True)
-        from dbt.cli.main import dbtRunner
-        from dbt.adapters.factory import reset_adapters
-        result = dbtRunner().invoke([
-            "run", "--project-dir", str(ROOT / "dbt"),
-            "--profiles-dir", str(ROOT / "dbt"),
-            "--no-send-anonymous-usage-stats",
-        ])
-        reset_adapters()
-        if not result.success:
-            raise RuntimeError(f"dbt stopped: {result.exception or 'model execution failed'}")
+        _run_dbt_pipeline(db_dir, dictionary, dictionary_error, compatibility_error)
         import duckdb
         with closing(duckdb.connect(str(db_path))) as db:
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
@@ -2724,17 +2790,71 @@ def vpm_missing(unity, expected, manifest):
     return missing
 
 
-# Official author repositories; VRChat's official repository is built into vrc-get.
-VPM_REPOSITORIES = (
+# Official author repositories; VRChat official & curated repositories are built into vrc-get.
+CORE_VPM_REPOSITORIES = (
     "https://vpm.nadena.dev/vpm.json",
     "https://vpm.anatawa12.com/vpm.json",
     "https://vpm.limitex.dev/index.json",
     "https://azukimochi.github.io/vpm-repos/index.json",
     "https://vpm.narazaka.net/index.json",
-    "https://vcc.vrcfury.com/",
-    "https://suzuryg.github.io/vpm-repos/vpm.json",
-    "https://kurotu.github.io/vpm-repos/vpm.json",
 )
+CONDITIONAL_VPM_REPOSITORIES = {
+    "com.vrcfury.vrcfury": "https://vcc.vrcfury.com/",
+    "jp.suzuryg.face-emo": "https://suzuryg.github.io/vpm-repos/vpm.json",
+    "com.github.kurotu.vrc-quest-tools": "https://kurotu.github.io/vpm-repos/vpm.json",
+}
+CONDITIONAL_VPM_CONDITIONS = {
+    "com.vrcfury.vrcfury": "VRCFuryコンポーネント/資産を含むアバター・衣装の改変時",
+    "jp.suzuryg.face-emo": "FaceEmoコンポーネント/資産を含むアバター・衣装の改変時",
+    "com.github.kurotu.vrc-quest-tools": "Quest / iOS 向けビルド対象を含む改変時",
+}
+EXCLUDED_DEV_VPM_PACKAGES = ("vrchat.blackstartx.gesture-manager",)
+VPM_REPOSITORIES = CORE_VPM_REPOSITORIES + tuple(CONDITIONAL_VPM_REPOSITORIES.values())
+
+
+def vpm_package_specs():
+    pkg_path = ROOT / "unity/package.json"
+    if not pkg_path.is_file():
+        pkg_path = Path(__file__).resolve().parents[2] / "unity/package.json"
+    pkg_json = read_json(pkg_path)
+    core_raw = pkg_json.get("vpmDependencies") or {}
+    core = {"com.vrchat.base": core_raw["com.vrchat.avatars"], **core_raw}
+    conditional = dict(pkg_json.get("kaihenConditionalVpmDependencies") or {})
+    return core, conditional
+
+
+def required_conditional_vpm(job, combo_ctx=None):
+    needed = []
+    platforms = {str(p).strip().lower() for p in (job.get("platforms") or ())}
+    if platforms & {"quest", "ios"}:
+        needed.append("com.github.kurotu.vrc-quest-tools")
+    metas = []
+    if isinstance(combo_ctx, dict):
+        if isinstance(combo_ctx.get("avatar_meta"), dict):
+            metas.append(combo_ctx["avatar_meta"])
+        for it in combo_ctx.get("items_meta") or ():
+            if isinstance(it, dict):
+                metas.append(it)
+    has_vrcfury = False
+    has_face_emo = False
+    for meta_row in metas:
+        if meta_row.get("has_vrcfury"):
+            has_vrcfury = True
+        texts = [
+            str(meta_row.get("prefab_path") or ""),
+            *(str(n) for n in (meta_row.get("renderer_nodes") or ())),
+            *(str(p) for p in (meta_row.get("asset_paths") or ())),
+        ]
+        joined = "\n".join(texts).lower()
+        if "vrcfury" in joined:
+            has_vrcfury = True
+        if "faceemo" in joined or "face-emo" in joined or "face_emo" in joined:
+            has_face_emo = True
+    if has_vrcfury:
+        needed.append("com.vrcfury.vrcfury")
+    if has_face_emo:
+        needed.append("jp.suzuryg.face-emo")
+    return needed
 
 
 def vrc_get(unity, *args, check=True):
@@ -2751,9 +2871,17 @@ def vrc_get(unity, *args, check=True):
     return result.stdout if check else (result.returncode, result.stdout)
 
 
-def resolve_vpm(unity):
-    expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
-    expected = {"com.vrchat.base": expected["com.vrchat.avatars"], **expected}
+def resolve_vpm(unity, extra_packages=None):
+    core_expected, conditional_expected = vpm_package_specs()
+    expected = dict(core_expected)
+    extra_list = []
+    for name in extra_packages or ():
+        if name in expected:
+            continue
+        if name not in conditional_expected:
+            raise ValueError(f"Unknown conditional VPM package: {name}")
+        expected[name] = conditional_expected[name]
+        extra_list.append(name)
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
     manifest = read_json(manifest_path)
     missing = vpm_missing(unity, expected, manifest)
@@ -2768,7 +2896,12 @@ def resolve_vpm(unity):
     registered_rc, registered = vrc_get(unity, "repo", "list", check=False)
     if registered_rc and not registered.strip():
         raise RuntimeError("vrc-get repo list failed")
-    for url in VPM_REPOSITORIES:
+    repos_to_ensure = list(CORE_VPM_REPOSITORIES)
+    for name in extra_list:
+        repo_url = CONDITIONAL_VPM_REPOSITORIES.get(name)
+        if repo_url and repo_url not in repos_to_ensure:
+            repos_to_ensure.append(repo_url)
+    for url in repos_to_ensure:
         norm = url.rstrip("/")
         if f"(from {norm})" not in registered and f"(from {norm}/)" not in registered:
             rc, out = vrc_get(unity, "repo", "add", url, check=False)
@@ -2804,8 +2937,8 @@ def resolve_vpm(unity):
         if missing := vpm_missing(unity, expected, read_json(manifest_path)):
             raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
 
-def deploy(unity, data):
-    resolve_vpm(unity)
+def deploy(unity, data, *, extra_vpm=None):
+    resolve_vpm(unity, extra_packages=extra_vpm)
     source = ROOT / "unity"
     dest = safe(unity, "Packages/" + PACKAGE)
     ledger = safe(data, "embedded-package.json")
@@ -4475,14 +4608,21 @@ def repair_cau_playmode_settings(unity):
 
 def run_check_setup(unity, data, *, fix=False):
     """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, CAU PlayMode, and MochiFitter readiness."""
-    expected = read_json(ROOT / "unity/package.json")["vpmDependencies"]
-    expected = {"com.vrchat.base": expected["com.vrchat.avatars"], **expected}
+    expected, conditional_expected = vpm_package_specs()
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     if fix:
         deploy(unity, data)
         manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     missing = vpm_missing(unity, expected, manifest)
+    conditional_status = {
+        pkg_id: {
+            "version": ver,
+            "installed": len(vpm_missing(unity, {pkg_id: ver}, manifest)) == 0,
+            "condition": CONDITIONAL_VPM_CONDITIONS.get(pkg_id, ""),
+        }
+        for pkg_id, ver in conditional_expected.items()
+    }
     cau_playmode = inspect_cau_playmode_settings(unity)
     repaired_playmode = False
     if fix and cau_playmode["editor_settings_found"] and not cau_playmode["reload_domain_disabled"]:
@@ -4513,9 +4653,11 @@ def run_check_setup(unity, data, *, fix=False):
         "unity_editor": ed_path,
         "unity_editor_error": ed_error,
         "platform_support": platform_support,
-        "vpm_repositories": list(VPM_REPOSITORIES),
+        "vpm_repositories": list(CORE_VPM_REPOSITORIES),
         "vpm_missing": missing,
         "vpm_ok": len(missing) == 0,
+        "vpm_conditional": conditional_status,
+        "vpm_excluded_dev": list(EXCLUDED_DEV_VPM_PACKAGES),
         "vrc_get_available": shutil.which("vrc-get") is not None,
         "booth_root_configured": True,
         "workspace_initialized": True,
@@ -4545,14 +4687,20 @@ def run_check_setup_preinit():
         ed_error = f"Unity {DEFAULT_UNITY_VERSION} が見つかりません"
         platform_support = {"windows": False, "quest": False, "ios": False}
     vrc_get_ok = shutil.which("vrc-get") is not None
+    _, conditional_expected = vpm_package_specs()
     status = {
         "unity_project": None,
         "unity_editor": ed_path,
         "unity_editor_error": ed_error,
         "platform_support": platform_support,
-        "vpm_repositories": list(VPM_REPOSITORIES),
+        "vpm_repositories": list(CORE_VPM_REPOSITORIES),
         "vpm_missing": [],
         "vpm_ok": False,
+        "vpm_conditional": {
+            pkg_id: {"version": ver, "installed": False, "condition": CONDITIONAL_VPM_CONDITIONS.get(pkg_id, "")}
+            for pkg_id, ver in conditional_expected.items()
+        },
+        "vpm_excluded_dev": list(EXCLUDED_DEV_VPM_PACKAGES),
         "vrc_get_available": vrc_get_ok,
         "booth_root_configured": booth_ok,
         "workspace_initialized": False,
@@ -5200,6 +5348,7 @@ def run(
         selected_set = set(selected_filter)
         accepted = [r for r in accepted if identity(r) in selected_set]
     deployed = False
+    deployed_extra = set()
     for row in accepted:
         id_ = identity(row)
         if id_ in superseded:
@@ -5295,10 +5444,13 @@ def run(
                 )
             save(active, attempt)
             mark_mutated()
-            if not deployed:
+            needed_extra = set(required_conditional_vpm(job, combo_ctx))
+            if not deployed or not needed_extra.issubset(deployed_extra):
                 stage = "VPM依存・Unity拡張の準備"
-                deploy(unity, data)
+                combined_extra = sorted(deployed_extra | needed_extra)
+                deploy(unity, data, extra_vpm=combined_extra or None)
                 deployed = True
+                deployed_extra = set(combined_extra)
             stage = "BOOTH資産の取り込み"
             imports = []
             refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
@@ -6156,9 +6308,9 @@ def main(argv=None):
                         rule_cols = [c[0] for c in rule_cur.description]
                         combo_rules = [dict(zip(rule_cols, r)) for r in rule_cur.fetchall()]
 
-                        avatar_meta = {"product_key": av_pk, "prefab_guid": av_guid, "renderer_nodes": [], "blendshapes": []}
+                        avatar_meta = {"product_key": av_pk, "prefab_guid": av_guid, "renderer_nodes": [], "blendshapes": [], "has_vrcfury": False, "asset_paths": []}
                         av_row = db.execute("""
-                            select product_name, prefab_path, renderer_nodes, blendshapes
+                            select product_name, prefab_path, renderer_nodes, blendshapes, has_vrcfury
                             from main.mart_avatar_prefabs
                             where lower(prefab_guid) = ?
                             order by inspected desc, len(coalesce(renderer_nodes, [])) desc
@@ -6169,6 +6321,14 @@ def main(argv=None):
                             avatar_meta["prefab_path"] = av_row[1] or ""
                             avatar_meta["renderer_nodes"] = list(av_row[2] or ())
                             avatar_meta["blendshapes"] = list(av_row[3] or ())
+                            avatar_meta["has_vrcfury"] = bool(av_row[4])
+                        av_pkg_assets = db.execute("""
+                            select distinct a.path
+                            from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
+                                 unnest(coalesce(pkg.assets, [])) as a(asset)
+                            where p.product_key = ?
+                        """, [av_pk]).fetchall()
+                        avatar_meta["asset_paths"] = [r[0] for r in av_pkg_assets if r and r[0]]
 
                         items_meta = []
                         for it in items_list:
@@ -6183,12 +6343,18 @@ def main(argv=None):
                             """, [it_pk]).fetchone()
                             pf_row = db.execute("""
                                 select prefab_path, prefab_role, inspected, has_skinned_mesh, is_humanoid,
-                                       renderer_nodes, blendshapes
+                                       renderer_nodes, blendshapes, has_vrcfury
                                 from main.mart_avatar_prefabs
                                 where lower(prefab_guid) = ?
                                 order by inspected desc, len(coalesce(renderer_nodes, [])) desc
                                 limit 1
                             """, [it_guid]).fetchone()
+                            it_pkg_assets = db.execute("""
+                                select distinct a.path
+                                from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
+                                     unnest(coalesce(pkg.assets, [])) as a(asset)
+                                where p.product_key = ?
+                            """, [it_pk]).fetchall()
                             meta = {
                                 "product_key": it_pk,
                                 "prefab_guid": it_guid,
@@ -6204,6 +6370,8 @@ def main(argv=None):
                                 "is_humanoid": bool(pf_row[4]) if pf_row else False,
                                 "renderer_nodes": list(pf_row[5] or ()) if pf_row else [],
                                 "blendshapes": list(pf_row[6] or ()) if pf_row else [],
+                                "has_vrcfury": bool(pf_row[7]) if pf_row else False,
+                                "asset_paths": [r[0] for r in it_pkg_assets if r and r[0]],
                             }
                             items_meta.append(meta)
                         return {

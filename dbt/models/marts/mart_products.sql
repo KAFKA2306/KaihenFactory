@@ -227,7 +227,7 @@ ranked_item_prefabs as (
 prefab_strip_candidates as (
     select product_key,
         coalesce(
-            list(distinct lower(guid)) filter (
+            list(distinct lower(guid) order by lower(guid)) filter (
                 where guid is not null
                   and prefab_role <> 'utility'
                   and (not coalesce(inspected, false) or coalesce(has_skinned_mesh, false))
@@ -235,7 +235,7 @@ prefab_strip_candidates as (
             cast([] as varchar[])
         ) as clothing_trigger_guids,
         coalesce(
-            list(distinct lower(guid)) filter (where guid is not null and coalesce(has_skinned_mesh, false) and coalesce(is_humanoid, false)),
+            list(distinct lower(guid) order by lower(guid)) filter (where guid is not null and coalesce(has_skinned_mesh, false) and coalesce(is_humanoid, false)),
             cast([] as varchar[])
         ) as humanoid_skinned_guids
     from all_package_prefabs

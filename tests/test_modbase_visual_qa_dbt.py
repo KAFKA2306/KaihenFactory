@@ -803,6 +803,359 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(combo_rules[0][2], 4)
                 self.assertEqual(combo_rules[-1][2], 1)
 
+    def test_compiled_dbt_pipeline_json_matches_dbt_sources(self):
+        import compile_dbt
+
+        compiled_path = ROOT / "dbt" / "compiled" / "pipeline.json"
+        self.assertTrue(compiled_path.is_file(), "dbt/compiled/pipeline.json must exist")
+        compiled = json.loads(compiled_path.read_text(encoding="utf-8"))
+        self.assertEqual(compiled.get("schema_version"), 1)
+        self.assertEqual(
+            compiled.get("dbt_source_sha256"),
+            compile_dbt.compute_dbt_source_sha256(ROOT / "dbt"),
+            "dbt/compiled/pipeline.json is stale relative to dbt/ sources; run mise run compile-dbt",
+        )
+        self.assertEqual(len(compiled.get("models") or []), 17)
+
+    def test_rust_duckdb_pipeline_is_strictly_equivalent_to_python_dbt(self):
+        try:
+            import duckdb
+            from dbt.cli.main import dbtRunner
+            from dbt.adapters.factory import reset_adapters
+        except ImportError:
+            self.skipTest("duckdb or dbt-duckdb not installed in current test python")
+
+        exe_path = kaihen._find_kaihen_exe()
+        if exe_path is None:
+            self.skipTest("kaihenfactory binary not built")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            sources_src = root / "sources_seed"
+            public = root / "public"
+            sources_src.mkdir(parents=True)
+            public.mkdir(parents=True)
+
+            with duckdb.connect(":memory:") as pq_db:
+                pq_db.execute(
+                    "COPY (SELECT 1::INT AS avatar_id, '100001'::VARCHAR AS booth_item_id, 'inaba'::VARCHAR AS slug, 'INABA'::VARCHAR AS name_en, 'イナバ'::VARCHAR AS name_ja "
+                    "UNION ALL SELECT 2, '100002', 'shinano', 'Shinano', 'しなの') TO ?",
+                    [str(public / "avatars.parquet")],
+                )
+                pq_db.execute(
+                    "COPY (SELECT 1::INT AS category_id, 'clothing'::VARCHAR AS slug UNION ALL SELECT 2, 'hair') TO ?",
+                    [str(public / "categories.parquet")],
+                )
+                pq_db.execute(
+                    "COPY (SELECT '200001'::VARCHAR AS item_id, 1::INT AS category_id, true AS is_primary "
+                    "UNION ALL SELECT '200002', 2, true) TO ?",
+                    [str(public / "item_categories.parquet")],
+                )
+                pq_db.execute(
+                    "COPY (SELECT '200001'::VARCHAR AS item_id, 1::INT AS avatar_id, true AS verified) TO ?",
+                    [str(public / "item_avatar_compatibility.parquet")],
+                )
+
+            av_guid = "1" * 32
+            item_guid = "2" * 32
+            hair_guid = "3" * 32
+            sha = "a" * 64
+            sel_ok = "11111111-1111-4111-8111-111111111111"
+            sel_err = "22222222-2222-4222-8222-222222222222"
+
+            (sources_src / "products.ndjson").write_text("\n".join([
+                json.dumps({
+                    "product_key": "local:b1", "booth_folder": "b1", "product_id": "100001",
+                    "name": "INABA Avatar", "product_type": "3Dキャラクター",
+                    "purchased": True, "saved": True, "image_uri": "https://booth.pximg.net/test.png", "source": "synthetic",
+                    "packages": [{
+                        "package_path": "av.unitypackage", "source": "b1/av.unitypackage",
+                        "sha256": sha, "inspection_error": None,
+                        "prefabs": [{"guid": av_guid, "path": "Assets/Inaba/Inaba_kisekae.prefab", "preview_png": True,
+                                     "role_hint": "descriptor_candidate", "has_mesh_hint": True, "has_ma_or_vf_hint": False}],
+                        "assets": [{"guid": av_guid, "path": "Assets/Inaba/Inaba_kisekae.prefab"}],
+                    }],
+                }),
+                json.dumps({
+                    "product_key": "local:b2", "booth_folder": "b2", "product_id": "200001",
+                    "name": "Dress For INABA", "product_type": "3D衣装",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "dress.unitypackage", "source": "b2/dress.unitypackage",
+                        "sha256": "b" * 64, "inspection_error": None,
+                        "prefabs": [{"guid": item_guid, "path": "Assets/Dress/Dress.prefab", "preview_png": False,
+                                     "role_hint": "wearable_candidate", "has_mesh_hint": True, "has_ma_or_vf_hint": True}],
+                        "assets": [{"guid": item_guid, "path": "Assets/Dress/Dress.prefab"}],
+                    }],
+                }),
+                json.dumps({
+                    "product_key": "local:b3", "booth_folder": "b3", "product_id": "200002",
+                    "name": "Fluffy Hair", "product_type": "3D装飾品",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic",
+                    "packages": [{
+                        "package_path": "hair.unitypackage", "source": "b3/hair.unitypackage",
+                        "sha256": "c" * 64, "inspection_error": None,
+                        "prefabs": [{"guid": hair_guid, "path": "Assets/Hair/Hair.prefab", "preview_png": False,
+                                     "role_hint": "wearable_candidate", "has_mesh_hint": True, "has_ma_or_vf_hint": False}],
+                        "assets": [{"guid": hair_guid, "path": "Assets/Hair/Hair.prefab"}],
+                    }],
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            (sources_src / "prefab_inspections.ndjson").write_text("\n".join([
+                json.dumps({
+                    "source_kind": "package", "source": "b1/av.unitypackage", "sha256": sha,
+                    "prefab_guid": av_guid, "prefab_path": "Assets/Inaba/Inaba_kisekae.prefab",
+                    "inspected": True, "inspection_error": None, "has_avatar_descriptor": True,
+                    "is_humanoid": True, "has_skinned_mesh": True, "has_mesh_renderer": False,
+                    "has_modular_avatar": False, "has_vrcfury": False, "preview_png": True,
+                    "renderer_nodes": [
+                        {"path": "Body", "name": "Body", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                        {"path": "Cloth_Dress", "name": "Cloth_Dress", "renderer_type": "SkinnedMeshRenderer", "active": True},
+                    ],
+                    "attachable_paths": ["Armature/Hips"], "blendshapes": ["Chest_Small"],
+                    "material_targets": [{"target_path": "Body", "slot_index": 0, "material_name": "BodyMat", "shader_name": "lilToon", "color_properties": ["_Color"]}],
+                }),
+                json.dumps({
+                    "source_kind": "package", "source": "b2/dress.unitypackage", "sha256": "b" * 64,
+                    "prefab_guid": item_guid, "prefab_path": "Assets/Dress/Dress.prefab",
+                    "inspected": True, "inspection_error": None, "has_avatar_descriptor": False,
+                    "is_humanoid": True, "has_skinned_mesh": True, "has_mesh_renderer": False,
+                    "has_modular_avatar": True, "has_vrcfury": False, "preview_png": False,
+                    "renderer_nodes": [{"path": "Skirt", "name": "Skirt", "renderer_type": "SkinnedMeshRenderer", "active": True}],
+                    "attachable_paths": [], "blendshapes": [], "material_targets": [],
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            (sources_src / "assets.ndjson").write_text(json.dumps({
+                "guid": av_guid, "asset_path": "Assets/Inaba/Inaba_kisekae.prefab", "asset_type": "prefab",
+                "importer": "PrefabImporter", "source_scope": "assets", "package_name": None,
+                "package_version": None, "asset_sha256": sha, "dependency_guids": [], "script_guids": [],
+            }) + "\n", encoding="utf-8")
+
+            (sources_src / "requests.ndjson").write_text("\n".join([
+                json.dumps({
+                    "selection_id": sel_ok, "origin": "manual", "decision": "accepted",
+                    "request_hash": "r1" * 32, "saved_at_ns": 1700000000000000000,
+                    "avatar_name": "INABA Dress", "compatibility_confirmed": True, "compatibility_source": "listed",
+                    "platforms": ["windows"], "supersedes_selection_id": None, "update_from_selection_id": None,
+                    "upload_mode": "new", "visibility": "private", "public_confirmed": False,
+                    "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                    "strip_base_clothing": True, "mod_base_remove_objects": ["Cloth_Dress"], "mod_base_keep_objects": ["Body"],
+                    "remove_objects": [], "floor_adjust_offset": 0.0, "overrides": [],
+                    "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                    "avatar_package": {"source": "b1/av.unitypackage", "sha256": sha},
+                    "items": [{"product_key": "local:b2", "prefab_guid": item_guid, "fit_mode": "native",
+                               "source_character": None, "target_character": None, "profile_id": None,
+                               "remove_objects": [], "attach_target": None,
+                               "package": {"source": "b2/dress.unitypackage", "sha256": "b" * 64}}],
+                    "proposal_key": None, "proposal_score": None, "proposal_budget_jpy": None,
+                    "extra_cost_jpy": None, "conversion_required": False, "actionable_now": True,
+                    "external_product_id": None, "external_booth_url": None, "external_thumbnail_url": None,
+                    "caveats": [], "proposal_reason": None, "condition_hash": None,
+                }),
+                json.dumps({
+                    "selection_id": sel_err, "origin": "manual", "decision": "accepted",
+                    "request_hash": "r2" * 32, "saved_at_ns": 1700000001000000000,
+                    "avatar_name": "INABA Error", "compatibility_confirmed": True, "compatibility_source": "listed",
+                    "platforms": ["windows"], "supersedes_selection_id": None, "update_from_selection_id": None,
+                    "upload_mode": "new", "visibility": "private", "public_confirmed": False,
+                    "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                    "strip_base_clothing": False, "mod_base_remove_objects": [], "mod_base_keep_objects": [],
+                    "remove_objects": [], "floor_adjust_offset": None, "overrides": [],
+                    "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                    "avatar_package": {"source": "b1/av.unitypackage", "sha256": sha},
+                    "items": [], "proposal_key": None, "proposal_score": None, "proposal_budget_jpy": None,
+                    "extra_cost_jpy": None, "conversion_required": False, "actionable_now": True,
+                    "external_product_id": None, "external_booth_url": None, "external_thumbnail_url": None,
+                    "caveats": [], "proposal_reason": None, "condition_hash": None,
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            (sources_src / "results.ndjson").write_text(json.dumps({
+                "selection_id": sel_ok, "request_hash": "r1" * 32, "state": "cau_registered",
+                "output_prefab_guid": "9" * 32, "upload_setting_id": "8" * 32,
+                "current_prefab_sha256": "p" * 64, "current_cau_present": True,
+                "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                "mochifitter_stage1_config": None, "mochifitter_stage2_config": None,
+                "converted_outfit_prefab_paths": [], "converted_outfit_prefab_guids": [],
+                "requested_visibility": "private", "visibility_note": "private", "scale_compensation": None,
+                "retarget_max_pos_delta": None, "retarget_max_rot_delta": None, "sdk_autofix_applied": False,
+                "preview_status": "rendered", "preview_reason": None,
+                "preview_paths": [
+                    f"sources/previews/variants/{sel_ok}/front.png",
+                    f"sources/previews/variants/{sel_ok}/angle.png",
+                    f"sources/previews/variants/{sel_ok}/back.png",
+                    f"sources/previews/variants/{sel_ok}/feet.png",
+                ],
+                "has_complete_previews": True, "visual_qa_status": "pass",
+                "visual_qa_summary": "4 angles ok", "visual_qa_checks": [],
+                "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": ["Body"],
+                "combination_rule_hits": [], "auto_combination_adjustments": [],
+                "validation_warnings": [], "validation_errors": [],
+            }) + "\n", encoding="utf-8")
+
+            (sources_src / "events.ndjson").write_text("\n".join([
+                json.dumps({
+                    "event_id": "e1", "event_type": "upload", "attempt_id": "a1", "selection_id": sel_ok,
+                    "stage": "upload", "symptom": None, "occurred_at": "2026-12-01T00:00:00Z",
+                    "request_hash": "r1" * 32, "output_prefab_guid": "9" * 32, "prefab_sha256": "p" * 64,
+                    "upload_setting_id": "8" * 32, "platform": "windows", "upload_result": "success",
+                    "blueprint_id": "avtr_12345678-1234-1234-1234-123456789012", "source": "cau",
+                    "occurred_at_epoch_ms": 1764547200000, "error_code": None, "missing_guids": [],
+                    "script_guids": [], "target_guid": None, "issue_id": None, "occurrence_event_id": None,
+                    "cause": None, "resolution": None, "evidence": None, "resolution_result": None,
+                    "resume_condition": None, "condition_hash": None,
+                    "referenced_by": [], "missing_prerequisites": [],
+                    "dependency_hashes": [{"expected": "x", "actual": "x"}],
+                }),
+                json.dumps({
+                    "event_id": "e2", "event_type": "error", "attempt_id": "a2", "selection_id": sel_err,
+                    "stage": "Unity Batchmode", "symptom": "Missing script", "occurred_at": "2026-12-01T01:00:00Z",
+                    "request_hash": "r2" * 32, "output_prefab_guid": None, "prefab_sha256": None,
+                    "upload_setting_id": None, "platform": None, "upload_result": None,
+                    "blueprint_id": None, "source": "logs", "occurred_at_epoch_ms": 1764550800000,
+                    "error_code": "missing_script_dependency_guids", "missing_guids": ["f" * 32],
+                    "script_guids": ["f" * 32], "target_guid": av_guid, "issue_id": None,
+                    "occurrence_event_id": None, "cause": None, "resolution": None, "evidence": None,
+                    "resolution_result": None, "resume_condition": "Install script",
+                    "condition_hash": "c" * 64,
+                    "referenced_by": [{"guid": "f" * 32, "referrers": ["Assets/Inaba/Inaba_kisekae.prefab"]}],
+                    "missing_prerequisites": [{"kind": "script", "target": "f" * 32, "summary": "missing script", "referrers": ["Assets/Inaba/Inaba_kisekae.prefab"]}],
+                    "dependency_hashes": [],
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            (sources_src / "local_mochifitter_configs.ndjson").write_text(json.dumps({
+                "file_name": "Inaba_to_Shinano.asset", "config_kind": "forward",
+                "source_char_key": "inaba", "target_char_key": "shinano", "is_temp": False,
+            }) + "\n", encoding="utf-8")
+            (sources_src / "mod_base_overrides.ndjson").write_text("", encoding="utf-8")
+            (sources_src / "combination_rules.ndjson").write_text(json.dumps({
+                "rule_id": "rule1", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid,
+                "item_product_key": "local:b2", "item_prefab_guid": item_guid,
+                "strip_base_clothing": True, "mod_base_remove_objects": ["Cloth_Dress"],
+                "mod_base_keep_objects": ["Body"], "remove_objects": [], "item_remove_objects": [],
+                "overrides": [], "floor_adjust_offset": 0.0, "note": "saved rule",
+                "source": "user_saved", "updated_at": "2026-12-01T00:00:00Z",
+            }) + "\n", encoding="utf-8")
+            (sources_src / "mochifitter_profiles.ndjson").write_text(json.dumps({
+                "profile_id": "195", "avatar_name": "INABA", "avatar_name_key": "inaba",
+                "avatar_product_id": "100001", "booth_url": "https://booth.pm/ja/items/100001",
+                "download_url": "https://booth.pm/ja/items/100001", "download_product_id": "100001",
+                "download_host": "booth.pm", "url_kind": "booth_item", "official": True,
+                "free": True, "forward": True, "reverse": True, "profile_version": "v1",
+                "note": "official",
+            }) + "\n", encoding="utf-8")
+            (sources_src / "free_candidates.ndjson").write_text(json.dumps({
+                "product_id": "300001", "title": "Free Ribbon", "category": "Accessory",
+                "selection_role": "item", "price": 0, "like_count": 42,
+                "compatible_avatars": ["INABA"], "tags": ["VRChat"],
+                "quest_compatible": True, "author": "Author",
+                "thumbnail_url": "https://booth.pximg.net/free.png", "booth_url": "https://booth.pm/ja/items/300001",
+            }) + "\n", encoding="utf-8")
+            (sources_src / "public_knowledge.ndjson").write_text(json.dumps({
+                "entry_id": "k1", "kind": "product_compatibility",
+                "source_url": "https://example.com/compat", "source_title": "Compat Note",
+                "published_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+                "tool_name": "nadena.dev.modular-avatar", "tool_version": "1.18.7",
+                "installed_version": "1.18.7", "update_available": False,
+                "symptom": "Verified pairing", "apply_condition": "Always",
+                "remedy_candidates": ["Use native"], "error_codes": [], "keywords": [],
+                "stage": None, "evidence_type": "public_knowledge_note",
+                "outfit_product_id": "200002", "avatar_product_id": "100001",
+                "content_hash": "h1" * 32,
+            }) + "\n", encoding="utf-8")
+
+            def dump_python_duckdb(db_path: Path) -> dict:
+                with duckdb.connect(str(db_path)) as con:
+                    rels = con.execute(
+                        "SELECT table_name, table_type FROM information_schema.tables "
+                        "WHERE table_schema = 'main' ORDER BY table_name"
+                    ).fetchall()
+                    out = {}
+                    for name, table_type in rels:
+                        cols = [
+                            {"name": c[0], "type": c[1]}
+                            for c in con.execute(
+                                "SELECT column_name, data_type FROM information_schema.columns "
+                                "WHERE table_schema = 'main' AND table_name = ? ORDER BY ordinal_position",
+                                [name],
+                            ).fetchall()
+                        ]
+                        count = con.execute(f'SELECT count(*) FROM "main"."{name}"').fetchone()[0]
+                        rows = [
+                            json.loads(r[0])
+                            for r in con.execute(
+                                f'SELECT to_json(t)::varchar FROM (SELECT * FROM "main"."{name}" ORDER BY ALL) t'
+                            ).fetchall()
+                        ]
+                        out[name] = {
+                            "table_type": table_type,
+                            "row_count": count,
+                            "columns": cols,
+                            "rows": rows,
+                        }
+                    return out
+
+            for vr, cr in [("1", "1"), ("1", "0"), ("0", "0")]:
+                with self.subTest(vrcatalogue_ready=vr, compatibility_ready=cr):
+                    py_dir = root / f"py_{vr}_{cr}"
+                    rs_dir = root / f"rs_{vr}_{cr}"
+                    shutil.copytree(sources_src, py_dir / "sources")
+                    shutil.copytree(sources_src, rs_dir / "sources")
+
+                    old_env = os.environ.copy()
+                    try:
+                        os.environ["KAIHEN_DATA_ROOT"] = py_dir.as_posix()
+                        os.environ["KAIHEN_VRCATALOGUE_ROOT"] = public.as_posix()
+                        os.environ["KAIHEN_VRCATALOGUE_READY"] = vr
+                        os.environ["KAIHEN_COMPATIBILITY_READY"] = cr
+                        os.environ["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
+                        os.environ["DBT_TARGET_PATH"] = str(py_dir / "target")
+                        os.environ["DBT_LOG_PATH"] = str(py_dir / "logs")
+                        res = dbtRunner().invoke([
+                            "run", "--project-dir", str(ROOT / "dbt"), "--profiles-dir", str(ROOT / "dbt"),
+                        ])
+                        reset_adapters()
+                    finally:
+                        os.environ.clear()
+                        os.environ.update(old_env)
+                    self.assertTrue(res.success, str(res.exception))
+
+                    proc = subprocess.run(
+                        [
+                            str(exe_path),
+                            "--run-dbt-pipeline",
+                            "--data-root", rs_dir.as_posix(),
+                            "--vrcatalogue-root", public.as_posix(),
+                            "--vrcatalogue-ready", vr,
+                            "--compatibility-ready", cr,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+
+                    py_snap = dump_python_duckdb(py_dir / "kaihen.duckdb")
+                    dump_proc = subprocess.run(
+                        [str(exe_path), "--dump-duckdb-json", str(rs_dir / "kaihen.duckdb")],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(dump_proc.returncode, 0, dump_proc.stderr)
+                    rs_snap = json.loads(dump_proc.stdout)
+
+                    self.assertEqual(set(rs_snap.keys()), set(py_snap.keys()))
+                    self.assertEqual(len(rs_snap), 17)
+                    for tbl in sorted(py_snap):
+                        self.assertEqual(rs_snap[tbl]["table_type"], py_snap[tbl]["table_type"], f"{tbl} table_type")
+                        self.assertEqual(rs_snap[tbl]["columns"], py_snap[tbl]["columns"], f"{tbl} schema")
+                        self.assertEqual(rs_snap[tbl]["row_count"], py_snap[tbl]["row_count"], f"{tbl} row_count")
+                        self.assertEqual(rs_snap[tbl]["rows"], py_snap[tbl]["rows"], f"{tbl} rows")
+
     def test_run_check_setup_surfaces_optional_unipeek_without_failing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
