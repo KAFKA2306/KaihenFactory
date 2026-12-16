@@ -6,9 +6,16 @@
 !/.github/workflows/verify.yml
 !/MISSION.md
 !/README.md
+!/SUPPORT.md
 !/TERMS.md
 !/docs/
 !/docs/key-visual.webp
+!/docs/development.md
+!/docs/booth-listing.md
+!/docs/release-readiness.md
+!/docs/media/
+!/docs/media/*.webp
+!/docs/media/*.mp4
 !/docs/screenshots/
 !/docs/screenshots/*.png
 !/docs/screenshots/*.webp
@@ -48,6 +55,7 @@
 !/installer/
 !/installer/KaihenFactory.nsi
 !/installer/EULA-ja.txt
+!/installer/README-ja.txt
 !/tests/
 !/tests/**/*.py
 !/unity/
