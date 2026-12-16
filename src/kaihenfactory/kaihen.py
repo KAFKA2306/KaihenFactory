@@ -93,30 +93,54 @@ def catalog_chunks(catalog):
     yield b"}"
 
 
-TEMPLATE_URL = "https://github.com/vrchat-community/template-avatar.git"
+TEMPLATE_ARCHIVE_URL = "https://github.com/vrchat-community/template-avatar/archive/{rev}.zip"
 TEMPLATE_REV = "c3a3010067148a2cbfe045688330e988c1f18c25"
+TEMPLATE_ROOT_DIRS = ("Assets", "Packages", "ProjectSettings")
+
+
+def _extract_template_zip(archive_path, project_dir):
+    import stat
+    import zipfile
+
+    with zipfile.ZipFile(archive_path) as zf:
+        for info in zf.infolist():
+            mode = (info.external_attr >> 16) & 0o170000
+            if stat.S_ISLNK(mode):
+                raise ValueError(f"Template archive contains symlink: {info.filename}")
+            parts = info.filename.replace("\\", "/").split("/")
+            if len(parts) < 2:
+                continue
+            rel_parts = parts[1:]
+            if not rel_parts or rel_parts[0] not in TEMPLATE_ROOT_DIRS:
+                continue
+            rel = "/".join(rel_parts)
+            if not rel or info.is_dir():
+                continue
+            if any(part in ("", ".", "..") for part in rel_parts):
+                raise ValueError(f"Invalid template archive entry: {info.filename}")
+            dest = safe(project_dir, rel)
+            write_atomic(dest, zf.read(info))
 
 
 def initialize_unity(unity):
-    import tarfile
+    import urllib.request
+
     if unity.exists() and (not unity.is_dir() or any(unity.iterdir())):
         raise ValueError("Workspace project is not empty; preserve its contents")
     unity.parent.mkdir(parents=True, exist_ok=True)
     print("Creating Unity project from official Avatar template...", flush=True)
+    url = TEMPLATE_ARCHIVE_URL.format(rev=TEMPLATE_REV)
     with tempfile.TemporaryDirectory(prefix=".kaihen-init-", dir=unity.parent) as tmp:
         work = Path(tmp)
-        repository = work / "template"
+        archive = work / "template.zip"
         project = work / "project"
         project.mkdir()
-        subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
-        subprocess.run(["git", "-C", str(repository), "fetch", "--depth", "1",
-                        TEMPLATE_URL, TEMPLATE_REV], check=True)
-        archive = work / "template.tar"
-        with archive.open("wb") as stream:
-            subprocess.run(["git", "-C", str(repository), "archive", "FETCH_HEAD",
-                            "Assets", "Packages", "ProjectSettings"], stdout=stream, check=True)
-        with tarfile.open(archive) as source:
-            source.extractall(project, filter="data")
+        req = urllib.request.Request(url, headers={"User-Agent": "KaihenFactory"})
+        with urllib.request.urlopen(req, context=_ssl_context(), timeout=60) as resp:
+            write_atomic(archive, resp.read())
+        _extract_template_zip(archive, project)
+        if not (project / "ProjectSettings/ProjectVersion.txt").is_file() or not (project / "Packages/vpm-manifest.json").is_file():
+            raise ValueError("Downloaded template archive is incomplete")
         save(project / ".kaihenfactory/project.json", {"template": TEMPLATE_REV})
         if unity.exists():
             unity.rmdir()  # Only an empty directory can be removed.
@@ -2816,20 +2840,33 @@ def deploy(unity, data):
     save(ledger, {k: digest(v) for k, v in files.items()})
 
 
-def editor(unity):
-    version = re.search(r"^m_EditorVersion:\s*(\S+)", (unity / "ProjectSettings/ProjectVersion.txt").read_text(), re.M)
-    if not version:
-        raise ValueError("No Unity version")
-    v = version.group(1)
-    candidates = [Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Unity/Hub/Editor" / v / "Editor/Unity.exe",
-                  Path("/Applications/Unity/Hub/Editor") / v / "Unity.app/Contents/MacOS/Unity",
-                  Path.home() / "Unity/Hub/Editor" / v / "Editor/Unity"]
-    override = read_json(ROOT / "config.json").get("unity_editor")
+DEFAULT_UNITY_VERSION = "2022.3.22f1"
+
+
+def _find_unity_executable(version_str):
+    candidates = [
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Unity/Hub/Editor" / version_str / "Editor/Unity.exe",
+        Path("/Applications/Unity/Hub/Editor") / version_str / "Unity.app/Contents/MacOS/Unity",
+        Path.home() / "Unity/Hub/Editor" / version_str / "Editor/Unity",
+    ]
+    cfg_path = ROOT / "config.json"
+    override = read_json(cfg_path).get("unity_editor") if cfg_path.is_file() else None
     if override:
         candidates.insert(0, Path(override))
     for p in candidates:
         if p.is_absolute() and p.is_file():
             return p
+    return None
+
+
+def editor(unity):
+    version = re.search(r"^m_EditorVersion:\s*(\S+)", (unity / "ProjectSettings/ProjectVersion.txt").read_text(), re.M)
+    if not version:
+        raise ValueError("No Unity version")
+    v = version.group(1)
+    found = _find_unity_executable(v)
+    if found is not None:
+        return found
     raise ValueError("Matching Unity executable not found; set local config.json unity_editor")
 
 
@@ -4479,11 +4516,50 @@ def run_check_setup(unity, data, *, fix=False):
         "vpm_repositories": list(VPM_REPOSITORIES),
         "vpm_missing": missing,
         "vpm_ok": len(missing) == 0,
+        "vrc_get_available": shutil.which("vrc-get") is not None,
+        "booth_root_configured": True,
+        "workspace_initialized": True,
         "mochifitter_core_installed": mf_core,
         "cau_playmode_settings": cau_playmode,
         "warnings": warnings,
         "unipeek": _unipeek_status(),
         "ok": len(missing) == 0 and ed_error is None,
+    }
+    print(json.dumps(status, ensure_ascii=False, indent=2), flush=True)
+    return status["ok"]
+
+
+def run_check_setup_preinit():
+    """Read-only environment diagnostics before BOOTH_ROOT or Unity workspace is initialized."""
+    cfg_path = ROOT / "config.json"
+    cfg = read_json(cfg_path) if cfg_path.is_file() else {}
+    booth_raw = (cfg.get("paths") or {}).get("BOOTH_ROOT")
+    booth_ok = isinstance(booth_raw, str) and bool(booth_raw.strip()) and Path(booth_raw).is_dir()
+    ed = _find_unity_executable(DEFAULT_UNITY_VERSION)
+    if ed is not None:
+        ed_path = str(ed)
+        ed_error = None
+        platform_support = check_platform_support(ed)
+    else:
+        ed_path = None
+        ed_error = f"Unity {DEFAULT_UNITY_VERSION} が見つかりません"
+        platform_support = {"windows": False, "quest": False, "ios": False}
+    vrc_get_ok = shutil.which("vrc-get") is not None
+    status = {
+        "unity_project": None,
+        "unity_editor": ed_path,
+        "unity_editor_error": ed_error,
+        "platform_support": platform_support,
+        "vpm_repositories": list(VPM_REPOSITORIES),
+        "vpm_missing": [],
+        "vpm_ok": False,
+        "vrc_get_available": vrc_get_ok,
+        "booth_root_configured": booth_ok,
+        "workspace_initialized": False,
+        "mochifitter_core_installed": False,
+        "warnings": [],
+        "unipeek": _unipeek_status(),
+        "ok": ed_error is None and vrc_get_ok and booth_ok,
     }
     print(json.dumps(status, ensure_ascii=False, indent=2), flush=True)
     return status["ok"]
@@ -5896,7 +5972,13 @@ def main(argv=None):
             )
             return 0
         if args in (["check-setup"], ["check-setup", "--fix"]):
-            _, unity, _, _ = paths(create=False)
+            try:
+                _, unity, _, _ = paths(create=False)
+            except (FileNotFoundError, ValueError):
+                if "--fix" in args:
+                    raise
+                ok = run_check_setup_preinit()
+                return 0 if ok else 2
             data = safe(unity, "Library/KaihenFactory")
             data.mkdir(parents=True, exist_ok=True)
             with writer_lock(safe(data, "writer.lock"), command=" ".join(args)):

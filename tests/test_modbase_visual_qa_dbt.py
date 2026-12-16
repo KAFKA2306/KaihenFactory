@@ -778,10 +778,11 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertFalse(prod_defaults["local:b7"][2])
                 self.assertEqual(prod_defaults["local:b7"][3], [])
 
-                # Duplicate archives with identical sha256 must NOT duplicate prefabs inside each package.
-                dup_pkgs = con.execute(
-                    "select packages from main.mart_products where product_key = 'local:b8'"
-                ).fetchone()[0]
+                # Duplicate archives with identical sha256 must NOT duplicate prefabs or double-count selectable_prefab_count.
+                dup_pkgs, dup_count = con.execute(
+                    "select packages, selectable_prefab_count from main.mart_products where product_key = 'local:b8'"
+                ).fetchone()
+                self.assertEqual(dup_count, 2)
                 self.assertEqual(len(dup_pkgs), 2)
                 for pkg in dup_pkgs:
                     pf_guids = [pf["guid"] for pf in pkg["prefabs"]]
