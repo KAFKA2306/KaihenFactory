@@ -75,7 +75,7 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Optional Authenticode sign executable
+      - name: Sign and verify executable when configured
         shell: pwsh
         env:
           SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
@@ -95,6 +95,8 @@ jobs:
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
             & $signtool sign /fd SHA256 /f $pfxPath /p $env:SIGNING_PFX_PASSWORD /tr $tsUrl /td SHA256 target/release/kaihenfactory.exe
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $signtool verify /pa /tw target/release/kaihenfactory.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
           }
@@ -112,7 +114,7 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Optional Authenticode sign installer and verify SHA256SUMS
+      - name: Verify installer signing and SHA256SUMS
         shell: pwsh
         env:
           SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
@@ -130,6 +132,8 @@ jobs:
             try {
               [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
               & $signtool sign /fd SHA256 /f $pfxPath /p $env:SIGNING_PFX_PASSWORD /tr $tsUrl /td SHA256 dist/KaihenFactory-Setup.exe
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $signtool verify /pa /tw dist/KaihenFactory-Setup.exe
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             } finally {
               Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
