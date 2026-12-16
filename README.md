@@ -4,11 +4,11 @@
 
 **Unity の画面操作やプログラミングを知らなくても、BOOTH で買ったアバターと衣装を選んで VRChat で着るまでを 1 つのアプリで進められます。**
 
-コマンド入力・PowerShell・開発ツールの導入は **一切不要** です。購入後は `KaihenFactory-Setup.exe`（またはポータブル版 `kaihenfactory.exe`）をダブルクリックするだけで起動します。
+コマンド入力・PowerShell・開発ツールの導入は **一切不要** です。インストーラーをダブルクリックするとセットアップが始まります。
 
-**[最新版の Windows インストーラーをダウンロード（検証用）](https://github.com/KAFKA2306/KaihenFactory/releases/latest/download/KaihenFactory-Setup.exe)**
+**[Windows版をダウンロード（検証用・GitHubログイン不要）](https://github.com/KAFKA2306/KaihenFactory/releases/latest/download/KaihenFactory-Setup.exe)**
 
-**ダウンロード：** [BOOTH の購入ライブラリ](https://booth.pm/library) から `KaihenFactory-Setup.exe` を取得してください。販売開始前は [販売準備状況](docs/release-readiness.md) をご覧ください。
+KaihenFactory本体はまだ販売していません。上のリンクは検証用です。BOOTHはアバターと衣装の入手に使います。[販売準備状況](docs/release-readiness.md)
 
 - 紹介プレビューを見る: [紹介動画 (MP4)](docs/media/kaihenfactory-intro.mp4)
 - 購入者サポート: [SUPPORT.md](SUPPORT.md) / 利用許諾: [TERMS.md](TERMS.md)・[EULA-ja.txt](installer/EULA-ja.txt)
@@ -43,18 +43,17 @@
 
 ---
 
-## 購入〜VRChat 着用までの手順（すべて画面操作だけ）
+## ダウンロードからVRChatでの着用まで
 
 ### ステップ 1：ダウンロードと起動
 
-1. BOOTH の購入ライブラリから **KaihenFactory-Setup.exe**（インストーラー版）または **ポータブル ZIP 版** をダウンロードします。
+1. [Windows版をダウンロード](https://github.com/KAFKA2306/KaihenFactory/releases/latest/download/KaihenFactory-Setup.exe)します。ポータブル ZIP 版と `SHA256SUMS.txt` は[同じリリースページ](https://github.com/KAFKA2306/KaihenFactory/releases/latest)にあります。
 2. **インストーラー版の方**: `KaihenFactory-Setup.exe` をダブルクリックし、画面の案内に沿って導入します（管理者権限は不要です）。完了後、デスクトップまたはスタートメニューの「**KaihenFactory**」から起動します。
 3. **ポータブル ZIP 版の方**: ZIP を展開し、中の `kaihenfactory.exe` をダブルクリックして起動します。
 
 > [!IMPORTANT]
-> **暫定未署名ビルドの保護確認について**  
-> 現在の配布ビルドは Authenticode 署名を付与していないため、初回起動時に Windows の保護画面（「Windows によって PC が保護されました」）が表示される場合があります。  
-> 配布ページの `SHA256SUMS.txt` および GitHub Actions の来歴証明（Build Provenance）でファイルの SHA-256 が一致していることを確認したうえで、保護画面の「詳細情報」→「実行」で起動してください。
+> **「WindowsによってPCが保護されました」と表示されたら**  
+> 検証版は未署名のため、[Windows SmartScreen](https://learn.microsoft.com/ja-jp/windows/apps/package-and-deploy/smartscreen-reputation)が起動を止めることがあります。出所や、同じリリースの `SHA256SUMS.txt` との一致を確かめられない場合は、実行せず閉じてください。SmartScreenを無効にする必要はありません。正式販売版は署名済みのものだけを配布します。
 
 ### ステップ 2：初回設定（保存先を選ぶ・自動修復）
 
