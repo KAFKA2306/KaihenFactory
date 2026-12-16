@@ -99,8 +99,9 @@ def _seed_vcc_workspace(ws: Path) -> tuple[Path, Path, Path, Path, Path]:
 class RustEquivalenceTests(unittest.TestCase):
     def test_clean_path_standalone_exe_runs_without_python_uv_mise_git(self) -> None:
         exe = _exe_path()
-        with tempfile.TemporaryDirectory() as tmp:
-            standalone = Path(tmp) / "standalone"
+        tmp_dir = Path(tempfile.mkdtemp())
+        try:
+            standalone = tmp_dir / "standalone"
             standalone.mkdir()
             copied_exe = standalone / "kaihenfactory.exe"
             shutil.copy2(exe, copied_exe)
@@ -108,8 +109,8 @@ class RustEquivalenceTests(unittest.TestCase):
             clean_env = {
                 "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
                 "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
-                "TEMP": tmp,
-                "TMP": tmp,
+                "TEMP": str(tmp_dir),
+                "TMP": str(tmp_dir),
                 "PATH": r"C:\Windows\System32;C:\Windows",
             }
             for key in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA"):
@@ -143,6 +144,15 @@ class RustEquivalenceTests(unittest.TestCase):
             status = json.loads(diag_proc.stdout)
             self.assertFalse(status["workspace_initialized"])
             self.assertFalse(status["booth_root_configured"])
+        finally:
+            for _ in range(10):
+                try:
+                    shutil.rmtree(tmp_dir)
+                    break
+                except PermissionError:
+                    time.sleep(0.5)
+            else:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
             self.assertFalse(status["vpm_ok"])
             self.assertIn("com.vrchat.avatars", {
                 p for p in kaihen.vpm_package_specs()[0]
