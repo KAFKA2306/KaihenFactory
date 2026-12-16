@@ -190,7 +190,7 @@ jobs:
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.repository.private
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -200,16 +200,16 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Publish verified candidate to private Releases
+      - name: Publish verified candidate to Releases
         shell: bash
         run: |
           set -euo pipefail
-          test "$(gh repo view --json visibility --jq .visibility)" = PRIVATE
           gh run download "$GITHUB_RUN_ID" --name kaihenfactory-windows-x64-release-candidate --dir dist
           (cd dist && sha256sum --check SHA256SUMS.txt)
           test -f dist/KaihenFactory-Setup.exe
           tag="candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" dist/* --target "$GITHUB_SHA" --latest \
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --draft \
             --title "KaihenFactory 検証用ビルド ${GITHUB_SHA:0:7}" \
-            --notes "BOOTH販売前の検証候補。CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            --notes "販売前の検証候補（正式販売版ではありません）。CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release edit "$tag" --draft=false --latest
           printf '## Windows インストーラー\n[最新版をダウンロード](%s/%s/releases/latest/download/KaihenFactory-Setup.exe)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
