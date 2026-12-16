@@ -13,6 +13,7 @@ use std::{
 };
 
 mod dbt_pipeline;
+mod kaihen_runtime;
 
 const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
@@ -760,7 +761,15 @@ fn truncate_id_prefix(id: &str, max_chars: usize) -> String {
 }
 
 fn has_app_bundle(dir: &Path) -> bool {
-    dir.join("mise.toml").is_file() || dir.join("src/kaihenfactory/kaihen.py").is_file()
+    dir.join("config.json").is_file()
+        || dir.join("mise.toml").is_file()
+        || dir.join("src/kaihenfactory/kaihen.py").is_file()
+}
+
+fn is_cargo_target_bin(exe: &Path) -> bool {
+    exe.ancestors().skip(1).any(|a| {
+        a.file_name().is_some_and(|n| n == "target")
+    })
 }
 
 fn resolve_app_root(cwd: Option<PathBuf>, exe: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -775,7 +784,15 @@ fn resolve_app_root(cwd: Option<PathBuf>, exe: Option<PathBuf>) -> Result<PathBu
     }) {
         return Ok(found);
     }
-    Err("KaihenFactory の本体ファイル (src/kaihenfactory/kaihen.py) が見つかりません。\n配布フォルダを解凍し、その中の kaihenfactory.exe を起動してください。".into())
+    if let Some(parent) = exe
+        .as_deref()
+        .filter(|p| !is_cargo_target_bin(p))
+        .and_then(Path::parent)
+        .filter(|d| d.is_dir())
+    {
+        return Ok(parent.to_path_buf());
+    }
+    Err("KaihenFactory のアプリルートが見つかりません。\nkaihenfactory.exe のあるフォルダから起動してください。".into())
 }
 
 fn write_panic_report(root: &Path, summary: &str) {
@@ -1199,10 +1216,6 @@ fn deduplicated_packages_for_display<'a>(
     result
 }
 
-fn task_needs_duckdb(task: &str) -> bool {
-    !matches!(task, "check-setup" | "background-sync-install" | "open-review" | "propose-edit")
-}
-
 fn current_app_exe_for_child(exe: Option<&Path>) -> Option<&Path> {
     let exe = exe?;
     let is_cargo_test_harness = exe
@@ -1212,19 +1225,6 @@ fn current_app_exe_for_child(exe: Option<&Path>) -> Option<&Path> {
     (!is_cargo_test_harness && exe.is_file()).then_some(exe)
 }
 
-fn find_bundled_python(root: &Path, exe: Option<&Path>) -> Option<PathBuf> {
-    let mut candidates = vec![
-        root.join("python/python.exe"),
-        root.join("runtime/python/python.exe"),
-        root.join("python/bin/python3"),
-    ];
-    if let Some(dir) = exe.and_then(Path::parent) {
-        candidates.push(dir.join("python/python.exe"));
-        candidates.push(dir.join("runtime/python/python.exe"));
-    }
-    candidates.into_iter().find(|p| p.is_file())
-}
-
 fn spawn_task_command(
     root: &Path,
     task: &str,
@@ -1232,112 +1232,29 @@ fn spawn_task_command(
     stdout: Stdio,
     stderr: Stdio,
 ) -> Result<Child, String> {
-    let cli_script = root.join("src/kaihenfactory/kaihen.py");
     let stripped_args: Vec<&str> = match args.first().copied() {
         Some("--") => args[1..].to_vec(),
         _ => args.to_vec(),
     };
     let exe_path = std::env::current_exe().ok();
-    let child_exe = current_app_exe_for_child(exe_path.as_deref());
-    if let Some(py_exe) = find_bundled_python(root, exe_path.as_deref()) {
-        if cli_script.is_file() {
-            let mut cmd = Command::new(&py_exe);
-            cmd.arg(&cli_script)
-                .arg(task)
-                .args(&stripped_args)
-                .env("PYTHONUTF8", "1")
-                .env("PYTHONIOENCODING", "utf-8")
-                .current_dir(root)
-                .stdout(stdout)
-                .stderr(stderr);
-            if let Some(exe) = child_exe {
-                cmd.env("KAIHEN_EXE", exe);
-            }
-            return cmd.spawn().map_err(|e| format!("同梱 Python の起動に失敗しました: {e}"));
-        }
+    let launch_exe = current_app_exe_for_child(exe_path.as_deref())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "kaihenfactory.exe の実行パスを特定できませんでした。".to_owned())?;
+    let mut cmd = Command::new(&launch_exe);
+    cmd.arg("--task")
+        .arg(task)
+        .args(&stripped_args)
+        .current_dir(root)
+        .stdout(stdout)
+        .stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
-
-    let explicit_mise = std::env::var_os("KAIHEN_MISE_BIN");
-    let use_mise = explicit_mise.is_some() || root.join("mise.toml").is_file();
-    if use_mise {
-        let mise_bin = explicit_mise.clone().unwrap_or_else(|| "mise".into());
-        let stdout_dup = match &stdout {
-            _ => None::<Stdio>,
-        };
-        let _ = stdout_dup;
-        let mut cmd = Command::new(&mise_bin);
-        cmd.args(["run", task]).args(args).current_dir(root);
-        if let Some(exe) = child_exe {
-            cmd.env("KAIHEN_EXE", exe);
-        }
-        // Reopen stdio via try_clone isn't possible on Stdio directly; only fall back if mise binary itself is missing.
-        // Pre-resolve PATH/explicit mise or probe `uv` when mise is absent.
-        if explicit_mise.is_some() || command_exists(&mise_bin) {
-            cmd.stdout(stdout).stderr(stderr);
-            return cmd.spawn().map_err(|e| {
-                format!("実行ツール (mise) を起動できませんでした: {e}")
-            });
-        }
-    }
-
-    if cli_script.is_file() {
-        let mut cmd = Command::new("uv");
-        cmd.args(["run", "--python", "3.12", "--no-project"]);
-        if task_needs_duckdb(task) {
-            cmd.args(["--with", "duckdb>=2.0,<3"]);
-        }
-        cmd.args(["--with", "semver==3.0.4"])
-            .arg(&cli_script)
-            .arg(task)
-            .args(&stripped_args)
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .current_dir(root)
-            .stdout(stdout)
-            .stderr(stderr);
-        if let Some(exe) = child_exe {
-            cmd.env("KAIHEN_EXE", exe);
-        }
-        return cmd.spawn().map_err(|e| {
-            format!("バックエンド実行ツール (uv / mise) が見つかりません: {e}\n同梱版または uv / mise を導入してください。")
-        });
-    }
-
-    Err("実行に必要な本体スクリプト (src/kaihenfactory/kaihen.py) が見つかりません。".into())
-}
-
-fn command_exists(bin: &std::ffi::OsStr) -> bool {
-    let p = Path::new(bin);
-    if p.components().count() > 1 {
-        return p.is_file();
-    }
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-    #[cfg(target_os = "windows")]
-    let exts: Vec<String> = std::env::var("PATHEXT")
-        .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned())
-        .split(';')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    for dir in std::env::split_paths(&paths) {
-        let cand = dir.join(bin);
-        if cand.is_file() {
-            return true;
-        }
-        #[cfg(target_os = "windows")]
-        if p.extension().is_none() {
-            if let Some(name) = bin.to_str() {
-                for ext in &exts {
-                    if dir.join(format!("{name}{ext}")).is_file() {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    cmd.spawn()
+        .map_err(|e| format!("KaihenFactory タスク ({task}) の起動に失敗しました: {e}"))
 }
 
 fn format_background_sync_install_output(output: &str) -> String {
@@ -7521,6 +7438,19 @@ fn try_run_cli_subcommand() -> Option<i32> {
                 }
             }
         }
+        "--task" => {
+            let task_args: Vec<String> = args.collect();
+            let cwd = std::env::current_dir().ok();
+            let exe = std::env::current_exe().ok();
+            let root = match resolve_app_root(cwd, exe) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("stopped: {e}");
+                    return Some(1);
+                }
+            };
+            Some(kaihen_runtime::run_cli_task(&root, &task_args))
+        }
         "--dump-duckdb-json" => {
             let Some(db_path) = args.next().map(PathBuf::from) else {
                 eprintln!("--dump-duckdb-json requires <db_path>");
@@ -8227,9 +8157,22 @@ mod tests {
             resolve_app_root(Some(unrelated.path().to_path_buf()), Some(fake_exe)).unwrap()
                 == repo.path()
         );
+        // Standalone exe in its own directory (even before config.json is created) is valid
+        assert_eq!(
+            resolve_app_root(
+                Some(unrelated.path().to_path_buf()),
+                Some(unrelated.path().join("kaihenfactory.exe"))
+            )
+            .unwrap(),
+            unrelated.path()
+        );
+        // Unrelated cargo target dir without bundle markers must be rejected
+        let broken_target = tempfile::tempdir().unwrap();
+        let broken_exe = broken_target.path().join("target/release/kaihenfactory.exe");
+        fs::create_dir_all(broken_exe.parent().unwrap()).unwrap();
         assert!(
-            resolve_app_root(Some(unrelated.path().to_path_buf()), Some(unrelated.path().join("kaihenfactory.exe"))).is_err(),
-            "resolve_app_root must reject unrelated directories without mise.toml or kaihen.py"
+            resolve_app_root(Some(unrelated.path().to_path_buf()), Some(broken_exe)).is_err(),
+            "resolve_app_root must reject target binaries without bundle markers"
         );
         let bundled = tempfile::tempdir().unwrap();
         fs::create_dir_all(bundled.path().join("src/kaihenfactory")).unwrap();
@@ -9923,19 +9866,8 @@ mod tests {
         assert_eq!(deduped[1].0.source, "b/v2/Milltina.unitypackage");
         assert_eq!(deduped[1].1, 1);
 
-        assert!(task_needs_duckdb("refresh-catalog"));
-        assert!(task_needs_duckdb("build-vault"));
-        assert!(task_needs_duckdb("create-avatar"));
-        assert!(!task_needs_duckdb("check-setup"));
-        assert!(!task_needs_duckdb("background-sync-install"));
-
-        let root = tempfile::tempdir().unwrap();
-        assert!(find_bundled_python(root.path(), None).is_none());
-        let py_dir = root.path().join("python");
-        fs::create_dir_all(&py_dir).unwrap();
-        let py_exe = py_dir.join("python.exe");
-        fs::write(&py_exe, b"").unwrap();
-        assert_eq!(find_bundled_python(root.path(), None).as_deref(), Some(py_exe.as_path()));
+        let fake_deps_exe = PathBuf::from("M:/tmp/target/debug/deps/kaihenfactory-test.exe");
+        assert!(current_app_exe_for_child(Some(&fake_deps_exe)).is_none());
     }
 
     #[test]

@@ -205,7 +205,7 @@ pub fn run_pipeline(cfg: &PipelineConfig) -> Result<PipelineReport, String> {
     })
 }
 
-fn open_read_only(db_path: &Path) -> Result<Connection, String> {
+pub fn open_read_only(db_path: &Path) -> Result<Connection, String> {
     let config = Config::default()
         .access_mode(AccessMode::ReadOnly)
         .map_err(|e| format!("DuckDB read-only config error: {e}"))?;
@@ -236,8 +236,7 @@ pub fn read_overview_from_duckdb(db_path: &Path) -> Result<Vec<(String, String, 
 }
 
 #[allow(dead_code)]
-pub fn read_vault_files_from_duckdb(db_path: &Path) -> Result<Vec<(String, String)>, String> {
-    let conn = open_read_only(db_path)?;
+pub fn read_vault_files_from_conn(conn: &Connection) -> Result<Vec<(String, String)>, String> {
     let mut stmt = conn
         .prepare("SELECT path, content FROM main.mart_vault_files ORDER BY path")
         .map_err(|e| format!("Failed to prepare mart_vault_files query: {e}"))?;
@@ -251,6 +250,12 @@ pub fn read_vault_files_from_duckdb(db_path: &Path) -> Result<Vec<(String, Strin
         out.push(r.map_err(|e| format!("mart_vault_files row error: {e}"))?);
     }
     Ok(out)
+}
+
+#[allow(dead_code)]
+pub fn read_vault_files_from_duckdb(db_path: &Path) -> Result<Vec<(String, String)>, String> {
+    let conn = open_read_only(db_path)?;
+    read_vault_files_from_conn(&conn)
 }
 
 pub fn export_table_snapshots_json(db_path: &Path) -> Result<String, String> {
