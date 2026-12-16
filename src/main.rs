@@ -735,6 +735,241 @@ struct CachedFlags {
     role_counts: [usize; 10],
 }
 
+#[derive(Clone, Default)]
+struct SetupDiagnostics {
+    unity_editor_found: bool,
+    unity_hub_found: bool,
+    unity_license_active: bool,
+    windows_support: bool,
+    quest_support: bool,
+    ios_support: bool,
+    vrc_get_available: bool,
+    booth_manager_found: bool,
+    booth_candidates: Vec<PathBuf>,
+    workspace_initialized: bool,
+    vpm_ok: Option<bool>,
+    cau_playmode_ok: Option<bool>,
+    mochifitter_installed: bool,
+    unipeek_available: bool,
+}
+
+fn collect_local_setup_diagnostics(
+    root: &Path,
+    paths: &[String; 2],
+    config: &Value,
+    scan_booth_candidates: bool,
+) -> SetupDiagnostics {
+    let mut diag = SetupDiagnostics::default();
+    let editor_path = kaihen_runtime::setup::find_unity_executable(
+        root,
+        kaihen_runtime::setup::DEFAULT_UNITY_VERSION,
+    );
+    if let Some(ed) = editor_path {
+        diag.unity_editor_found = true;
+        let ps = kaihen_runtime::setup::check_platform_support(&ed);
+        diag.windows_support = ps["windows"].as_bool() == Some(true);
+        diag.quest_support = ps["quest"].as_bool() == Some(true);
+        diag.ios_support = ps["ios"].as_bool() == Some(true);
+    }
+    diag.unity_hub_found = kaihen_runtime::setup::find_unity_hub_executable().is_some();
+    diag.unity_license_active = kaihen_runtime::setup::unity_license_likely_active();
+    diag.vrc_get_available = kaihen_runtime::setup::find_vrc_get_executable().is_some();
+    diag.booth_manager_found = kaihen_runtime::setup::find_booth_library_manager_executable().is_some();
+    diag.unipeek_available = kaihen_runtime::setup::find_unipeek_bin().is_some();
+    if scan_booth_candidates {
+        diag.booth_candidates = kaihen_runtime::setup::detect_booth_folder_candidates();
+    }
+    if !paths[1].trim().is_empty() {
+        let mut unity = PathBuf::from(&paths[1]);
+        for part in workspace(config).unwrap_or(DEFAULT_WORKSPACE).split('/') {
+            unity.push(part);
+        }
+        diag.workspace_initialized = unity.join("ProjectSettings/ProjectVersion.txt").is_file();
+        if diag.workspace_initialized {
+            if let Ok(pm) = kaihen_runtime::setup::inspect_cau_playmode_settings(&unity) {
+                diag.cau_playmode_ok = pm["reload_domain_disabled"].as_bool();
+            }
+            if let Ok((expected, _)) = kaihen_runtime::setup::vpm_package_specs(root) {
+                let mf_path = unity.join("Packages/vpm-manifest.json");
+                let manifest = kaihen_runtime::fs_guard::read_json(&mf_path).unwrap_or_else(|_| json!({}));
+                if let Ok(missing) = kaihen_runtime::setup::vpm_missing(&unity, &expected, &manifest) {
+                    diag.vpm_ok = Some(missing.is_empty());
+                }
+            }
+            let ors_ed = unity.join("Assets/OutfitRetargetingSystem/Editor");
+            diag.mochifitter_installed = ors_ed.join("OutfitRetargetingSystem.dll").is_file()
+                && ors_ed.join("Template.omochi").is_file();
+        }
+    }
+    diag
+}
+
+fn update_setup_diagnostics_from_output(diag: &mut SetupDiagnostics, output: &str) {
+    let json_slice = output
+        .find('{')
+        .and_then(|start| output.rfind('}').filter(|&end| end >= start).map(|end| &output[start..=end]));
+    let Some(raw) = json_slice else { return };
+    let Ok(v) = serde_json::from_str::<Value>(raw) else { return };
+    diag.unity_editor_found = v["unity_editor"].as_str().is_some();
+    if let Some(ps) = v["platform_support"].as_object() {
+        diag.windows_support = ps.get("windows").and_then(Value::as_bool) == Some(true);
+        diag.quest_support = ps.get("quest").and_then(Value::as_bool) == Some(true);
+        diag.ios_support = ps.get("ios").and_then(Value::as_bool) == Some(true);
+    }
+    if let Some(val) = v["vrc_get_available"].as_bool() {
+        diag.vrc_get_available = val;
+    }
+    if let Some(val) = v["unity_hub_available"].as_bool() {
+        diag.unity_hub_found = val;
+    }
+    if let Some(val) = v["unity_license_likely_active"].as_bool() {
+        diag.unity_license_active = val;
+    }
+    if let Some(val) = v["booth_manager_available"].as_bool() {
+        diag.booth_manager_found = val;
+    }
+    diag.workspace_initialized = v["workspace_initialized"].as_bool() != Some(false);
+    diag.vpm_ok = v["vpm_ok"].as_bool();
+    if let Some(pm) = v.get("cau_playmode_settings").and_then(Value::as_object) {
+        diag.cau_playmode_ok = pm.get("reload_domain_disabled").and_then(Value::as_bool);
+    }
+    diag.mochifitter_installed = v["mochifitter_core_installed"].as_bool() == Some(true);
+    if let Some(up) = v.get("unipeek").and_then(Value::as_object) {
+        diag.unipeek_available = up.get("available").and_then(Value::as_bool) == Some(true);
+    }
+}
+
+fn parse_progress_step(raw: &str) -> Option<(u8, u8, String)> {
+    let trimmed = raw.trim();
+    let after_open = trimmed.strip_prefix('(')?;
+    let (frac, rest) = after_open.split_once(')')?;
+    let (cur_s, tot_s) = frac.split_once('/')?;
+    let cur: u8 = cur_s.trim().parse().ok()?;
+    let tot: u8 = tot_s.trim().parse().ok()?;
+    if cur == 0 || tot == 0 || cur > tot {
+        return None;
+    }
+    Some((cur, tot, rest.trim().to_owned()))
+}
+
+fn humanize_user_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("close unity editor first") {
+        return "Unityが開いているため処理を進められません。Unity Editorを閉じてからもう一度お試しください。".to_owned();
+    }
+    if low.contains("recover interrupted operation") {
+        return "前回の中断状態が残っています。上の「安全に中断を取り消して再開」を押してください。".to_owned();
+    }
+    if low.contains("no valid unity editor license") || low.contains("license is not active") {
+        return "Unityのライセンス認証が完了していません。「Unity Hubを開く」からサインインとライセンス認証を行ってください。".to_owned();
+    }
+    if low.contains("matching unity executable not found") || low.contains("no unity version") {
+        return "Unity 2022.3.22f1 が見つかりません。「環境・詳細」からUnity Hubを開いて導入し、「再診断」を押してください。".to_owned();
+    }
+    if low.contains("install vrc-get") {
+        return "Unity用ツール (vrc-get) が見つかりません。「環境・詳細」の「vrc-get を自動導入」を押してください。".to_owned();
+    }
+    if low.contains("configure booth_root") || low.contains("configure unity_project_root") {
+        return "「環境・詳細」で BOOTHの保存フォルダ と 作業データの親フォルダ を設定してください。".to_owned();
+    }
+    if low.contains("cannot read catalog:") {
+        return "商品一覧データの読み込みに失敗しました。「再同期」をお試しください。".to_owned();
+    }
+    if low.contains("another local writer holds the lock") || low.contains("blocked:") {
+        return "別の同期または改変処理が実行中です。完了を待つか「今すぐ再試行」を押してください。".to_owned();
+    }
+    trimmed
+        .replace("check-setup --fix", "「足りない準備を自動修復」")
+        .replace("mise run ", "")
+        .replace("Config.json", "設定")
+        .replace("config.json", "設定")
+}
+
+fn status_suggests_failure(raw: &str, blocked_retry: bool) -> bool {
+    if blocked_retry {
+        return true;
+    }
+    let low = raw.to_ascii_lowercase();
+    raw.contains("失敗")
+        || raw.contains("できません")
+        || raw.contains("停止しました")
+        || raw.contains("不足")
+        || raw.contains("見つかりません")
+        || raw.contains("要確認")
+        || low.contains("stopped:")
+        || low.contains("error")
+        || low.contains("failed")
+        || low.contains("close unity editor first")
+}
+
+fn status_suggests_network_error(raw: &str, catalog: &Catalog) -> bool {
+    if catalog.dictionary_error.is_some()
+        || catalog.compatibility_error.is_some()
+        || catalog.profile_error.is_some()
+        || catalog.free_catalog_error.is_some()
+        || catalog.knowledge_error.is_some()
+    {
+        return true;
+    }
+    let low = raw.to_ascii_lowercase();
+    low.contains("timeout")
+        || low.contains("timed out")
+        || low.contains("dns")
+        || low.contains("tls")
+        || low.contains("ssl")
+        || low.contains("connection")
+        || low.contains("network")
+        || low.contains("http")
+        || raw.contains("通信")
+        || raw.contains("接続")
+        || raw.contains("取得失敗")
+        || raw.contains("取得警告")
+}
+
+fn open_system_network_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["shell32.dll,Control_RunDLL", "inetcpl.cpl,,4"])
+            .spawn()
+            .map_err(|e| format!("通信設定画面を開けません: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("OSのネットワーク設定からプロキシや接続状態を確認してください。".into())
+    }
+}
+
+fn open_windows_apps_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:appsfeatures"])
+            .spawn()
+            .map_err(|e| format!("アプリ設定画面を開けません: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("OSのアプリケーション管理画面から削除できます。".into())
+    }
+}
+
+fn open_folder_in_explorer(target: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(target).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(target).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(target).spawn();
+    result.map(|_| ()).map_err(|e| format!("フォルダを開けません: {e}"))
+}
+
 const ROLE_FILTERS: [(&str, &str); 10] = [
     ("candidates", "選べる資産"),
     ("avatar", "アバター"),
@@ -808,12 +1043,37 @@ fn concise_status_line(raw: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("");
-    if first.len() > 140 {
-        let truncated: String = first.chars().take(120).collect();
+    if first.chars().count() > 140 {
+        let truncated: String = first.chars().take(136).collect();
         format!("{truncated}…")
     } else {
         first.to_owned()
     }
+}
+
+fn extract_stopped_or_last_reason(output: &str) -> Option<String> {
+    let reasons: Vec<&str> = output
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            trimmed
+                .strip_prefix("stopped:")
+                .or_else(|| trimmed.strip_prefix("blocked:"))
+                .or_else(|| trimmed.strip_prefix("error:"))
+                .or_else(|| trimmed.strip_prefix("エラー:"))
+                .map(str::trim)
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !reasons.is_empty() {
+        return Some(reasons.join(" / "));
+    }
+    output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("KAIHEN_"))
+        .map(str::to_owned)
 }
 
 fn status_has_extra_detail(raw: &str) -> bool {
@@ -1670,6 +1930,7 @@ fn should_clear_input_watch_after_task(task: &str) -> bool {
         task,
         "refresh-catalog"
             | "create-avatar"
+            | "recover-attempt"
             | "propose"
             | "cancel-avatar-request"
             | "dismiss-avatar-upload"
@@ -2359,6 +2620,7 @@ struct App {
     active_combination_rule_ids: Vec<String>,
     center_tab: CenterTab,
     show_env_drawer: bool,
+    setup_diag: SetupDiagnostics,
 }
 
 impl App {
@@ -2393,6 +2655,7 @@ impl App {
         };
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let preview_loader = PreviewLoader::new(ctx.clone());
+        let setup_diag = collect_local_setup_diagnostics(&root, &paths, &config, paths[0].is_empty());
         let mut app = Self {
             ctx,
             root,
@@ -2462,6 +2725,7 @@ impl App {
             active_combination_rule_ids: Vec::new(),
             center_tab: CenterTab::Gallery,
             show_env_drawer: false,
+            setup_diag,
         };
         if app.paths.iter().any(|p| p.is_empty()) || app.config_error {
             app.show_env_drawer = true;
@@ -2497,6 +2761,21 @@ impl App {
     fn refresh_cached_flags(&mut self) {
         let proj = self.workspace_path(1);
         self.cached_flags = compute_cached_flags(&self.catalog, &self.root, &proj, &self.config, self.ready);
+        let prev_vpm = self.setup_diag.vpm_ok;
+        let prev_pm = self.setup_diag.cau_playmode_ok;
+        let mut diag = collect_local_setup_diagnostics(
+            &self.root,
+            &self.paths,
+            &self.config,
+            self.paths[0].is_empty(),
+        );
+        if diag.vpm_ok.is_none() {
+            diag.vpm_ok = prev_vpm;
+        }
+        if diag.cau_playmode_ok.is_none() {
+            diag.cau_playmode_ok = prev_pm;
+        }
+        self.setup_diag = diag;
     }
 
     fn load_catalog(&mut self) -> Result<(), String> {
@@ -2689,6 +2968,93 @@ impl App {
         String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
     }
 
+    fn apply_configured_path(&mut self, index: usize, path: PathBuf) {
+        self.retry_at = None;
+        self.input_watch = None;
+        self.watch_error = None;
+        self.paths[index] = path.to_string_lossy().into_owned();
+        if !self.config_error {
+            let paths = json!({
+                "BOOTH_ROOT": self.paths[0],
+                "UNITY_PROJECT_ROOT": self.paths[1]
+            });
+            let mut config = self.config.clone();
+            config["paths"] = paths;
+            if atomic_json(&self.root.join("config.json"), &config, true).is_ok() {
+                self.config = config;
+            }
+        }
+        self.catalog = Catalog::default();
+        self.catalog_gen = self.catalog_gen.wrapping_add(1);
+        self.search_index.clear();
+        self.filtered_rows.clear();
+        self.selections.clear();
+        self.issue_target = None;
+        self.ready = false;
+        self.avatar = None;
+        self.restore_avatar = true;
+        self.clear_draft_selection(false);
+        self.refresh_cached_flags();
+        if self.paths.iter().all(|p| !p.is_empty()) {
+            if let Err(e) = self.refresh() {
+                self.status = e;
+            }
+        } else {
+            self.status = "保存先を更新しました。残りの保存先を指定すると自動で読み込みます。".into();
+        }
+    }
+
+    fn apply_default_data_root(&mut self) {
+        #[cfg(target_os = "windows")]
+        if let Some(home) = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            let data = home.join("KaihenFactoryData");
+            match fs::create_dir_all(&data) {
+                Ok(()) => {
+                    self.apply_configured_path(1, data);
+                    return;
+                }
+                Err(e) => {
+                    self.status = format!("既定の作業フォルダを作成できません: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+            self.apply_configured_path(1, p);
+        }
+    }
+
+    fn open_last_error_log(&mut self) {
+        let last_error = self.root.join("logs/last-failed-task.log");
+        #[cfg(target_os = "windows")]
+        let result = Command::new("notepad.exe").arg(&last_error).spawn();
+        #[cfg(target_os = "macos")]
+        let result = Command::new("open").arg(&last_error).spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let result = Command::new("xdg-open").arg(&last_error).spawn();
+        if let Err(e) = result {
+            self.status = format!("エラーログを開けません: {e}");
+        }
+    }
+
+    fn run_check_setup_fix(&mut self) {
+        let can_fix = !self.config_error && self.paths.iter().all(|p| !p.trim().is_empty());
+        let args: &[&str] = if can_fix { &["--", "--fix"] } else { &[] };
+        match self.start_task("check-setup", args) {
+            Ok(()) => {
+                self.status = if can_fix {
+                    "Unity・依存ツールの自動修復と再診断を実行中...".into()
+                } else {
+                    "環境診断を実行中...".into()
+                };
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         if self.config_error || self.child.is_some() || self.retry_at.is_some() {
             return Err("他の処理の完了後に再同期してください".into());
@@ -2720,7 +3086,7 @@ impl App {
             }
         }
         self.start_task("refresh-catalog", &[])?;
-        self.status = "ローカルカタログを同期中...".into();
+        self.status = "(1/5) 購入商品と対応情報を読み込み中...".into();
         Ok(())
     }
 
@@ -2760,7 +3126,7 @@ impl App {
             .show(ui, |ui| {
                 let filter_entry = self.prefab_search.entry(key.to_owned()).or_default();
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Prefab絞込").small().color(theme::MUTED_FOREGROUND));
+                    ui.label(egui::RichText::new("種類を絞り込み (Prefab)").small().color(theme::MUTED_FOREGROUND));
                     accessible_singleline_text_edit(ui, filter_entry, "名前で絞り込み", 220.0);
                     if ui.add_enabled(!filter_entry.is_empty(), egui::Button::new("解除")).clicked() {
                         filter_entry.clear();
@@ -2810,7 +3176,7 @@ impl App {
                         (is_util, is_avatar_prefab(f) != avatar, mod_rank, f.path.as_str())
                     });
                     if candidates.is_empty() {
-                        ui.label(egui::RichText::new("一致するPrefabがありません。").small().color(theme::MUTED_FOREGROUND));
+                        ui.label(egui::RichText::new("一致する種類 (Prefab) がありません。").small().color(theme::MUTED_FOREGROUND));
                         continue;
                     }
 
@@ -2880,11 +3246,11 @@ impl App {
                                                 let placeholder = match state {
                                                     PreviewLookup::NotPresent => {
                                                         if let Some(reason) = prefab.preview_reason.as_deref().filter(|s| !s.is_empty()) {
-                                                            if reason.contains("Mesh") { "構成用Prefab\n(Meshなし)" }
+                                                            if reason.contains("Mesh") { "設定用データ\n(見た目なし)" }
                                                             else if reason.contains("待ち") { "検査待ち" }
                                                             else { "プレビューなし" }
                                                         } else if prefab.prefab_role.as_deref() == Some("utility") {
-                                                            "構成用Prefab"
+                                                            "設定用データ"
                                                         } else {
                                                             "プレビューなし"
                                                         }
@@ -2924,7 +3290,7 @@ impl App {
                                                     theme::badge(ui, theme::Tone::Success, "素体");
                                                 }
                                             } else if prefab.prefab_role.as_deref() == Some("utility") {
-                                                theme::badge(ui, theme::Tone::Neutral, "・補助");
+                                                theme::badge(ui, theme::Tone::Neutral, "・補助パーツ");
                                             } else {
                                                 theme::badge(ui, theme::Tone::Neutral, "○ パーツ");
                                             }
@@ -4177,7 +4543,7 @@ fn format_check_setup_output(output: &str) -> String {
                         "アップロード設定 (Reload Domain無効): OK".to_owned()
                     }
                 } else if found {
-                    "▲ アップロード設定: Reload Domainが有効（Unityを閉じて「再同期」で修復可）".to_owned()
+                    "▲ アップロード設定: Reload Domainが有効（Unityを閉じて「足りない準備を自動修復」または「再同期」で修復可）".to_owned()
                 } else {
                     "アップロード設定: EditorSettings.asset 未検出".to_owned()
                 });
@@ -4427,6 +4793,21 @@ impl App {
                         self.show_env_drawer = true;
                         self.status = summary.lines().next().unwrap_or("環境診断が完了しました。").to_owned();
                         self.refresh_cached_flags();
+                        update_setup_diagnostics_from_output(&mut self.setup_diag, &output);
+                        if args.iter().any(|a| a == "--fix")
+                            && status.success()
+                            && !self.ready
+                            && !self.config_error
+                            && self.paths.iter().all(|p| !p.trim().is_empty())
+                        {
+                            let _ = self.refresh();
+                        }
+                    } else if task == "install-vrc-get" && status.success() {
+                        self.ready = self.pre_task_ready;
+                        self.retry_attempt = 0;
+                        self.blocked_retry = None;
+                        self.status = "VPM管理ツール (vrc-get) の導入が完了しました。続けて「足りない準備を自動修復」または「再同期」を押してください。".into();
+                        self.refresh_cached_flags();
                     } else if task == "open-review" && (status.success() || status.code() == Some(2)) {
                         self.ready = self.pre_task_ready;
                         self.retry_attempt = 0;
@@ -4485,20 +4866,23 @@ impl App {
                                         .collect::<Vec<_>>()
                                         .join("\n")
                                 } else {
-                                    format!(
-                                        "処理の一部が停止しました。下記の原因を確認してください。\n{}",
-                                        output
-                                            .lines()
-                                            .filter_map(|line| {
-                                                if line.starts_with("stopped:") {
-                                                    Some(line)
-                                                } else {
-                                                    line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("\n")
-                                    )
+                                    let reason = output
+                                        .lines()
+                                        .filter_map(|line| {
+                                            if let Some(rest) = line.strip_prefix("stopped:") {
+                                                Some(rest.trim())
+                                            } else {
+                                                line.strip_prefix("KAIHEN_REVIEW_NOTICE: ")
+                                            }
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(" / ");
+                                    if reason.is_empty() {
+                                        "処理の一部が停止しました。下記の「エラーログを開く」で詳細を確認してください。".to_owned()
+                                    } else {
+                                        format!("処理の一部が停止しました：{reason}")
+                                    }
                                 };
                             }
                             Err(e) => {
@@ -4536,7 +4920,7 @@ impl App {
                         }
                         self.refresh_cached_flags();
                     } else {
-                        if matches!(task, "check-setup" | "propose-edit" | "open-review" | "background-sync-install") {
+                        if matches!(task, "check-setup" | "install-vrc-get" | "propose-edit" | "open-review" | "background-sync-install") {
                             self.ready = self.pre_task_ready;
                             self.pending_ai_edit_clear = None;
                         }
@@ -4544,6 +4928,10 @@ impl App {
                         self.refresh_cached_flags();
                         self.status = if task == "background-sync-install" {
                             format!("定期同期の登録に失敗しました ({status})\n{output}")
+                        } else if task == "install-vrc-get" {
+                            format!("VPM管理ツール (vrc-get) の自動導入に失敗しました。\n{output}")
+                        } else if let Some(reason) = extract_stopped_or_last_reason(&output) {
+                            format!("処理を完了できませんでした：{reason}\n{output}")
                         } else {
                             format!("処理の完了とカタログ更新を確認できませんでした ({status})\n{output}")
                         };
@@ -4553,6 +4941,7 @@ impl App {
                         self.blocked_retry = None;
                     }
                     let task_succeeded = (task == "check-setup" && (status.success() || status.code() == Some(2)))
+                        || (task == "install-vrc-get" && status.success())
                         || (task == "open-review" && (status.success() || status.code() == Some(2)))
                         || (task == "propose-edit" && status.success())
                         || (task == "background-sync-install" && status.success())
@@ -4698,8 +5087,8 @@ impl App {
                     self.ready && self.cached_flags.vault_ready && vault.is_some(),
                     egui::Button::new("Vaultを開く"),
                 )
-                .on_hover_text("生成したObsidian Vaultを開きます")
-                .on_disabled_hover_text("同期完了後にObsidian Vaultを開けます")
+                .on_hover_text("改変履歴や対応情報をまとめた記録ノート (Obsidian Vault) を開きます")
+                .on_disabled_hover_text("同期完了後に記録ノート (Obsidian Vault) を開けます")
                 .clicked()
                 {
                     if let Some(vault) = vault.as_deref() {
@@ -4720,16 +5109,24 @@ impl App {
             });
 
             // Single concise status line (full logs & paths live inside 環境・詳細)
+            let display_status = humanize_user_message(&self.status);
             let summary_line = if self.paths.iter().any(|p| p.is_empty()) && !self.config_error {
-                "初回設定：「環境・詳細」からBOOTHの保存フォルダを指定すると自動同期します。".to_owned()
-            } else if self.cached_flags.active_attempt_exists {
-                "▲ Unity処理中または前回の中断状態があります。「保存済みを実行」で安全に再開できます。".to_owned()
+                "初回設定：下の「環境・詳細」で BOOTHの保存フォルダ を指定すると自動で読み込みが始まります。".to_owned()
+            } else if self.cached_flags.active_attempt_exists && idle {
+                if status_suggests_failure(&self.status, self.blocked_retry.is_some()) {
+                    format!(
+                        "▲ 前回の作成処理が途中で止まっています（{}）。「安全に中断を取り消して再開」をお試しください。",
+                        concise_status_line(&display_status)
+                    )
+                } else {
+                    "▲ 前回の作成処理が途中で止まっています。「安全に中断を取り消して再開」で元に戻して再開できます。".to_owned()
+                }
             } else if let Some(error) = &self.watch_error {
-                format!("▲ 自動同期の監視が停止しています（再同期ボタンは利用できます）：{}", concise_status_line(error))
+                format!("▲ 自動更新の監視が停止しています（右上の「再同期」で更新できます）：{}", concise_status_line(&humanize_user_message(error)))
             } else if self.ready && idle && changed_at.is_some() {
                 "ファイルの変更を検知しました。更新が落ち着くと自動で再同期します。".to_owned()
-            } else if !self.status.is_empty() {
-                concise_status_line(&self.status)
+            } else if !display_status.is_empty() {
+                concise_status_line(&display_status)
             } else {
                 String::new()
             };
@@ -4737,12 +5134,77 @@ impl App {
                 ui.label(
                     egui::RichText::new(summary_line)
                         .small()
-                        .color(if self.paths.iter().any(|p| p.is_empty()) || self.cached_flags.active_attempt_exists || self.blocked_retry.is_some() {
+                        .color(if self.paths.iter().any(|p| p.is_empty()) || self.cached_flags.active_attempt_exists || self.blocked_retry.is_some() || status_suggests_failure(&self.status, false) {
                             theme::WARNING_FG
                         } else {
                             theme::MUTED_FOREGROUND
                         }),
                 );
+            }
+            if self.child.is_some() {
+                if let Some((step, total, step_text)) = parse_progress_step(&display_status) {
+                    let remaining = total.saturating_sub(step);
+                    let progress = (step as f32 / total as f32).clamp(0.05, 1.0);
+                    ui.add(
+                        egui::ProgressBar::new(progress)
+                            .desired_height(14.0)
+                            .text(format!("工程 {step}/{total}（残り {remaining}工程）: {step_text}")),
+                    );
+                } else {
+                    ui.add(
+                        egui::ProgressBar::new(0.45)
+                            .animate(true)
+                            .desired_height(12.0)
+                            .text(concise_status_line(&display_status)),
+                    );
+                }
+            }
+            let show_recovery_bar = idle && (self.cached_flags.active_attempt_exists
+                || (!self.paths.iter().any(|p| p.trim().is_empty())
+                    && (status_suggests_failure(&self.status, self.blocked_retry.is_some())
+                        || status_suggests_network_error(&self.status, &self.catalog)
+                        || self.watch_error.is_some())));
+            if show_recovery_bar {
+                ui.horizontal_wrapped(|ui| {
+                    if self.cached_flags.active_attempt_exists {
+                        if ui.add_enabled(!self.config_error, theme::primary_button("安全に中断を取り消して再開"))
+                            .on_hover_text("途中で止まった作業を安全な状態に戻し、一覧を再同期します。")
+                            .clicked()
+                        {
+                            match self.start_task("recover-attempt", &[]) {
+                                Ok(()) => self.status = "(1/2) 前回の中断状態を安全に確認・復元中...".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                    }
+                    if ui.add_enabled(!self.config_error, egui::Button::new("再診断して修復"))
+                        .on_hover_text("Unity・必要ツール・設定を点検し、直せる問題を自動で修復します。")
+                        .clicked()
+                    {
+                        self.run_check_setup_fix();
+                    }
+                    if self.cached_flags.last_error_exists {
+                        if ui.button("エラーログを開く").clicked() {
+                            self.open_last_error_log();
+                        }
+                    }
+                    if status_suggests_network_error(&self.status, &self.catalog) {
+                        if ui.button("通信設定を確認して再試行")
+                            .on_hover_text("Windowsのネットワーク/プロキシ設定を確認し、再同期を実行します。")
+                            .clicked()
+                        {
+                            let _ = open_system_network_settings();
+                            if self.paths.iter().all(|p| !p.trim().is_empty()) {
+                                if let Err(e) = self.refresh() {
+                                    self.status = e;
+                                }
+                            }
+                        }
+                    }
+                    if !self.show_env_drawer && ui.button("環境・詳細を開く").clicked() {
+                        self.show_env_drawer = true;
+                    }
+                });
             }
             if let Some((_, retry_task, retry_args, retry_attempt)) = self.retry_at.clone() {
                 ui.horizontal_wrapped(|ui| {
@@ -4769,7 +5231,7 @@ impl App {
             } else if let Some((blocked_task, blocked_args, blocked_diag)) = self.blocked_retry.clone() {
                 ui.horizontal_wrapped(|ui| {
                     theme::badge(ui, theme::Tone::Danger, "ロック競合で停止");
-                    ui.label(egui::RichText::new(&blocked_diag).small().color(theme::DANGER_FG));
+                    ui.label(egui::RichText::new(humanize_user_message(&blocked_diag)).small().color(theme::DANGER_FG));
                     if ui.add_enabled(self.child.is_none(), egui::Button::new("再試行")).clicked() {
                         let args_ref: Vec<&str> = blocked_args.iter().map(String::as_str).collect();
                         if let Err(e) = self.start_task(blocked_task, &args_ref) {
@@ -4784,42 +5246,58 @@ impl App {
 
             if self.show_env_drawer {
                 ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("env-drawer-scroll")
+                    .max_height(if self.check_setup_report.is_some() { 300.0 } else { 240.0 })
+                    .show(ui, |ui| {
                 theme::card_frame(false).show(ui, |ui| {
                     ui.add_enabled_ui(idle && !self.config_error, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("保存先設定").strong());
-                            if self.paths[0].is_empty() {
-                                ui.hyperlink_to("BOOTH Library Manager（公式）", "https://booth.pm/announcements/893");
+                            ui.label(egui::RichText::new("保存先と初回準備").strong());
+                            if self.setup_diag.booth_manager_found {
+                                if ui.small_button("BOOTH Library Managerを開く")
+                                    .on_hover_text("公式のBOOTH Library Managerを開きます（購入・ログイン・ダウンロードは本人が行います）。")
+                                    .clicked()
+                                {
+                                    if let Err(e) = kaihen_runtime::setup::open_booth_library_manager() {
+                                        self.status = e;
+                                    }
+                                }
+                            } else {
+                                ui.hyperlink_to("BOOTH Library Manager（公式入手）", "https://booth.pm/announcements/893");
                             }
-                            if self.cached_flags.unity_editor_missing {
-                                ui.hyperlink_to("Unity 2022.3.22f1（公式）", "https://unity.com/releases/editor/whats-new/2022.3.22f1");
+                            if self.setup_diag.unity_hub_found {
+                                if ui.small_button("Unity Hubを開く")
+                                    .on_hover_text("Unity 2022.3.22f1 の導入やサインイン・ライセンス確認を行います。")
+                                    .clicked()
+                                {
+                                    if let Err(e) = kaihen_runtime::setup::open_unity_hub() {
+                                        self.status = e;
+                                    }
+                                }
+                            } else {
+                                ui.hyperlink_to("Unity Hub をダウンロード", "https://unity.com/download");
                             }
+                            ui.hyperlink_to("Unity 2022.3.22f1 導入ガイド", "https://unity.com/releases/editor/whats-new/2022.3.22f1");
                         });
+                        ui.label(
+                            egui::RichText::new("購入・ログイン・ダウンロードは公式 BOOTH Library Manager で行います。Unity 2022.3.22f1（Windows / Quest用 Android Build Support）導入と Unity Hub サインイン後に「再診断」を押してください。")
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                        );
+
+                        let mut picked_path: Option<(usize, PathBuf)> = None;
                         for i in 0..2 {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(["BOOTHの保存先", "作業データの親フォルダ"][i]);
-                                if ui.button(if self.paths[i].is_empty() { "選択" } else { "変更" }).clicked() {
+                                if ui.button(if self.paths[i].is_empty() { "フォルダを選ぶ…" } else { "変更…" }).clicked() {
                                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                        self.retry_at = None;
-                                        self.input_watch = None;
-                                        self.watch_error = None;
-                                        self.paths[i] = p.to_string_lossy().into_owned();
-                                        self.catalog = Catalog::default();
-                                        self.catalog_gen = self.catalog_gen.wrapping_add(1);
-                                        self.search_index.clear();
-                                        self.filtered_rows.clear();
-                                        self.selections.clear();
-                                        self.issue_target = None;
-                                        self.ready = false;
-                                        self.avatar = None;
-                                        self.restore_avatar = true;
-                                        self.clear_draft_selection(false);
-                                        self.refresh_cached_flags();
-                                        if self.paths.iter().all(|p| !p.is_empty()) {
-                                            if let Err(e) = self.refresh() {
-                                                self.status = e;
-                                            }
-                                        }
+                                        picked_path = Some((i, p));
+                                    }
+                                }
+                                if i == 1 && self.paths[1].is_empty() && cfg!(target_os = "windows") {
+                                    if ui.small_button("既定フォルダを使う (%USERPROFILE%\\KaihenFactoryData)").clicked() {
+                                        self.apply_default_data_root();
                                     }
                                 }
                                 ui.add(
@@ -4833,27 +5311,101 @@ impl App {
                                 .on_hover_text(&self.paths[i]);
                             });
                         }
+                        if self.paths[0].is_empty() && !self.setup_diag.booth_candidates.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new("検出されたBOOTH保存先の候補:").small().color(theme::SUCCESS_FG));
+                                for cand in self.setup_diag.booth_candidates.clone() {
+                                    let disp = cand.to_string_lossy().into_owned();
+                                    if ui.small_button(format!("この候補を使う: {disp}")).clicked() {
+                                        picked_path = Some((0, cand));
+                                    }
+                                }
+                            });
+                        }
+                        if let Some((idx, path)) = picked_path {
+                            self.apply_configured_path(idx, path);
+                        }
+
+                        ui.add_space(theme::SPACE_1);
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(
+                                ui,
+                                if self.setup_diag.unity_editor_found { theme::Tone::Success } else { theme::Tone::Warning },
+                                if self.setup_diag.unity_editor_found { "✓ Unity 2022.3.22f1" } else { "▲ Unity 2022.3.22f1 未導入" },
+                            );
+                            theme::badge(
+                                ui,
+                                if self.setup_diag.unity_license_active { theme::Tone::Success } else { theme::Tone::Warning },
+                                if self.setup_diag.unity_license_active { "✓ Unityライセンス確認済" } else { "▲ Unity Hubで認証確認" },
+                            );
+                            theme::badge(
+                                ui,
+                                if self.setup_diag.vrc_get_available { theme::Tone::Success } else { theme::Tone::Warning },
+                                if self.setup_diag.vrc_get_available { "✓ vrc-get 導入済" } else { "▲ vrc-get 未導入" },
+                            );
+                            theme::badge(
+                                ui,
+                                if self.setup_diag.windows_support { theme::Tone::Success } else { theme::Tone::Neutral },
+                                if self.setup_diag.windows_support { "Windows OK" } else { "Windows 未導入" },
+                            );
+                            theme::badge(
+                                ui,
+                                if self.setup_diag.quest_support { theme::Tone::Success } else { theme::Tone::Neutral },
+                                if self.setup_diag.quest_support { "Quest OK" } else { "Quest 未導入" },
+                            );
+                        });
                     });
+
+                    ui.add_space(theme::SPACE_1);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(format!("作業名: {}", workspace(&self.config).unwrap_or(DEFAULT_WORKSPACE)))
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
                         );
+                        if !self.setup_diag.vrc_get_available {
+                            if ui.add_enabled(idle && !self.config_error, theme::primary_button("vrc-get を自動導入"))
+                                .on_hover_text("UnityのVRChatパッケージ準備に必要なツール (vrc-get) を自動で導入します。")
+                                .clicked()
+                            {
+                                match self.start_task("install-vrc-get", &[]) {
+                                    Ok(()) => self.status = "(1/2) VPM管理ツール (vrc-get) を自動導入中...".into(),
+                                    Err(e) => self.status = e,
+                                }
+                            }
+                            ui.hyperlink_to("vrc-get 手動入手", "https://github.com/vrc-get/vrc-get/releases");
+                        }
+                        if ui.add_enabled(
+                            idle && !self.config_error && self.paths.iter().all(|p| !p.trim().is_empty()),
+                            theme::primary_button("足りない準備を自動修復"),
+                        )
+                        .on_hover_text("Unityプロジェクトの作成・必要ツールの導入・アップロード用設定を自動修復します。")
+                        .on_disabled_hover_text("BOOTHの保存先と作業フォルダを設定し、他の処理が終わってから押せます。")
+                        .clicked()
+                        {
+                            self.run_check_setup_fix();
+                        }
+                        if ui.add_enabled(
+                            idle && !self.config_error,
+                            egui::Button::new("再診断"),
+                        )
+                        .on_hover_text("Unity・Build Support・必要パッケージ・MochiFitter の準備状況を診断します。")
+                        .on_disabled_hover_text("他の処理が終わってから実行してください。")
+                        .clicked()
+                        {
+                            match self.start_task("check-setup", &[]) {
+                                Ok(()) => self.status = "環境診断を実行中...".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
                         if ui.add_enabled(self.ready && self.cached_flags.duckdb_ready && db.is_some(), egui::Button::new("データ保存フォルダ"))
-                            .on_hover_text("解析データベースと出力データの保存フォルダを開きます")
+                            .on_hover_text("ローカルデータベース (DuckDB) と出力データの保存フォルダを開きます")
                             .on_disabled_hover_text("同期完了後に開けます")
                             .clicked()
                         {
                             if let Some(target) = db.as_deref().and_then(Path::parent) {
-                                #[cfg(target_os = "windows")]
-                                let result = Command::new("explorer.exe").arg(target).spawn();
-                                #[cfg(target_os = "macos")]
-                                let result = Command::new("open").arg(target).spawn();
-                                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                                let result = Command::new("xdg-open").arg(target).spawn();
-                                if let Err(e) = result {
-                                    self.status = format!("保存先を開けません: {e}");
+                                if let Err(e) = open_folder_in_explorer(target) {
+                                    self.status = e;
                                 }
                             }
                         }
@@ -4863,7 +5415,7 @@ impl App {
                             .clicked()
                         {
                             if let (Some(db), Some(vault)) = (db.as_deref(), vault.as_deref()) {
-                                ctx.copy_text(format!("DuckDB: {}\nObsidian Vault: {}", db.display(), vault.display()));
+                                ctx.copy_text(format!("ローカルDB (DuckDB): {}\n記録ノート (Obsidian Vault): {}", db.display(), vault.display()));
                             }
                         }
                         if ui.add_enabled(self.cached_flags.last_error_exists, egui::Button::new("前回のエラーログ"))
@@ -4871,29 +5423,7 @@ impl App {
                             .on_disabled_hover_text("保存済みのエラーログはありません")
                             .clicked()
                         {
-                            let last_error = self.root.join("logs/last-failed-task.log");
-                            #[cfg(target_os = "windows")]
-                            let result = Command::new("notepad.exe").arg(&last_error).spawn();
-                            #[cfg(target_os = "macos")]
-                            let result = Command::new("open").arg(&last_error).spawn();
-                            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                            let result = Command::new("xdg-open").arg(&last_error).spawn();
-                            if let Err(e) = result {
-                                self.status = format!("エラーログを開けません: {e}");
-                            }
-                        }
-                        if ui.add_enabled(
-                            idle && !self.config_error,
-                            egui::Button::new("環境診断"),
-                        )
-                        .on_hover_text("Unity・Build Support・必要パッケージ・MochiFitter の準備状況を確認します。")
-                        .on_disabled_hover_text("他の処理が終わってから実行してください。")
-                        .clicked()
-                        {
-                            match self.start_task("check-setup", &[]) {
-                                Ok(()) => self.status = "環境診断を実行中...".into(),
-                                Err(e) => self.status = e,
-                            }
+                            self.open_last_error_log();
                         }
                         let bg_sync_supported = cfg!(target_os = "windows");
                         if ui.add_enabled(
@@ -4935,9 +5465,47 @@ impl App {
                     }
                     if status_has_extra_detail(&self.status) {
                         egui::ScrollArea::vertical().id_salt("task-status-full").max_height(72.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&self.status).small()).selectable(true));
+                            ui.add(egui::Label::new(egui::RichText::new(&display_status).small()).selectable(true));
                         });
                     }
+                    ui.add_space(theme::SPACE_1);
+                    egui::CollapsingHeader::new(format!("バージョン情報・更新・旧版復元・削除方法 (v{})", env!("CARGO_PKG_VERSION")))
+                        .id_salt("app-version-update-uninstall")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "現在バージョン: v{}（BOOTH専売・SHA-256検証対応 / 暫定未署名ビルド）",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .small(),
+                            );
+                            ui.label(
+                                egui::RichText::new("・更新・旧版へ戻す: BOOTH購入履歴または配布ページから希望バージョンのインストーラー (KaihenFactory-Setup.exe) を実行して上書きするだけで更新・旧版復元できます。")
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                            );
+                            ui.label(
+                                egui::RichText::new("・アンインストール: Windowsの「設定 > アプリ」から削除できます。プログラム本体のみ削除され、購入済みBOOTH資産・設定・KaihenFactoryData・Unityプロジェクト・改変履歴は端末内に安全に残ります。")
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.hyperlink_to("更新を確認 / 配布ページを開く", "https://github.com/KAFKA2306/KaihenFactory/releases");
+                                ui.hyperlink_to("BOOTH購入ライブラリ", "https://booth.pm/library");
+                                if ui.small_button("導入フォルダを開く").clicked() {
+                                    if let Err(e) = open_folder_in_explorer(&self.root) {
+                                        self.status = e;
+                                    }
+                                }
+                                if cfg!(target_os = "windows") && ui.small_button("Windowsのアプリ設定を開く").clicked() {
+                                    if let Err(e) = open_windows_apps_settings() {
+                                        self.status = e;
+                                    }
+                                }
+                            });
+                        });
+                });
                 });
             }
             ui.add_space(theme::SPACE_1);
@@ -5424,7 +5992,7 @@ impl App {
                                     VisibilityMode::Private
                                 };
                                 self.public_confirmed = false;
-                                ui.label(egui::RichText::new("対象Platform").small().color(theme::MUTED_FOREGROUND));
+                                ui.label(egui::RichText::new("対応機種 (Platform)").small().color(theme::MUTED_FOREGROUND));
                                 ui.horizontal_wrapped(|ui| {
                                     for ((selected, label), key) in self
                                         .platforms
@@ -5438,7 +6006,7 @@ impl App {
                                     }
                                 });
                                 if !self.platforms.iter().any(|p| *p) {
-                                    theme::badge(ui, theme::Tone::Danger, "! 対象Platformを1つ以上選択");
+                                    theme::badge(ui, theme::Tone::Danger, "! 対応機種を1つ以上選択");
                                 }
                                 let missing_plats = self.missing_selected_platform_names();
                                 if !missing_plats.is_empty() {
@@ -5536,7 +6104,7 @@ impl App {
                                                     self.avatar.is_some() && !self.items.is_empty() && self.child.is_none(),
                                                     egui::Button::new("現在の調整を組合せルールに保存"),
                                                 )
-                                                .on_hover_text("現在のアバター×衣装のON/OFF・シェイプキー・除去・足元設定を .kaihenfactory/combination_rules.json に保存し、次回から0トークンで自動適用します。")
+                                                .on_hover_text("現在のアバター×衣装のON/OFF・体型・除去・足元設定を端末内に保存し、次回から追加費用なしで自動適用します。")
                                                 .on_disabled_hover_text("アバターと衣装を選び、他の処理が終わってから保存できます。")
                                                 .clicked()
                                             {
@@ -5731,15 +6299,15 @@ impl App {
                                             }
                                         });
                                         ui.horizontal_wrapped(|ui| {
-                                            if ui.button("+ BlendShape").clicked() {
+                                            if ui.button("+ 体型・表情 (BlendShape)").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::BlendShape));
                                                 self.combo_rule_manual_edit = true;
                                             }
-                                            if ui.button("+ Color").clicked() {
+                                            if ui.button("+ 色変更 (Color)").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::MaterialColor));
                                                 self.combo_rule_manual_edit = true;
                                             }
-                                            if ui.button("+ Toggle").clicked() {
+                                            if ui.button("+ 表示切替 (Toggle)").clicked() {
                                                 self.overrides_draft.push(OverrideDraft::new(OverrideKind::Toggle));
                                                 self.combo_rule_manual_edit = true;
                                             }
@@ -5751,9 +6319,9 @@ impl App {
                                                 theme::card_frame(false).show(ui, |ui| {
                                                     ui.horizontal(|ui| {
                                                         let title = match ov.kind {
-                                                            OverrideKind::BlendShape => "BlendShape",
-                                                            OverrideKind::Toggle => "Toggle",
-                                                            OverrideKind::MaterialColor => "Material Color",
+                                                            OverrideKind::BlendShape => "体型・表情 (BlendShape)",
+                                                            OverrideKind::Toggle => "表示切替 (Toggle)",
+                                                            OverrideKind::MaterialColor => "色変更 (Material Color)",
                                                         };
                                                         theme::badge(ui, theme::Tone::Neutral, title);
                                                         if ui.button("削除").clicked() {
@@ -6528,21 +7096,21 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 if self.cached_flags.upload_counts[3] > 0 {
                                     theme::badge(ui, theme::Tone::Success, "✓ VRChat反映済みあり");
-                                    ui.label("4アングル試着・CAU準備・アップロード履歴を確認できます。");
+                                    ui.label("4アングル試着・アップロード準備 (CAU)・履歴を確認できます。");
                                 } else if self.cached_flags.upload_counts[2] > 0 {
-                                    theme::badge(ui, theme::Tone::Success, "✓ 試着 & CAU準備完了");
-                                    ui.label("4アングル試着の確認とCAU設定が完了しています。VRChatのアップロード権限が有効になったらUnityのCAUから一括送信できます。");
+                                    theme::badge(ui, theme::Tone::Success, "✓ 試着 & アップロード準備完了");
+                                    ui.label("4アングル試着の確認とアップロード準備 (CAU) が完了しています。「Unity (CAU) を開く」からUnityでログインし、Uploadを押すだけでVRChatへ送信できます。");
                                 } else if self.cached_flags.tryon_rendered_count > 0 {
                                     theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                    ui.label("下の4アングル試着を確認し、問題なければ「外観OK（CAU準備完了へ）」でCAU準備完了へ進められます。");
+                                    ui.label("下の4アングル試着を確認し、問題なければ「外観OK（CAU準備完了へ）」を押すとアップロード準備へ進みます。");
                                 } else {
-                                    theme::badge(ui, theme::Tone::Neutral, "試着をはじめる");
-                                    ui.label("右のクローゼットからアバターと衣装を選び、下の「4アングル試着を作成」を押すとここに正面・斜め・背面・足元の試着が表示されます。");
+                                    theme::badge(ui, theme::Tone::Neutral, "はじめての試着ガイド");
+                                    ui.label("1. 右のクローゼットからアバターを選ぶ → 2. 対応衣装を1着選ぶ → 3. 下の「4アングル試着を作成」を押すとここに試着画像が出ます。");
                                 }
                                 if self.cached_flags.upload_counts[2] > 0 {
                                     if ui
                                         .add_enabled(self.ready && idle, egui::Button::new("Unity (CAU) を開く"))
-                                        .on_hover_text("CAU準備完了のアバターを確認・アップロードするため、Unity Editor を開きます。")
+                                        .on_hover_text("アップロード準備完了のアバターを確認・アップロードするため、Unity Editor を開きます。")
                                         .on_disabled_hover_text("同期または処理の完了後に実行できます。")
                                         .clicked()
                                     {
@@ -6551,6 +7119,89 @@ impl App {
                                 }
                             });
                         });
+                        let needs_initial_setup = self.paths.iter().any(|p| p.trim().is_empty())
+                            || !self.setup_diag.unity_editor_found
+                            || !self.setup_diag.vrc_get_available;
+                        if needs_initial_setup && self.cached_flags.tryon_rendered_count == 0 {
+                            ui.add_space(theme::SPACE_2);
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.label(egui::RichText::new("はじめに：かんたん初期設定").strong());
+                                ui.label(
+                                    egui::RichText::new("コマンド入力や設定ファイル編集は不要です。未完了の項目をボタンから準備してください。")
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                                ui.add_space(theme::SPACE_1);
+                                ui.horizontal_wrapped(|ui| {
+                                    theme::badge(
+                                        ui,
+                                        if self.paths[0].is_empty() { theme::Tone::Warning } else { theme::Tone::Success },
+                                        if self.paths[0].is_empty() { "① BOOTH保存先: 未設定" } else { "✓ ① BOOTH保存先" },
+                                    );
+                                    if self.paths[0].is_empty() {
+                                        if ui.add_enabled(!busy, egui::Button::new("BOOTH保存先を選ぶ…")).clicked() {
+                                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                                self.apply_configured_path(0, p);
+                                            }
+                                        }
+                                        if let Some(cand) = self.setup_diag.booth_candidates.first().cloned() {
+                                            let disp = cand.to_string_lossy().into_owned();
+                                            if ui.add_enabled(!busy, egui::Button::new(format!("検出候補を使う: {disp}"))).clicked() {
+                                                self.apply_configured_path(0, cand);
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    theme::badge(
+                                        ui,
+                                        if self.setup_diag.unity_editor_found { theme::Tone::Success } else { theme::Tone::Warning },
+                                        if self.setup_diag.unity_editor_found { "✓ ② Unity 2022.3.22f1" } else { "② Unity 2022.3.22f1: 未導入" },
+                                    );
+                                    if !self.setup_diag.unity_editor_found {
+                                        if self.setup_diag.unity_hub_found {
+                                            if ui.small_button("Unity Hubを開く").clicked() {
+                                                if let Err(e) = kaihen_runtime::setup::open_unity_hub() {
+                                                    self.status = e;
+                                                }
+                                            }
+                                        } else {
+                                            ui.hyperlink_to("Unity Hub をダウンロード", "https://unity.com/download");
+                                        }
+                                        ui.hyperlink_to("Unity 2022.3.22f1 導入手順", "https://unity.com/releases/editor/whats-new/2022.3.22f1");
+                                    }
+                                    theme::badge(
+                                        ui,
+                                        if self.setup_diag.vrc_get_available { theme::Tone::Success } else { theme::Tone::Warning },
+                                        if self.setup_diag.vrc_get_available { "✓ ③ vrc-get" } else { "③ vrc-get: 未導入" },
+                                    );
+                                    if !self.setup_diag.vrc_get_available {
+                                        if ui.add_enabled(!busy && !self.config_error, theme::primary_button("vrc-get を自動導入")).clicked() {
+                                            match self.start_task("install-vrc-get", &[]) {
+                                                Ok(()) => self.status = "(1/2) VPM管理ツール (vrc-get) を自動導入中...".into(),
+                                                Err(e) => self.status = e,
+                                            }
+                                        }
+                                    }
+                                    if ui.add_enabled(!busy && !self.config_error, egui::Button::new("再診断")).clicked() {
+                                        match self.start_task("check-setup", &[]) {
+                                            Ok(()) => self.status = "環境診断を実行中...".into(),
+                                            Err(e) => self.status = e,
+                                        }
+                                    }
+                                });
+                            });
+                        } else if self.ready && self.cached_flags.tryon_rendered_count == 0 {
+                            ui.add_space(theme::SPACE_2);
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.label(egui::RichText::new("最初のアバター改変の進め方").strong());
+                                ui.label(
+                                    egui::RichText::new("1. 右の「クローゼット」から着せ替えたいアバターを1つ選ぶ\n2. 対応している衣装を1着選ぶ（「おすすめコーデ」タブからも選べます）\n3. 下の「4アングル試着を作成」を押す\n4. 試着画像を確認して「外観OK（CAU準備完了へ）」→「Unity (CAU) を開く」でログインして Upload を押せば完了です。")
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                            });
+                        }
                         ui.add_space(theme::SPACE_2);
 
                         let gallery = partition_gallery_uploads(
@@ -6642,11 +7293,11 @@ impl App {
                                                 }
                                                 if let Some(id) = sel_id {
                                                     if ui.button("IDコピー")
-                                                        .on_hover_text("この予約の selection_id をクリップボードへコピーします。")
+                                                        .on_hover_text("この予約の管理ID (selection_id) をクリップボードへコピーします。")
                                                         .clicked()
                                                     {
                                                         ctx.copy_text(id.to_owned());
-                                                        self.status = format!("selection_id をコピーしました: {id}");
+                                                        self.status = format!("管理IDをコピーしました: {id}");
                                                     }
                                                 }
                                             });
@@ -6817,11 +7468,11 @@ impl App {
                                         }
                                         if let Some(id) = sel_id {
                                             if ui.button("IDコピー")
-                                                .on_hover_text("この試着の selection_id をクリップボードへコピーします。")
+                                                .on_hover_text("この試着の管理ID (selection_id) をクリップボードへコピーします。")
                                                 .clicked()
                                             {
                                                 ctx.copy_text(id.to_owned());
-                                                self.status = format!("selection_id をコピーしました: {id}");
+                                                self.status = format!("管理IDをコピーしました: {id}");
                                             }
                                         }
                                     });
@@ -6836,7 +7487,7 @@ impl App {
                                                 accessible_singleline_text_edit(
                                                     ui,
                                                     entry,
-                                                    "AI微調整 (propose-edit): 例「目を少し丸くして」",
+                                                    "AI微調整の指示: 例「目を少し丸くして」",
                                                     240.0,
                                                 );
                                                 let has_text = !entry.trim().is_empty();
@@ -6952,11 +7603,11 @@ impl App {
                                                 }
                                                 if let Some(id) = sel_id {
                                                     if ui.button("IDコピー")
-                                                        .on_hover_text("selection_id をコピーします。")
+                                                        .on_hover_text("管理ID (selection_id) をコピーします。")
                                                         .clicked()
                                                     {
                                                         ctx.copy_text(id.to_owned());
-                                                        self.status = format!("selection_id をコピーしました: {id}");
+                                                        self.status = format!("管理IDをコピーしました: {id}");
                                                     }
                                                 }
                                             });
@@ -7023,7 +7674,7 @@ impl App {
                     }
 
                     CenterTab::Proposals => {
-                        ui.heading("手持ち資産のコーデ提案（0トークン）");
+                        ui.heading("手持ち衣装のおすすめコーデ（追加費用なし）");
                         let selected = active_proposals.iter().find(|row| {
                             row["selection_id"].as_str() == self.selected_proposal_id.as_deref()
                         });
@@ -9945,5 +10596,44 @@ mod tests {
         }
         assert!(found_skirt_hide, "expected renderer hide target button `- Dress_Skirt`");
         assert!(!found_bone_hide, "armature bones must not appear as item hide targets");
+    }
+
+    #[test]
+    fn beginner_progress_humanize_and_recovery_helpers_work() {
+        assert_eq!(
+            parse_progress_step("(2/5) BOOTHの購入商品と対応情報を読み込み中..."),
+            Some((2, 5, "BOOTHの購入商品と対応情報を読み込み中...".to_owned()))
+        );
+        assert!(parse_progress_step("通常の状態テキスト").is_none());
+
+        let humanized = humanize_user_message("Close Unity Editor first");
+        assert!(humanized.contains("Unityが開いているため"));
+        assert!(!humanized.contains("Close Unity"));
+
+        let cli_stripped = humanize_user_message("check-setup --fix を実行するか mise run open-app");
+        assert!(!cli_stripped.contains("check-setup --fix"));
+        assert!(!cli_stripped.contains("mise run"));
+        assert!(cli_stripped.contains("足りない準備を自動修復"));
+
+        let mut diag = SetupDiagnostics::default();
+        update_setup_diagnostics_from_output(
+            &mut diag,
+            r#"{"unity_editor":"C:/Unity.exe","platform_support":{"windows":true,"quest":true,"ios":false},"vrc_get_available":true,"unity_hub_available":true,"unity_license_likely_active":true,"booth_manager_available":true,"workspace_initialized":true,"vpm_ok":true,"cau_playmode_settings":{"reload_domain_disabled":true},"mochifitter_core_installed":false,"unipeek":{"available":false}}"#,
+        );
+        assert!(diag.unity_editor_found);
+        assert!(diag.quest_support);
+        assert!(diag.vrc_get_available);
+        assert_eq!(diag.vpm_ok, Some(true));
+        assert_eq!(diag.cau_playmode_ok, Some(true));
+
+        let cat = Catalog::default();
+        assert!(status_suggests_failure("処理の完了とカタログ更新を確認できませんでした", false));
+        assert!(status_suggests_failure("処理を完了できませんでした：VPM管理ツールが見つかりません", false));
+        assert!(status_suggests_network_error("HTTP timeout while fetching", &cat));
+        assert!(!status_suggests_network_error("同期完了：商品 10件", &cat));
+        assert_eq!(
+            extract_stopped_or_last_reason("KAIHEN_PROGRESS: (1/5)\nstopped: VPM管理ツール (vrc-get) が見つかりません"),
+            Some("VPM管理ツール (vrc-get) が見つかりません".to_owned())
+        );
     }
 }

@@ -139,17 +139,17 @@ select selection_id, platform, avatar_name, state,
     end as display_status_label,
     case
         when state = 'cau_registered'
-            then '4アングル確認とCAU準備が完了しています（VRChatのアップロード権限取得後にUnityのCAUから送信できます）。'
+            then '4アングル確認とアップロード準備 (CAU) が完了しています（VRChatのアップロード権限取得後にUnityから送信できます）。'
         when state in ('upload_confirmed_cau', 'upload_confirmed_manual')
             then 'VRChatへのアップロードを確認済みです。'
         when state = 'upload_review_required' and has_complete_previews and not historical_upload
-            then '4アングル画像を確認し、問題なければ「外観OK（CAU準備完了へ）」でCAU準備完了へ進めます。'
+            then '4アングル画像を確認し、問題なければ「外観OK（CAU準備完了へ）」でアップロード準備完了へ進めます。'
         when state = 'upload_review_required' and historical_upload
             then '過去アップロード後に構成が変わっています。Unityで内容を確認してください。'
         when state = 'upload_review_required'
             then '4アングル画像が揃っていません。「このコーデで再編集」から作り直すか、不要なら「Upload対象から外す」を押してください。'
         when state = 'pending'
-            then '「保存済みを実行」で4アングル試着とCAU準備を作成できます。'
+            then '「保存済みを実行」で4アングル試着とアップロード準備 (CAU) を作成できます。'
         when state = 'compatibility_unconfirmed'
             then '試着確認が未チェックです。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。'
         when state = 'stopped'
@@ -161,15 +161,15 @@ select selection_id, platform, avatar_name, state,
     scale_compensation, sdk_autofix_applied, validation_warnings,
     case when state = 'dismissed' then null
          when registered and prefab_missing
-            then 'Generated prefab or matching GUID is missing. Preserve the recorded output and reconcile in Unity.'
+            then '作成済みのアバターデータが見つからないか変更されています。元のファイルを残したまま、Unityで確認するか「このコーデで再編集」で作り直してください。'
          when registered and cau_missing
-            then 'Recorded CAU setting or its meta is missing. Reconcile in Unity before uploading.'
+            then 'アップロード用の設定ファイル (CAU) が見つかりません。アップロード前にUnityで確認するか「このコーデで再編集」をお試しください。'
          when state = 'upload_review_required' and registered and historical_upload
-            then 'Prior upload exists; current prefab or dependencies changed or are unverified. Review in Unity before uploading.'
+            then '以前のアップロード後に構成や依存が変わっています。アップロード前にUnityで内容を確認してください。'
          when state = 'upload_review_required' and registered and visual_qa_status = 'review_required'
-            then coalesce(nullif(visual_qa_summary, ''), '0-token外観QAで要注意箇所を検出しました。4アングル画像を確認して「外観OK（CAU準備完了へ）」または「このコーデで再編集」で調整してください。')
+            then coalesce(nullif(visual_qa_summary, ''), '外観チェック (追加費用なし) で要注意箇所を検出しました。4アングル画像を確認して「外観OK（CAU準備完了へ）」または「このコーデで再編集」で調整してください。')
          when state = 'upload_review_required' and registered
-            then '素体自動除去または4アングル外観QAが未検証のためアップロード対象から保留中です。「このコーデで再編集」で作り直すか、不要なら「Upload対象から外す」を押してください。'
+            then '元服の自動除去または4アングル外観チェックが未検証のためアップロード対象から保留中です。「このコーデで再編集」で作り直すか、不要なら「Upload対象から外す」を押してください。'
          when state = 'compatibility_unconfirmed' then 'この予約には衣装の試着実行確認がありません。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。'
          when state = 'stopped' and not coalesce(registered, false)
               and nullif(trim(resume_condition), '') is not null

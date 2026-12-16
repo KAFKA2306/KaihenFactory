@@ -7,13 +7,15 @@ pub mod unitypackage;
 
 use actions::{
     approve_visual_review, cancel_pending, dismiss_generated, parse_create_avatar_args,
-    propose_edit, resolve_cancelled_issues, run_create_avatar, run_propose, save_combination_rule,
+    propose_edit, recover_active_attempt, resolve_cancelled_issues, run_create_avatar, run_propose,
+    save_combination_rule,
 };
 use catalog_sync::{refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
 use public_sources::PublicInputs;
 use setup::{
-    deploy, install_background_sync_task, open_review, run_check_setup, run_check_setup_preinit,
+    deploy, install_background_sync_task, install_vrc_get_via_winget, open_review,
+    run_check_setup, run_check_setup_preinit,
 };
 use std::fs;
 use std::path::Path;
@@ -26,6 +28,8 @@ fn print_help() {
          \x20 background-sync                 Zero-token catalog/queue refresh (noop if Unity/GUI/lock is busy)\n\
          \x20 background-sync-install         Register Windows Task Scheduler periodic background-sync task\n\
          \x20 check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n\
+         \x20 install-vrc-get                 Install vrc-get via Windows package manager (winget)\n\
+         \x20 recover-attempt                 Safely recover or roll back an interrupted avatar attempt\n\
          \x20 propose                         Generate deterministic outfit proposals from owned assets & history\n\
          \x20 propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n\
          \x20 create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n\
@@ -54,7 +58,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
 
     if args == ["check-setup"] || args == ["check-setup", "--fix"] {
         let fix = args.iter().any(|a| a == "--fix");
-        let paths = match resolve_paths(root, false) {
+        let paths = match resolve_paths(root, fix) {
             Ok(p) => p,
             Err(e) => {
                 if fix {
@@ -73,6 +77,15 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
         })?;
         let ok = run_check_setup(root, &paths.unity, &data, fix).map_err(Err)?;
         return Ok(if ok { 0 } else { 2 });
+    }
+
+    if cmd == "install-vrc-get" {
+        if args != ["install-vrc-get"] {
+            return Err(Err("Usage: kaihenfactory --task install-vrc-get".into()));
+        }
+        let bin = install_vrc_get_via_winget().map_err(Err)?;
+        println!("KAIHEN_INSTALL_VRC_GET_OK: {}", bin.display());
+        return Ok(0);
     }
 
     if cmd == "open-review" {
@@ -159,11 +172,15 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     }
 
     if args == ["refresh-catalog"] {
-        println!("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中");
+        println!("KAIHEN_PROGRESS: (1/5) 作業フォルダとUnity環境を準備中...");
     }
 
     let is_refresh = args == ["refresh-catalog"];
     let is_create = args == ["create-avatar"];
+    let is_recover = args == ["recover-attempt"];
+    if is_recover && args != ["recover-attempt"] {
+        return Err(Err("Usage: kaihenfactory --task recover-attempt".into()));
+    }
     let paths = resolve_paths(root, is_refresh).map_err(Err)?;
     let data = safe_rel(&paths.unity, "Library/KaihenFactory").map_err(Err)?;
     fs::create_dir_all(&data).map_err(|e| Err(e.to_string()))?;
@@ -199,7 +216,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             approve_visual_review(&paths.unity, &data, &args[1]).map_err(Err)?;
         } else if args.len() == 2 && args[0] == "save-combination-rule" {
             save_combination_rule(&paths.unity, &data, &args[1]).map_err(Err)?;
-        } else if !is_propose && !is_create && !is_refresh {
+        } else if !is_propose && !is_create && !is_refresh && !is_recover {
             return Err(Err("Unknown command".into()));
         }
 
@@ -214,6 +231,28 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             )
             .map_err(Err)?;
             public_inputs = Some(pi);
+        } else if is_recover {
+            let pi = refresh_locked(
+                root,
+                &paths.booth,
+                &paths.unity,
+                &data,
+                &paths.db_dir,
+                &paths.target,
+                None,
+            )
+            .map_err(Err)?;
+            public_inputs = Some(pi);
+            let db_path = safe_rel(&paths.db_dir, "kaihen.duckdb").map_err(Err)?;
+            let db = duckdb::Connection::open(&db_path)
+                .map_err(|e| Err(format!("Failed to open DuckDB: {e}")))?;
+            let rec = recover_active_attempt(root, &paths.unity, &data, &paths.db_dir, &db)
+                .map_err(Err)?;
+            ok = rec.clean_ok;
+            mutated = rec.mutated;
+            if rec.blocked_by_unity {
+                return Err(Err("Close Unity Editor first".into()));
+            }
         } else if is_create {
             let pi = refresh_locked(
                 root,
@@ -243,7 +282,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             mutated = did_mutate;
         }
 
-        if !is_create || mutated {
+        if (!is_create && !is_recover) || mutated {
             refresh_locked(
                 root,
                 &paths.booth,
@@ -257,6 +296,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
         }
 
         if is_refresh && !paths.unity.join("Temp/UnityLockfile").exists() {
+            println!("KAIHEN_PROGRESS: (5/5) Unityと改変ツールを準備中...");
             if let Err(exc) = deploy(root, &paths.unity, &data, &[]) {
                 eprintln!("stopped: Unity・VPMの準備: {exc}");
                 ok = false;
@@ -740,6 +780,27 @@ mod tests {
         let products = cat["products"].as_array().unwrap();
         assert_eq!(products.len(), 1);
         assert_eq!(products[0]["product_key"], json!("local:b1001"));
+
+        // Verify recover_active_attempt removes active-attempt.json and records interrupted_attempt cleanly when Unity is closed.
+        fs::remove_file(unity.join("Temp/UnityLockfile")).unwrap();
+        let db = duckdb::Connection::open(db_dir.join("kaihen.duckdb")).unwrap();
+        let aid = uuid::Uuid::new_v4().to_string();
+        let sid = uuid::Uuid::new_v4().to_string();
+        save_json(
+            &data.join("active-attempt.json"),
+            &json!({
+                "attempt_id": aid,
+                "selection_id": sid,
+                "request_hash": "0".repeat(64),
+                "stage": "Unity Batchmode"
+            }),
+        )
+        .unwrap();
+        let rec = recover_active_attempt(root, &unity, &data, &db_dir, &db).unwrap();
+        assert!(rec.clean_ok);
+        assert!(!rec.blocked_by_unity);
+        assert!(!data.join("active-attempt.json").exists());
+        assert!(unity.join(format!(".kaihenfactory/events/{aid}.json")).is_file());
     }
 }
 

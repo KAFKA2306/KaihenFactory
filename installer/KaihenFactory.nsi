@@ -55,6 +55,10 @@ VIAddVersionKey "OriginalFilename" "KaihenFactory-Setup.exe"
 !insertmacro MUI_PAGE_WELCOME
 !ifdef HAVE_LICENSE
   !insertmacro MUI_PAGE_LICENSE "${STAGE_DIR}\LICENSE"
+!else
+  !ifdef HAVE_EULA
+    !insertmacro MUI_PAGE_LICENSE "${STAGE_DIR}\EULA-ja.txt"
+  !endif
 !endif
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -93,6 +97,9 @@ Section "KaihenFactory" SecMain
 
   File "${STAGE_DIR}\THIRD_PARTY_LICENSES.txt"
   File "${STAGE_DIR}\sbom.spdx.json"
+!ifdef HAVE_EULA
+  File "${STAGE_DIR}\EULA-ja.txt"
+!endif
 !ifdef HAVE_LICENSE
   File "${STAGE_DIR}\LICENSE"
 !endif
@@ -135,6 +142,7 @@ Section "Uninstall"
 
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
   Delete "$INSTDIR\sbom.spdx.json"
+  Delete "$INSTDIR\EULA-ja.txt"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\Uninstall.exe"
 
