@@ -25,6 +25,8 @@
 !/dbt/models/**/
 !/dbt/models/**/*.sql
 !/dbt/models/**/*.yml
+!/dbt/compiled/
+!/dbt/compiled/pipeline.json
 !/src/
 !/src/**/
 !/src/**/*.rs

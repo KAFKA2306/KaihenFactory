@@ -8,7 +8,8 @@ PYTHONIOENCODING = "utf-8"
 
 [vars]
 uv_run = "uv run --python 3.12 --no-project"
-dbt_dependency = '--with "dbt-duckdb>=1.9,<2" --with "dbt-core>=1.9,<1.12" --with "semver==3.0.4"'
+duckdb_dependency = '--with "duckdb>=2.0,<3" --with "semver==3.0.4"'
+dbt_compile_dependency = '--with "dbt-duckdb>=1.9,<2" --with "dbt-core>=1.9,<1.12" --with "semver==3.0.4"'
 cli = "python src/kaihenfactory/kaihen.py"
 
 [tasks.setup]
@@ -29,11 +30,11 @@ env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.refresh-catalog]
 description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新し、Unityを準備する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} refresh-catalog"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} refresh-catalog"
 
 [tasks.background-sync]
 description = "Unity/GUI未使用時のみ0トークンでカタログ・Vault・未取得キューを差分更新する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} background-sync"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} background-sync"
 
 [tasks.background-sync-install]
 description = "Windowsタスクスケジューラに0トークン定期同期タスク（ログイン時＋60分毎）を登録する"
@@ -43,7 +44,7 @@ env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.create-avatar]
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} create-avatar"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} create-avatar"
 
 [tasks.open-review]
 description = "CAU準備完了のアバター確認・アップロード用にUnity Editorを開く"
@@ -51,23 +52,23 @@ run = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} open-review'
 
 [tasks.cancel-avatar-request]
 description = "まだ作っていないAvatarの改変予約を取り消す"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} cancel-avatar-request"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} cancel-avatar-request"
 
 [tasks.dismiss-avatar-upload]
 description = "生成済み・確認対象のアバターをUpload対象から外す（資産・Blueprint ID・履歴は保持）"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} dismiss-avatar-upload"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} dismiss-avatar-upload"
 
 [tasks.approve-avatar-visual]
 description = "4アングル外観QAレビュー済みアバターのアップロード対象入りを承認する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} approve-avatar-visual"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} approve-avatar-visual"
 
 [tasks.save-combination-rule]
 description = "保存済みコーデのON/OFF・シェイプキー調整を0トークン組合せルールとして保存する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} save-combination-rule"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} save-combination-rule"
 
 [tasks.check-setup]
 description = "Unity・VPM・MochiFitter・Build Supportの環境状態を確認する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} check-setup"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} check-setup"
 
 [tasks.propose-edit]
 description = "保存済みコーデからローカルAIで改変案を作る（Unity起動・Uploadなし）"
@@ -75,7 +76,11 @@ run = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} propose-edit'
 
 [tasks.propose]
 description = "所有済み未活用資産・履歴からLLM 0トークンで着せ替え提案を生成する"
-run = "{{ vars.uv_run }} {{ vars.dbt_dependency }} {{ vars.cli }} propose"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} propose"
+
+[tasks.compile-dbt]
+description = "開発時：dbt/モデルをdbt compileしてdbt/compiled/pipeline.jsonを再生成する"
+run = "{{ vars.uv_run }} {{ vars.dbt_compile_dependency }} python src/kaihenfactory/compile_dbt.py"
 
 [tasks.sync-design-tokens]
 description = "design.config.json に固定した KAFKA2306/design のトークン正本を同期する"

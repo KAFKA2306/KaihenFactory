@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod dbt_pipeline;
+
 const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
@@ -1197,8 +1199,17 @@ fn deduplicated_packages_for_display<'a>(
     result
 }
 
-fn task_needs_dbt(task: &str) -> bool {
+fn task_needs_duckdb(task: &str) -> bool {
     !matches!(task, "check-setup" | "background-sync-install" | "open-review" | "propose-edit")
+}
+
+fn current_app_exe_for_child(exe: Option<&Path>) -> Option<&Path> {
+    let exe = exe?;
+    let is_cargo_test_harness = exe
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == "deps");
+    (!is_cargo_test_harness && exe.is_file()).then_some(exe)
 }
 
 fn find_bundled_python(root: &Path, exe: Option<&Path>) -> Option<PathBuf> {
@@ -1227,6 +1238,7 @@ fn spawn_task_command(
         _ => args.to_vec(),
     };
     let exe_path = std::env::current_exe().ok();
+    let child_exe = current_app_exe_for_child(exe_path.as_deref());
     if let Some(py_exe) = find_bundled_python(root, exe_path.as_deref()) {
         if cli_script.is_file() {
             let mut cmd = Command::new(&py_exe);
@@ -1238,6 +1250,9 @@ fn spawn_task_command(
                 .current_dir(root)
                 .stdout(stdout)
                 .stderr(stderr);
+            if let Some(exe) = child_exe {
+                cmd.env("KAIHEN_EXE", exe);
+            }
             return cmd.spawn().map_err(|e| format!("同梱 Python の起動に失敗しました: {e}"));
         }
     }
@@ -1252,6 +1267,9 @@ fn spawn_task_command(
         let _ = stdout_dup;
         let mut cmd = Command::new(&mise_bin);
         cmd.args(["run", task]).args(args).current_dir(root);
+        if let Some(exe) = child_exe {
+            cmd.env("KAIHEN_EXE", exe);
+        }
         // Reopen stdio via try_clone isn't possible on Stdio directly; only fall back if mise binary itself is missing.
         // Pre-resolve PATH/explicit mise or probe `uv` when mise is absent.
         if explicit_mise.is_some() || command_exists(&mise_bin) {
@@ -1265,8 +1283,8 @@ fn spawn_task_command(
     if cli_script.is_file() {
         let mut cmd = Command::new("uv");
         cmd.args(["run", "--python", "3.12", "--no-project"]);
-        if task_needs_dbt(task) {
-            cmd.args(["--with", "dbt-duckdb>=1.9,<2", "--with", "dbt-core>=1.9,<1.12"]);
+        if task_needs_duckdb(task) {
+            cmd.args(["--with", "duckdb>=2.0,<3"]);
         }
         cmd.args(["--with", "semver==3.0.4"])
             .arg(&cli_script)
@@ -1277,6 +1295,9 @@ fn spawn_task_command(
             .current_dir(root)
             .stdout(stdout)
             .stderr(stderr);
+        if let Some(exe) = child_exe {
+            cmd.env("KAIHEN_EXE", exe);
+        }
         return cmd.spawn().map_err(|e| {
             format!("バックエンド実行ツール (uv / mise) が見つかりません: {e}\n同梱版または uv / mise を導入してください。")
         });
@@ -7451,7 +7472,79 @@ fn install_japanese_font(ctx: &egui::Context) -> bool {
     loaded
 }
 
+fn try_run_cli_subcommand() -> Option<i32> {
+    let mut args = std::env::args().skip(1);
+    let sub = args.next()?;
+    match sub.as_str() {
+        "--run-dbt-pipeline" => {
+            let mut data_root: Option<PathBuf> = None;
+            let mut vrcatalogue_root: Option<PathBuf> = None;
+            let mut vrcatalogue_ready = false;
+            let mut compatibility_ready = false;
+            let mut db_path: Option<PathBuf> = None;
+            while let Some(flag) = args.next() {
+                let Some(val) = args.next() else {
+                    eprintln!("Missing value for {flag}");
+                    return Some(2);
+                };
+                match flag.as_str() {
+                    "--data-root" => data_root = Some(PathBuf::from(val)),
+                    "--vrcatalogue-root" => vrcatalogue_root = Some(PathBuf::from(val)),
+                    "--vrcatalogue-ready" => vrcatalogue_ready = val == "1" || val.eq_ignore_ascii_case("true"),
+                    "--compatibility-ready" => compatibility_ready = val == "1" || val.eq_ignore_ascii_case("true"),
+                    "--db-path" => db_path = Some(PathBuf::from(val)),
+                    other => {
+                        eprintln!("Unknown flag: {other}");
+                        return Some(2);
+                    }
+                }
+            }
+            let Some(data_root) = data_root else {
+                eprintln!("--data-root is required");
+                return Some(2);
+            };
+            let cfg = dbt_pipeline::PipelineConfig {
+                vrcatalogue_root: vrcatalogue_root.unwrap_or_else(|| data_root.join("vrcatalogue")),
+                data_root,
+                vrcatalogue_ready,
+                compatibility_ready,
+                db_path,
+            };
+            match dbt_pipeline::run_pipeline(&cfg) {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                    Some(0)
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    Some(1)
+                }
+            }
+        }
+        "--dump-duckdb-json" => {
+            let Some(db_path) = args.next().map(PathBuf::from) else {
+                eprintln!("--dump-duckdb-json requires <db_path>");
+                return Some(2);
+            };
+            match dbt_pipeline::export_table_snapshots_json(&db_path) {
+                Ok(snap) => {
+                    println!("{snap}");
+                    Some(0)
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    Some(1)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    if let Some(code) = try_run_cli_subcommand() {
+        std::process::exit(code);
+    }
     let root = resolve_app_root(std::env::current_dir().ok(), std::env::current_exe().ok())
         .unwrap_or_else(|msg| {
             eprintln!("{msg}");
@@ -9830,11 +9923,11 @@ mod tests {
         assert_eq!(deduped[1].0.source, "b/v2/Milltina.unitypackage");
         assert_eq!(deduped[1].1, 1);
 
-        assert!(task_needs_dbt("refresh-catalog"));
-        assert!(task_needs_dbt("build-vault"));
-        assert!(task_needs_dbt("create-avatar"));
-        assert!(!task_needs_dbt("check-setup"));
-        assert!(!task_needs_dbt("background-sync-install"));
+        assert!(task_needs_duckdb("refresh-catalog"));
+        assert!(task_needs_duckdb("build-vault"));
+        assert!(task_needs_duckdb("create-avatar"));
+        assert!(!task_needs_duckdb("check-setup"));
+        assert!(!task_needs_duckdb("background-sync-install"));
 
         let root = tempfile::tempdir().unwrap();
         assert!(find_bundled_python(root.path(), None).is_none());

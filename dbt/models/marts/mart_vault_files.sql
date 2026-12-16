@@ -697,7 +697,7 @@ select
             ' | ' || {{ vault_code_span("coalesce(nullif(c.item_prefab_path, ''), c.item_prefab_guid)") }} ||
             ' | ' || {{ vault_table_cell('c.evidence') }} ||
             ' | ' || {{ vault_table_cell('c.applicability') }} || ' |',
-            chr(10) order by coalesce(ap.display_name, c.avatar_product_key), coalesce(ip.display_name, c.item_product_key), c.item_prefab_path
+            chr(10) order by coalesce(ap.display_name, c.avatar_product_key), coalesce(ip.display_name, c.item_product_key), c.item_prefab_path, c.item_prefab_guid, c.fit_mode, c.source_profile_id, c.target_profile_id, c.item_package_source
         )
         from {{ ref('mart_combinations') }} c
         left join product_lookup ap on ap.product_key = c.avatar_product_key
@@ -726,7 +726,12 @@ select
                 case c.compatibility_tier when 'listed' then 0 when 'convertible' then 1 else 2 end,
                 coalesce(ap.display_name, c.avatar_product_key),
                 coalesce(ip.display_name, c.item_product_key),
-                c.item_prefab_path
+                c.item_prefab_path,
+                c.item_prefab_guid,
+                c.fit_mode,
+                c.source_profile_id,
+                c.target_profile_id,
+                c.item_package_source
         )
         from {{ ref('mart_combinations') }} c
         left join product_lookup ap on ap.product_key = c.avatar_product_key

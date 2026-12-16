@@ -987,6 +987,72 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 self.assertEqual(payload["unity_editor"], str(fake_ed))
                 self.assertTrue(payload["platform_support"]["windows"])
 
+    def test_vpm_core_vs_conditional_and_gesture_manager_excluded(self):
+        pkg_json = json.loads((Path(__file__).resolve().parents[1] / "unity" / "package.json").read_text(encoding="utf-8"))
+        core_deps = pkg_json["vpmDependencies"]
+        cond_deps = pkg_json["kaihenConditionalVpmDependencies"]
+
+        self.assertNotIn("vrchat.blackstartx.gesture-manager", core_deps)
+        self.assertNotIn("vrchat.blackstartx.gesture-manager", cond_deps)
+        self.assertIn("dev.limitex.avatar-compressor", core_deps)
+        self.assertEqual(
+            set(cond_deps),
+            {"com.vrcfury.vrcfury", "jp.suzuryg.face-emo", "com.github.kurotu.vrc-quest-tools"},
+        )
+        for cond_id in cond_deps:
+            self.assertNotIn(cond_id, core_deps)
+
+        self.assertEqual(kaihen.required_conditional_vpm({"platforms": ["windows"]}, {}), [])
+        self.assertEqual(
+            kaihen.required_conditional_vpm(
+                {"platforms": ["windows", "quest"]},
+                {
+                    "avatar_meta": {"has_vrcfury": True, "renderer_nodes": [], "asset_paths": []},
+                    "items_meta": [{"has_vrcfury": False, "renderer_nodes": ["FaceEmoLauncherComponent"], "asset_paths": []}],
+                },
+            ),
+            ["com.github.kurotu.vrc-quest-tools", "com.vrcfury.vrcfury", "jp.suzuryg.face-emo"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unity = Path(tmp) / "unity"
+            (unity / "Packages").mkdir(parents=True)
+            (unity / ".kaihenfactory").mkdir(parents=True)
+            (unity / ".kaihenfactory" / "project.json").write_text('{"template": true}', encoding="utf-8")
+            core_expected, _ = kaihen.vpm_package_specs()
+            locked = {k: {"version": v} for k, v in core_expected.items()}
+            for k in core_expected:
+                (unity / "Packages" / k).mkdir(parents=True)
+                (unity / "Packages" / k / "package.json").write_text("{}", encoding="utf-8")
+            (unity / "Packages" / "vpm-manifest.json").write_text(json.dumps({"locked": locked}), encoding="utf-8")
+
+            with mock.patch.object(kaihen, "vrc_get") as mock_vrc_get:
+                kaihen.resolve_vpm(unity)
+                mock_vrc_get.assert_not_called()
+
+                added_repos = []
+                def fake_vrc_get(_unity, *args, check=True):
+                    if args[:2] == ("repo", "list"):
+                        return (0, "")
+                    if args[:2] == ("repo", "add"):
+                        added_repos.append(args[2])
+                        return (0, "")
+                    if args[:1] == ("resolve",):
+                        for pkg_id, ver in cond_deps.items():
+                            if pkg_id == "com.github.kurotu.vrc-quest-tools":
+                                locked[pkg_id] = {"version": ver}
+                                (unity / "Packages" / pkg_id).mkdir(parents=True, exist_ok=True)
+                                (unity / "Packages" / pkg_id / "package.json").write_text("{}", encoding="utf-8")
+                        (unity / "Packages" / "vpm-manifest.json").write_text(json.dumps({"locked": locked}), encoding="utf-8")
+                        return (0, "")
+                    return (0, "")
+
+                mock_vrc_get.side_effect = fake_vrc_get
+                kaihen.resolve_vpm(unity, extra_packages=["com.github.kurotu.vrc-quest-tools"])
+                self.assertIn("https://kurotu.github.io/vpm-repos/vpm.json", added_repos)
+                self.assertNotIn("https://vcc.vrcfury.com/", added_repos)
+                self.assertNotIn("https://suzuryg.github.io/vpm-repos/vpm.json", added_repos)
+
 
 if __name__ == "__main__":
     unittest.main()
