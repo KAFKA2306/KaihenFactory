@@ -150,7 +150,19 @@ jobs:
           }
           Get-Content dist/SHA256SUMS.txt
 
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request' && github.repository == 'KAFKA2306/KaihenFactory'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/KaihenFactory-*-windows-x64-portable.zip
+            dist/KaihenFactory-Setup.exe
+            dist/sbom.spdx.json
+            dist/THIRD_PARTY_LICENSES.txt
+            dist/SHA256SUMS.txt
+
       - name: Upload release candidate artifacts
+        id: candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kaihenfactory-windows-x64-release-candidate
@@ -164,13 +176,15 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Attest build provenance
-        if: github.event_name != 'pull_request' && github.repository == 'KAFKA2306/KaihenFactory'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/KaihenFactory-*-windows-x64-portable.zip
-            dist/KaihenFactory-Setup.exe
-            dist/sbom.spdx.json
-            dist/THIRD_PARTY_LICENSES.txt
-            dist/SHA256SUMS.txt
+      - name: Link verified release candidate
+        shell: pwsh
+        env:
+          ARTIFACT_URL: ${{ steps.candidate.outputs.artifact-url }}
+        run: |
+          @"
+          ## 検証用 Windows インストーラー
+          [最新版の配布候補をダウンロード]($env:ARTIFACT_URL)
+
+          ZIP を展開し、KaihenFactory-Setup.exe を実行してください。
+          販売用の公開は BOOTH 専売方針と販売判定に従います。
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
