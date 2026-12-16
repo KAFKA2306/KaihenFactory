@@ -151,7 +151,7 @@ jobs:
           Get-Content dist/SHA256SUMS.txt
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request' && github.repository == 'KAFKA2306/KaihenFactory'
+        if: github.event_name != 'pull_request' && github.repository == 'KAFKA2306/KaihenFactory' && (!github.event.repository.private || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -188,3 +188,28 @@ jobs:
           ZIP を展開し、KaihenFactory-Setup.exe を実行してください。
           販売用の公開は BOOTH 専売方針と販売判定に従います。
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.repository.private
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish verified candidate to private Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view --json visibility --jq .visibility)" = PRIVATE
+          gh run download "$GITHUB_RUN_ID" --name kaihenfactory-windows-x64-release-candidate --dir dist
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          test -f dist/KaihenFactory-Setup.exe
+          tag="candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --latest \
+            --title "KaihenFactory 検証用ビルド ${GITHUB_SHA:0:7}" \
+            --notes "BOOTH販売前の検証候補。CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          printf '## Windows インストーラー\n[最新版をダウンロード](%s/%s/releases/latest/download/KaihenFactory-Setup.exe)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
