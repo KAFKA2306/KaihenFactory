@@ -912,5 +912,81 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
         self.assertIn("Profile #400→#232", multi_unowned["evidence"])
 
 
+class StandaloneRuntimeTests(unittest.TestCase):
+    def test_initialize_unity_downloads_template_zip_without_git(self):
+        import io
+        import stat
+        import urllib.request
+        import zipfile
+        from io import StringIO
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            prefix = f"template-avatar-{kaihen.TEMPLATE_REV}"
+            zf.writestr(f"{prefix}/ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.22f1\n")
+            zf.writestr(f"{prefix}/Packages/vpm-manifest.json", '{"dependencies": {}}\n')
+            zf.writestr(f"{prefix}/Assets/Sample.txt", "ok\n")
+            zf.writestr(f"{prefix}/README.md", "ignored\n")
+        good_zip = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "KaihenFactory" / "default"
+            with (
+                mock.patch.object(urllib.request, "urlopen", return_value=io.BytesIO(good_zip)),
+                mock.patch.object(kaihen.subprocess, "run") as mock_run,
+            ):
+                kaihen.initialize_unity(unity)
+            mock_run.assert_not_called()
+            self.assertTrue((unity / "ProjectSettings" / "ProjectVersion.txt").is_file())
+            self.assertTrue((unity / "Packages" / "vpm-manifest.json").is_file())
+            self.assertTrue((unity / "Assets" / "Sample.txt").is_file())
+            self.assertFalse((unity / "README.md").exists())
+            meta = json.loads((unity / ".kaihenfactory" / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["template"], kaihen.TEMPLATE_REV)
+
+            # Traversal and symlink entries inside template archive must fail closed.
+            bad_trav = root / "trav.zip"
+            with zipfile.ZipFile(bad_trav, "w") as zf:
+                zf.writestr("root/Assets/../escape.txt", "nope")
+            with self.assertRaises(ValueError):
+                kaihen._extract_template_zip(bad_trav, root / "out_trav")
+
+            bad_link = root / "link.zip"
+            with zipfile.ZipFile(bad_link, "w") as zf:
+                zi = zipfile.ZipInfo("root/Assets/sym")
+                zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(zi, "target")
+            with self.assertRaises(ValueError):
+                kaihen._extract_template_zip(bad_link, root / "out_link")
+
+            # Silence unused StringIO warning if not needed.
+            _ = StringIO
+
+    def test_run_check_setup_preinit_when_booth_root_unset(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_ed = root / "Unity.exe"
+            fake_ed.write_text("stub", encoding="utf-8")
+            with (
+                mock.patch.object(kaihen, "ROOT", root),
+                mock.patch.object(kaihen, "_find_unity_executable", return_value=fake_ed),
+                mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True, "quest": False, "ios": False}),
+                mock.patch.object(kaihen.shutil, "which", return_value="C:/Tools/vrc-get.exe"),
+            ):
+                buf = StringIO()
+                with mock.patch.object(sys, "stdout", buf):
+                    ok = kaihen.run_check_setup_preinit()
+                self.assertFalse(ok)
+                payload = json.loads(buf.getvalue())
+                self.assertFalse(payload["workspace_initialized"])
+                self.assertFalse(payload["booth_root_configured"])
+                self.assertTrue(payload["vrc_get_available"])
+                self.assertEqual(payload["unity_editor"], str(fake_ed))
+                self.assertTrue(payload["platform_support"]["windows"])
+
+
 if __name__ == "__main__":
     unittest.main()

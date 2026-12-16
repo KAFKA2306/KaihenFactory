@@ -22,6 +22,9 @@ powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; foreach
 alias = ["default"]
 description = "KaihenFactoryの衣装選択画面を開く"
 run = "cargo run --release"
+run_windows = '''
+powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; $hasCargo = $null -ne (Get-Command cargo -ErrorAction SilentlyContinue); if (-not $hasCargo) { foreach ($cand in @('.\kaihenfactory.exe', '.\target\release\kaihenfactory.exe')) { if (Test-Path -LiteralPath $cand) { & $cand; exit $LASTEXITCODE } } }; cargo run --release; exit $LASTEXITCODE }"
+'''
 env = { KAIHEN_MISE_BIN = "{{ mise_bin }}" }
 
 [tasks.refresh-catalog]

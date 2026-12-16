@@ -132,7 +132,7 @@ current_prefabs as (
     where prefab_role <> 'utility'
 ),
 prefab_counts as (
-    select product_key, count(*) as selectable_prefab_count
+    select product_key, count(distinct (sha256, guid)) as selectable_prefab_count
     from current_prefabs
     group by product_key
 ),
@@ -180,11 +180,11 @@ last_avatar as (
 ),
 unique_prefabs as (
     select candidate.product_key,
-        first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256)) as binding
+        first(struct_pack(guid := candidate.guid, source := candidate.source, sha256 := candidate.sha256) order by candidate.source) as binding
     from current_prefabs as candidate
     where not exists (select 1 from packages bad
         where bad.product_key = candidate.product_key and bad.inspection_error is not null)
-    group by candidate.product_key having count(*) = 1
+    group by candidate.product_key having count(distinct (candidate.sha256, candidate.guid)) = 1
 ),
 ranked_avatar_prefabs as (
     select product_key,
