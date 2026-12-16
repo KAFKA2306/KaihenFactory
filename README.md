@@ -6,9 +6,11 @@
 
 コマンド入力・PowerShell・開発ツールの導入は **一切不要** です。購入後は `KaihenFactory-Setup.exe`（またはポータブル版 `kaihenfactory.exe`）をダブルクリックするだけで起動します。
 
+**ダウンロード：** [BOOTH の購入ライブラリ](https://booth.pm/library) から `KaihenFactory-Setup.exe` を取得してください。販売開始前は [販売準備状況](docs/release-readiness.md) をご覧ください。
+
 - 紹介プレビューを見る: [紹介動画 (MP4)](docs/media/kaihenfactory-intro.mp4)
 - 購入者サポート: [SUPPORT.md](SUPPORT.md) / 利用許諾: [TERMS.md](TERMS.md)・[EULA-ja.txt](installer/EULA-ja.txt)
-- 開発・ビルド・保守を行う方向け: [開発手順 (docs/development.md)](docs/development.md)
+- 開発・ビルド・保守を行う方向け: [開発手順](docs/development.md) / [最新版の検証用ビルド](https://github.com/KAFKA2306/KaihenFactory/actions/workflows/verify.yml?query=branch%3Amain+is%3Asuccess)（GitHub ログインが必要。各実行の Summary から取得。Releases の v0.1.0 は旧開発版）
 
 ![KaihenFactory 紹介プレビュー](docs/media/kaihenfactory-intro.webp)
 
