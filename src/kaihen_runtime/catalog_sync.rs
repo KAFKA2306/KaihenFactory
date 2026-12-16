@@ -1482,7 +1482,7 @@ pub fn refresh_locked(
     cached_public: Option<PublicInputs>,
 ) -> Result<PublicInputs, String> {
     let platform_support = check_platform_support_for_unity(root, unity);
-    println!("KAIHEN_PROGRESS: DB保存先を準備中: {}", db_dir.display());
+    println!("KAIHEN_PROGRESS: (1/5) 保存先の安全性を確認中...");
     let owner = safe_rel(db_dir, ".kaihenfactory-db.json")?;
     if owner.is_file() {
         if read_json(&owner)?
@@ -1529,7 +1529,7 @@ pub fn refresh_locked(
     if !no_links(&local) {
         return Err("Unsafe history root".into());
     }
-    println!("KAIHEN_PROGRESS: BOOTH資産・公開辞書を読み込み中");
+    println!("KAIHEN_PROGRESS: (2/5) BOOTHの購入商品と対応情報を読み込み中...");
 
     let extract_ndjson = |name: &str, rows: &[Value]| -> Result<String, String> {
         let path = safe_rel(&sources, &format!("{name}.ndjson"))?;
@@ -1606,7 +1606,7 @@ pub fn refresh_locked(
     let pub_inputs = match (cached_public, public_res) {
         (Some(p), _) => p,
         (None, Some(res)) => {
-            println!("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中");
+            println!("KAIHEN_PROGRESS: (3/5) 公開対応表と手持ち資産を照合中...");
             res?.0
         }
         (None, None) => unreachable!(),
@@ -1654,7 +1654,7 @@ pub fn refresh_locked(
         return Ok(pub_inputs);
     }
 
-    println!("KAIHEN_PROGRESS: dbtで商品・履歴・Vault文書を生成中");
+    println!("KAIHEN_PROGRESS: (4/5) 商品一覧と記録ノートを作成中...");
     let cfg = dbt_pipeline::PipelineConfig {
         data_root: db_dir.to_path_buf(),
         vrcatalogue_root: pub_inputs.dictionary.clone(),
@@ -1728,9 +1728,9 @@ pub fn refresh_locked(
     catalog.insert("database_stamp".into(), database_stamp(&db_path)?);
     let catalog_val = Value::Object(catalog);
 
-    println!("KAIHEN_PROGRESS: Obsidian Vaultへ書き込み中: {}", target.display());
+    println!("KAIHEN_PROGRESS: (5/5) 記録ノートを保存中...");
     vault(unity, target, &documents)?;
-    println!("KAIHEN_PROGRESS: GUIカタログを更新中");
+    println!("KAIHEN_PROGRESS: (5/5) アプリの一覧を更新中...");
     let catalog_bytes = serde_json::to_vec(&catalog_val).map_err(|e| e.to_string())?;
     write_atomic(&catalog_path, &catalog_bytes)?;
     write_download_queue(root, booth, data, &catalog_val)?;

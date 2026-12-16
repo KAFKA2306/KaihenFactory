@@ -4543,10 +4543,10 @@ def inspect_cau_playmode_settings(unity):
     warning = None
     if not reload_domain_disabled:
         warning = (
-            "CAU (Continuous Avatar Uploader) で PlayMode サムネイル撮影を行うには、"
-            "Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります "
+            "アップロード準備 (CAU) でサムネイル撮影を行うには、"
+            "Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります "
             f"(現在: m_EnterPlayModeOptionsEnabled={enabled_val}, m_EnterPlayModeOptions={options_val})。"
-            "check-setup --fix で安全に修復できます。"
+            "画面上部の「環境・詳細」にある「足りない準備を自動修復」ボタンで安全に修復できます。"
         )
     return {
         "editor_settings_found": True,

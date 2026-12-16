@@ -4111,6 +4111,292 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
     }))
 }
 
+pub struct RecoverAttemptOutcome {
+    pub blocked_by_unity: bool,
+    pub recovered_batch: bool,
+    pub mutated: bool,
+    pub clean_ok: bool,
+}
+
+fn attempt_logs_dir(unity: &Path, attempt: &Value) -> Result<PathBuf, String> {
+    let aid = validate_uuid_str(
+        attempt
+            .get("attempt_id")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )?;
+    safe_rel(unity, &format!(".kaihenfactory/logs/{aid}"))
+}
+
+fn record_attempt_problem(
+    root: &Path,
+    unity: &Path,
+    db_dir: &Path,
+    db: &Connection,
+    attempt: &Value,
+    kind: &str,
+    message: &str,
+    stage: Option<&str>,
+    mut details: Value,
+) -> Result<bool, String> {
+    let aid = validate_uuid_str(
+        attempt
+            .get("attempt_id")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )?;
+    let path = safe_rel(unity, &format!(".kaihenfactory/events/{aid}.json"))?;
+    if path.exists() {
+        return Ok(false);
+    }
+    let logs = attempt_logs_dir(unity, attempt)?;
+    let source = if safe_rel(&logs, "unity.log")?.is_file()
+        || safe_rel(&logs, "launcher.log")?.is_file()
+    {
+        Some(logs.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let effective_stage = stage
+        .or_else(|| attempt.get("stage").and_then(Value::as_str))
+        .unwrap_or("kaihen");
+    if details.get("condition_hash").is_none() {
+        let err_code = details.get("error_code").and_then(Value::as_str);
+        let tgt_guid = details.get("target_guid").and_then(Value::as_str);
+        let missing_guids: Vec<String> = details
+            .get("missing_guids")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dep_fn = |g: &str| db_lookup_dependencies(db, g);
+        let ch = compute_condition_hash(
+            root,
+            unity,
+            Some(db_dir),
+            Some(&dep_fn),
+            attempt["selection_id"].as_str().unwrap_or(""),
+            attempt["request_hash"].as_str().unwrap_or(""),
+            effective_stage,
+            err_code,
+            tgt_guid,
+            &missing_guids,
+        );
+        if let Some(obj) = details.as_object_mut() {
+            obj.insert("condition_hash".into(), json!(ch));
+        }
+    }
+    let mut ev = attempt.as_object().cloned().unwrap_or_default();
+    ev.insert("schema_version".into(), json!(1));
+    ev.insert("event_id".into(), attempt["attempt_id"].clone());
+    ev.insert("event_type".into(), json!(kind));
+    ev.insert("occurred_at".into(), json!(now_utc_iso()));
+    ev.insert("stage".into(), json!(effective_stage));
+    ev.insert("symptom".into(), json!(message));
+    ev.insert("source".into(), json!(source));
+    if let Some(dobj) = details.as_object() {
+        for (k, v) in dobj {
+            ev.insert(k.clone(), v.clone());
+        }
+    }
+    save_json(&path, &Value::Object(ev))?;
+    if let Some(src) = source {
+        eprintln!("診断ログの保存先: {src}");
+    }
+    Ok(true)
+}
+
+fn resolve_previous_attempt_issues(
+    unity: &Path,
+    db: &Connection,
+    attempt: &Value,
+    result_path: &Path,
+) -> Result<bool, String> {
+    let sid = attempt["selection_id"].as_str().unwrap_or("");
+    let rhash = attempt["request_hash"].as_str().unwrap_or("");
+    let aid = attempt["attempt_id"].as_str().unwrap_or("");
+    let issues = db_lookup_issues(db, sid, rhash)?;
+    let mut resolved = false;
+    let res_rel = posix_rel(result_path, unity)?;
+    for row_issue in issues {
+        let issue_id = row_issue.get("issue_id").and_then(Value::as_str).unwrap_or("");
+        let last_ev = row_issue.get("last_event_id").and_then(Value::as_str).unwrap_or("");
+        let ev_id = Uuid::new_v4().to_string();
+        let ev_payload = json!({
+            "schema_version": 1,
+            "event_id": ev_id,
+            "event_type": "resolution",
+            "occurred_at": now_utc_iso(),
+            "selection_id": sid,
+            "request_hash": rhash,
+            "issue_id": issue_id,
+            "occurrence_event_id": last_ev,
+            "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
+            "resolution_result": "success",
+            "source": "completed_batch",
+            "evidence": format!("{res_rel} / attempt {aid}"),
+        });
+        save_json(
+            &safe_rel(unity, &format!(".kaihenfactory/events/{ev_id}.json"))?,
+            &ev_payload,
+        )?;
+        resolved = true;
+    }
+    Ok(resolved)
+}
+
+pub fn recover_active_attempt(
+    root: &Path,
+    unity: &Path,
+    data: &Path,
+    db_dir: &Path,
+    db: &Connection,
+) -> Result<RecoverAttemptOutcome, String> {
+    let active = safe_rel(data, "active-attempt.json")?;
+    let response = safe_rel(data, "batch-result.json")?;
+    let mut outcome = RecoverAttemptOutcome {
+        blocked_by_unity: false,
+        recovered_batch: false,
+        mutated: false,
+        clean_ok: true,
+    };
+    if !active.exists() {
+        return Ok(outcome);
+    }
+    if unity.join("Temp/UnityLockfile").exists() {
+        eprintln!("blocked: close Unity before recovering the interrupted operation");
+        outcome.blocked_by_unity = true;
+        outcome.clean_ok = false;
+        return Ok(outcome);
+    }
+    println!("KAIHEN_PROGRESS: (1/2) 前回の中断状態を安全に確認・復元中...");
+    let old = read_json(&active)?;
+    let old_aid = old.get("attempt_id").and_then(Value::as_str).unwrap_or("");
+    let old_sid = validate_uuid_str(
+        old.get("selection_id").and_then(Value::as_str).unwrap_or(""),
+    )?;
+    let old_cp = checkpoint_dir(unity, old_aid)?;
+    let result = safe_rel(unity, &format!(".kaihenfactory/results/{old_sid}.json"))?;
+    if !result.exists() {
+        let recovered: Result<(), String> = (|| {
+            let req = read_json(&safe_rel(
+                unity,
+                &format!(".kaihenfactory/requests/{old_sid}.json"),
+            )?)?;
+            if req.get("decision").and_then(Value::as_str) != Some("accepted")
+                || Some(request_hash(&req)?.as_str()) != old.get("request_hash").and_then(Value::as_str)
+            {
+                return Err("Original selection changed".into());
+            }
+            let batch_res = completed_batch(unity, &response, &old)?;
+            save_json(&result, &batch_res)?;
+            outcome.mutated = true;
+            cleanup_checkpoint(&old_cp)?;
+            if resolve_previous_attempt_issues(unity, db, &old, &result)? {
+                outcome.mutated = true;
+            }
+            outcome.recovered_batch = true;
+            println!("recovered: {old_sid} CAU registered");
+            Ok(())
+        })();
+        if let Err(exc_msg) = recovered {
+            let old_logs = attempt_logs_dir(unity, &old)?;
+            let mut ref_end: Option<i128> = None;
+            for log_name in ["unity.log", "launcher.log"] {
+                let lf = safe_rel(&old_logs, log_name)?;
+                if lf.is_file() {
+                    if let Ok(m) = fs::metadata(&lf) {
+                        let mns = mtime_ns(&m);
+                        ref_end = Some(ref_end.map(|prev| prev.max(mns)).unwrap_or(mns));
+                    }
+                }
+            }
+            if old_cp.exists() {
+                match restore_checkpoint(unity, &old_cp, true, true, ref_end) {
+                    Ok(_) => {
+                        if record_attempt_problem(
+                            root,
+                            unity,
+                            db_dir,
+                            db,
+                            &old,
+                            "crash",
+                            &format!("Interrupted operation; incomplete changes restored from checkpoint: {exc_msg}"),
+                            None,
+                            json!({
+                                "error_code": "interrupted_attempt",
+                                "resume_condition": "中断前の未完了変更を復元しました。内容を確認してから「保存済みを実行」で再試行できます。",
+                            }),
+                        )? {
+                            outcome.mutated = true;
+                        }
+                    }
+                    Err(cp_exc) => {
+                        let cp_msg = cp_exc.to_string();
+                        let details = classify_runtime_error(
+                            old.get("stage").and_then(Value::as_str).unwrap_or("kaihen"),
+                            &cp_exc,
+                            &cp_msg,
+                        );
+                        if record_attempt_problem(
+                            root,
+                            unity,
+                            db_dir,
+                            db,
+                            &old,
+                            "crash",
+                            &format!("Interrupted operation stopped fail-closed; user modified target files: {cp_msg}"),
+                            None,
+                            details,
+                        )? {
+                            outcome.mutated = true;
+                        }
+                        let _ = fs::remove_file(&active);
+                        outcome.clean_ok = false;
+                        return Ok(outcome);
+                    }
+                }
+            } else if record_attempt_problem(
+                root,
+                unity,
+                db_dir,
+                db,
+                &old,
+                "crash",
+                &format!("Interrupted operation; preserve partial output: {exc_msg}"),
+                None,
+                json!({}),
+            )? {
+                outcome.mutated = true;
+            }
+        }
+    } else {
+        if read_json(&result)?.get("request_hash") != old.get("request_hash") {
+            if record_attempt_problem(
+                root,
+                unity,
+                db_dir,
+                db,
+                &old,
+                "crash",
+                "Recorded result does not match interrupted operation; preserve output",
+                None,
+                json!({}),
+            )? {
+                outcome.mutated = true;
+            }
+        }
+        cleanup_checkpoint(&old_cp)?;
+    }
+    let _ = fs::remove_file(&active);
+    println!("KAIHEN_SYNC_RESULT: 前回の中断状態を安全に復元しました。");
+    Ok(outcome)
+}
+
 pub fn run_create_avatar(
     root: &Path,
     booth: &Path,
@@ -4124,89 +4410,16 @@ pub fn run_create_avatar(
     let response = safe_rel(data, "batch-result.json")?;
     let mutated = std::cell::Cell::new(false);
 
-    let attempt_logs = |attempt: &Value| -> Result<PathBuf, String> {
-        let aid = validate_uuid_str(
-            attempt
-                .get("attempt_id")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        )?;
-        safe_rel(unity, &format!(".kaihenfactory/logs/{aid}"))
-    };
+    let attempt_logs = |attempt: &Value| attempt_logs_dir(unity, attempt);
 
     let problem = |attempt: &Value,
                        kind: &str,
                        message: &str,
                        stage: Option<&str>,
-                       mut details: Value|
+                       details: Value|
      -> Result<(), String> {
-        let aid = validate_uuid_str(
-            attempt
-                .get("attempt_id")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        )?;
-        let path = safe_rel(unity, &format!(".kaihenfactory/events/{aid}.json"))?;
-        if !path.exists() {
-            let logs = attempt_logs(attempt)?;
-            let source = if safe_rel(&logs, "unity.log")?.is_file()
-                || safe_rel(&logs, "launcher.log")?.is_file()
-            {
-                Some(logs.to_string_lossy().into_owned())
-            } else {
-                None
-            };
-            let effective_stage = stage
-                .or_else(|| attempt.get("stage").and_then(Value::as_str))
-                .unwrap_or("kaihen");
-            if details.get("condition_hash").is_none() {
-                let err_code = details.get("error_code").and_then(Value::as_str);
-                let tgt_guid = details.get("target_guid").and_then(Value::as_str);
-                let missing_guids: Vec<String> = details
-                    .get("missing_guids")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let dep_fn = |g: &str| db_lookup_dependencies(db, g);
-                let ch = compute_condition_hash(
-                    root,
-                    unity,
-                    Some(db_dir),
-                    Some(&dep_fn),
-                    attempt["selection_id"].as_str().unwrap_or(""),
-                    attempt["request_hash"].as_str().unwrap_or(""),
-                    effective_stage,
-                    err_code,
-                    tgt_guid,
-                    &missing_guids,
-                );
-                if let Some(obj) = details.as_object_mut() {
-                    obj.insert("condition_hash".into(), json!(ch));
-                }
-            }
-            let mut ev = attempt.as_object().cloned().unwrap_or_default();
-            ev.insert("schema_version".into(), json!(1));
-            ev.insert("event_id".into(), attempt["attempt_id"].clone());
-            ev.insert("event_type".into(), json!(kind));
-            ev.insert("occurred_at".into(), json!(now_utc_iso()));
-            ev.insert("stage".into(), json!(effective_stage));
-            ev.insert("symptom".into(), json!(message));
-            ev.insert("source".into(), json!(source));
-            if let Some(dobj) = details.as_object() {
-                for (k, v) in dobj {
-                    ev.insert(k.clone(), v.clone());
-                }
-            }
-            save_json(&path, &Value::Object(ev))?;
+        if record_attempt_problem(root, unity, db_dir, db, attempt, kind, message, stage, details)? {
             mutated.set(true);
-            if let Some(src) = source {
-                eprintln!("診断ログの保存先: {src}");
-            }
         }
         Ok(())
     };
@@ -4307,141 +4520,16 @@ pub fn run_create_avatar(
     };
 
     let resolve_previous = |attempt: &Value, result_path: &Path| -> Result<bool, String> {
-        let sid = attempt["selection_id"].as_str().unwrap_or("");
-        let rhash = attempt["request_hash"].as_str().unwrap_or("");
-        let aid = attempt["attempt_id"].as_str().unwrap_or("");
-        let issues = db_lookup_issues(db, sid, rhash)?;
-        let mut resolved = false;
-        let res_rel = posix_rel(result_path, unity)?;
-        for row_issue in issues {
-            let issue_id = row_issue.get("issue_id").and_then(Value::as_str).unwrap_or("");
-            let last_ev = row_issue.get("last_event_id").and_then(Value::as_str).unwrap_or("");
-            let ev_id = Uuid::new_v4().to_string();
-            let ev_payload = json!({
-                "schema_version": 1,
-                "event_id": ev_id,
-                "event_type": "resolution",
-                "occurred_at": now_utc_iso(),
-                "selection_id": sid,
-                "request_hash": rhash,
-                "issue_id": issue_id,
-                "occurrence_event_id": last_ev,
-                "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
-                "resolution_result": "success",
-                "source": "completed_batch",
-                "evidence": format!("{res_rel} / attempt {aid}"),
-            });
-            save_json(
-                &safe_rel(unity, &format!(".kaihenfactory/events/{ev_id}.json"))?,
-                &ev_payload,
-            )?;
-            resolved = true;
-        }
-        Ok(resolved)
+        resolve_previous_attempt_issues(unity, db, attempt, result_path)
     };
 
-    let mut changed = false;
-    if active.exists() {
-        if unity.join("Temp/UnityLockfile").exists() {
-            eprintln!("blocked: close Unity before recovering the interrupted operation");
-            return Ok((false, mutated.get()));
-        }
-        let old = read_json(&active)?;
-        let old_aid = old.get("attempt_id").and_then(Value::as_str).unwrap_or("");
-        let old_sid = validate_uuid_str(
-            old.get("selection_id").and_then(Value::as_str).unwrap_or(""),
-        )?;
-        let old_cp = checkpoint_dir(unity, old_aid)?;
-        let result = safe_rel(unity, &format!(".kaihenfactory/results/{old_sid}.json"))?;
-        if !result.exists() {
-            let recovered: Result<(), String> = (|| {
-                let req = read_json(&safe_rel(
-                    unity,
-                    &format!(".kaihenfactory/requests/{old_sid}.json"),
-                )?)?;
-                if req.get("decision").and_then(Value::as_str) != Some("accepted")
-                    || Some(request_hash(&req)?.as_str()) != old.get("request_hash").and_then(Value::as_str)
-                {
-                    return Err("Original selection changed".into());
-                }
-                let batch_res = completed_batch(unity, &response, &old)?;
-                save_json(&result, &batch_res)?;
-                mutated.set(true);
-                cleanup_checkpoint(&old_cp)?;
-                if resolve_previous(&old, &result)? {
-                    mutated.set(true);
-                }
-                changed = true;
-                println!("recovered: {old_sid} CAU registered");
-                Ok(())
-            })();
-            if let Err(exc_msg) = recovered {
-                let old_logs = attempt_logs(&old)?;
-                let mut ref_end: Option<i128> = None;
-                for log_name in ["unity.log", "launcher.log"] {
-                    let lf = safe_rel(&old_logs, log_name)?;
-                    if lf.is_file() {
-                        if let Ok(m) = fs::metadata(&lf) {
-                            let mns = mtime_ns(&m);
-                            ref_end = Some(ref_end.map(|prev| prev.max(mns)).unwrap_or(mns));
-                        }
-                    }
-                }
-                if old_cp.exists() {
-                    match restore_checkpoint(unity, &old_cp, true, true, ref_end) {
-                        Ok(_) => {
-                            problem(
-                                &old,
-                                "crash",
-                                &format!("Interrupted operation; incomplete changes restored from checkpoint: {exc_msg}"),
-                                None,
-                                json!({
-                                    "error_code": "interrupted_attempt",
-                                    "resume_condition": "中断前の未完了変更を復元しました。内容を確認してから「保存済みを再開」で再試行してください。",
-                                }),
-                            )?;
-                        }
-                        Err(cp_exc) => {
-                            let cp_msg = cp_exc.to_string();
-                            let details = classify_runtime_error(
-                                old.get("stage").and_then(Value::as_str).unwrap_or("kaihen"),
-                                &cp_exc,
-                                &cp_msg,
-                            );
-                            problem(
-                                &old,
-                                "crash",
-                                &format!("Interrupted operation stopped fail-closed; user modified target files: {cp_msg}"),
-                                None,
-                                details,
-                            )?;
-                            let _ = fs::remove_file(&active);
-                            return Ok((false, mutated.get()));
-                        }
-                    }
-                } else {
-                    problem(
-                        &old,
-                        "crash",
-                        &format!("Interrupted operation; preserve partial output: {exc_msg}"),
-                        None,
-                        json!({}),
-                    )?;
-                }
-            }
-        } else {
-            if read_json(&result)?.get("request_hash") != old.get("request_hash") {
-                problem(
-                    &old,
-                    "crash",
-                    "Recorded result does not match interrupted operation; preserve output",
-                    None,
-                    json!({}),
-                )?;
-            }
-            cleanup_checkpoint(&old_cp)?;
-        }
-        let _ = fs::remove_file(&active);
+    let rec = recover_active_attempt(root, unity, data, db_dir, db)?;
+    if rec.mutated {
+        mutated.set(true);
+    }
+    let mut changed = rec.recovered_batch;
+    if !rec.clean_ok {
+        return Ok((false, mutated.get()));
     }
 
     let requests = history_rows(&safe_rel(unity, ".kaihenfactory/requests")?, false)?;

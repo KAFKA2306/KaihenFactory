@@ -167,6 +167,7 @@ class ReleasePackagerAndWorkflowTests(unittest.TestCase):
                 metadata_json=meta_file,
             )
             self.assertFalse(summary["license_included"])
+            self.assertFalse(summary["eula_included"])
             self.assertTrue(Path(summary["portable_zip"]).is_file())
             sums = (out_no_lic / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
             for line in sums:
@@ -175,6 +176,24 @@ class ReleasePackagerAndWorkflowTests(unittest.TestCase):
                     hashlib.sha256((out_no_lic / fname).read_bytes()).hexdigest(),
                     digest,
                 )
+
+            # Simulate proprietary BOOTH distribution with installer/EULA-ja.txt (without root LICENSE)
+            (fake_repo / "installer").mkdir()
+            shutil.copy2(ROOT / "installer" / "EULA-ja.txt", fake_repo / "installer" / "EULA-ja.txt")
+            out_with_eula = tmp_path / "out_with_eula"
+            summary_eula = packager.build_release(
+                fake_repo,
+                exe_path=fake_exe,
+                out_dir=out_with_eula,
+                skip_installer=True,
+                metadata_json=meta_file,
+            )
+            self.assertFalse(summary_eula["license_included"])
+            self.assertTrue(summary_eula["eula_included"])
+            inv_eula = json.loads((out_with_eula / "release-inventory.json").read_text(encoding="utf-8"))
+            self.assertIn("EULA-ja.txt", inv_eula)
+            self.assertIn("THIRD_PARTY_LICENSES.txt", inv_eula)
+            self.assertNotIn("LICENSE", inv_eula)
 
             # Now simulate owner adding LICENSE
             (fake_repo / "LICENSE").write_text("MIT License\n", encoding="utf-8")
@@ -192,11 +211,17 @@ class ReleasePackagerAndWorkflowTests(unittest.TestCase):
 
     def test_nsis_installer_preserves_non_destructive_contract(self):
         nsi = (ROOT / "installer" / "KaihenFactory.nsi").read_text(encoding="utf-8")
+        eula = (ROOT / "installer" / "EULA-ja.txt").read_text(encoding="utf-8")
+        self.assertIn("BOOTH", eula)
+        self.assertIn("要確定", eula)
+        self.assertIn("KaihenFactoryData", eula)
+        self.assertFalse((ROOT / "LICENSE").exists(), "Do not add root LICENSE in repo")
         self.assertIn("RequestExecutionLevel user", nsi)
         self.assertIn("Unicode True", nsi)
         self.assertIn(r'InstallDir "$LOCALAPPDATA\Programs\KaihenFactory"', nsi)
         self.assertIn('!insertmacro MUI_LANGUAGE "Japanese"', nsi)
         self.assertIn('!insertmacro MUI_LANGUAGE "English"', nsi)
+        self.assertIn('EULA-ja.txt', nsi)
         self.assertIn(r'HKCU "${UNINSTALL_REG_KEY}"', nsi)
         self.assertIn('RMDir "$INSTDIR"', nsi)
         self.assertNotIn("RMDir /r", nsi)

@@ -144,6 +144,11 @@ def build_release(
     if has_license:
         shutil.copy2(root_license, stage_dir / "LICENSE")
 
+    eula_path = repo_root / "installer" / "EULA-ja.txt"
+    has_eula = eula_path.is_file()
+    if has_eula:
+        shutil.copy2(eula_path, stage_dir / "EULA-ja.txt")
+
     zip_name = f"KaihenFactory-{version}-windows-x64-portable.zip"
     zip_path = out_dir / zip_name
     inventory = build_deterministic_zip(stage_dir, zip_path)
@@ -184,6 +189,8 @@ def build_release(
         ]
         if has_license:
             cmd.append("/DHAVE_LICENSE")
+        if has_eula:
+            cmd.append("/DHAVE_EULA")
         cmd.append(str(nsi_path))
         proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0 or not installer_path.is_file():
@@ -194,6 +201,7 @@ def build_release(
     return {
         "version": version,
         "license_included": has_license,
+        "eula_included": has_eula,
         "portable_zip": str(zip_path),
         "portable_zip_sha256": sha256_file(zip_path),
         "installer_exe": str(installer_path) if not skip_installer else None,

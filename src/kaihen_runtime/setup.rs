@@ -55,6 +55,276 @@ pub fn hidden_command(bin: &str) -> Command {
     cmd
 }
 
+pub fn find_vrc_get_executable() -> Option<PathBuf> {
+    if let Some(p) = find_in_path("vrc-get") {
+        return Some(p);
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(if cfg!(windows) { "vrc-get.exe" } else { "vrc-get" }));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            candidates.push(local.join("Microsoft/WinGet/Links/vrc-get.exe"));
+            candidates.push(local.join("Programs/vrc-get/vrc-get.exe"));
+            let pkgs_dir = local.join("Microsoft/WinGet/Packages");
+            if let Ok(entries) = fs::read_dir(&pkgs_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if name.to_string_lossy().starts_with("anatawa12.vrc-get") {
+                        candidates.push(entry.path().join("vrc-get.exe"));
+                    }
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            candidates.push(home.join(".cargo/bin/vrc-get.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn install_vrc_get_via_winget() -> Result<PathBuf, String> {
+    if let Some(existing) = find_vrc_get_executable() {
+        return Ok(existing);
+    }
+    #[cfg(not(windows))]
+    {
+        return Err("vrc-get の自動導入は Windows 11 (winget) のみ対応しています。公式配布ページから vrc-get を導入してください。".into());
+    }
+    #[cfg(windows)]
+    {
+        let winget = find_in_path("winget").or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|l| PathBuf::from(l).join("Microsoft/WindowsApps/winget.exe"))
+                .filter(|p| p.is_file())
+        });
+        let Some(winget_bin) = winget else {
+            return Err("winget が見つかりません。公式ページ (https://github.com/vrc-get/vrc-get/releases) から vrc-get を導入してください。".into());
+        };
+        println!("KAIHEN_PROGRESS: (1/2) VPM管理ツール (vrc-get) を自動導入中...");
+        let out = Command::new(&winget_bin)
+            .args([
+                "install",
+                "--id",
+                "anatawa12.vrc-get",
+                "--exact",
+                "--source",
+                "winget",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+                "--no-upgrade",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("winget の起動に失敗しました: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let std = String::from_utf8_lossy(&out.stdout);
+            let detail = if !err.trim().is_empty() { err.trim() } else { std.trim() };
+            return Err(format!("vrc-get の自動導入に失敗しました: {detail}"));
+        }
+        println!("KAIHEN_PROGRESS: (2/2) 導入された vrc-get を確認中...");
+        find_vrc_get_executable().ok_or_else(|| {
+            "vrc-get の導入は完了しましたが実行ファイルが見つかりません。アプリを再起動して「再診断」を押してください。".to_owned()
+        })
+    }
+}
+
+pub fn find_unity_hub_executable() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let hub_info = appdata.join("UnityHub/hubInfo.json");
+            if let Ok(v) = read_json(&hub_info) {
+                if let Some(p) = v.get("executablePath").and_then(Value::as_str) {
+                    if !p.trim().is_empty() {
+                        candidates.push(PathBuf::from(p));
+                    }
+                }
+            }
+        }
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:/Program Files".to_owned());
+        candidates.push(PathBuf::from(pf).join("Unity Hub/Unity Hub.exe"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            candidates.push(local.join("Programs/Unity Hub/Unity Hub.exe"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/Applications/Unity Hub.app/Contents/MacOS/Unity Hub"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn unity_license_likely_active() -> bool {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let verify = appdata.join("UnityHub/licenseVerification.json");
+            if let Ok(v) = read_json(&verify) {
+                if v.get("lastVerifiedAt").is_some_and(|t| !t.is_null()) {
+                    return true;
+                }
+            }
+        }
+        let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:/ProgramData".to_owned());
+        if PathBuf::from(pd).join("Unity/Unity_lic.ulf").is_file() {
+            return true;
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            if local.join("Unity/Unity_lic.ulf").is_file() {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+pub fn open_unity_hub() -> Result<(), String> {
+    if let Some(exe) = find_unity_hub_executable() {
+        Command::new(&exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Unity Hub を起動できません: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let status = hidden_command("cmd")
+            .args(["/C", "start", "", "unityhub://"])
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| format!("Unity Hub を開けません: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+    Err("Unity Hub が見つかりません。「Unity Hub をダウンロード」から導入してください。".into())
+}
+
+pub fn find_booth_library_manager_executable() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            candidates.push(local.join("BOOTH Library Manager/booth_library_manager_client.exe"));
+            candidates.push(local.join("Programs/BOOTH Library Manager/BOOTH Library Manager.exe"));
+            candidates.push(local.join("Programs/booth-library-manager/BOOTH Library Manager.exe"));
+        }
+        return candidates.into_iter().find(|p| p.is_file());
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub fn open_booth_library_manager() -> Result<(), String> {
+    let Some(exe) = find_booth_library_manager_executable() else {
+        return Err("BOOTH Library Manager が見つかりません。公式サイトから導入してください。".into());
+    };
+    Command::new(&exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("BOOTH Library Manager を起動できません: {e}"))?;
+    Ok(())
+}
+
+fn dir_looks_like_booth_root(dir: &Path) -> bool {
+    if !dir.is_dir() || !no_links(dir) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten().take(64) {
+        let p = entry.path();
+        if p.is_dir() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with('b') && s.len() > 1 && s[1..].bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("unitypackage")) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn detect_booth_folder_candidates() -> Vec<PathBuf> {
+    let mut raw_candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let db_path = appdata.join("pm.booth.library-manager/data.db");
+            if db_path.is_file() && no_links(&db_path) {
+                if let Ok(db) = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                ) {
+                    if let Ok(val) = db.query_row(
+                        "select item_directory_path from preferences limit 1",
+                        [],
+                        |row| row.get::<_, rusqlite::types::Value>(0),
+                    ) {
+                        match val {
+                            rusqlite::types::Value::Text(s) => {
+                                let p = PathBuf::from(s.trim());
+                                if p.is_absolute() {
+                                    raw_candidates.push(p);
+                                }
+                            }
+                            rusqlite::types::Value::Blob(b) => {
+                                if let Ok(s) = std::str::from_utf8(&b) {
+                                    let p = PathBuf::from(s.trim_matches('\0').trim());
+                                    if p.is_absolute() {
+                                        raw_candidates.push(p);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            for rel in [
+                "Documents/BOOTH",
+                "Downloads/BOOTH",
+                "Desktop/BOOTH",
+                "BOOTH",
+                "Documents/BOOTH Library",
+                "Downloads/BOOTH Library",
+                "BOOTH_Items",
+            ] {
+                raw_candidates.push(home.join(rel));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for cand in raw_candidates {
+        if dir_looks_like_booth_root(&cand) && !out.iter().any(|existing: &PathBuf| existing == &cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
 pub fn find_in_path(bin: &str) -> Option<PathBuf> {
     let p = Path::new(bin);
     if p.components().count() > 1 {
@@ -170,19 +440,22 @@ pub fn vpm_missing(
 }
 
 pub fn vrc_get(unity: &Path, args: &[&str], check: bool) -> Result<(i32, String), String> {
-    let out = hidden_command("vrc-get")
+    let bin = find_vrc_get_executable().ok_or_else(|| {
+        "VPM管理ツール (vrc-get) が見つかりません。画面上部の「環境・詳細」にある「vrc-get を自動導入」または公式ページから導入してから「再診断」を押してください。".to_owned()
+    })?;
+    let mut cmd = Command::new(&bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
         .args(args)
         .current_dir(unity)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal"
-                    .to_owned()
-            } else {
-                format!("Failed to launch vrc-get: {e}")
-            }
-        })?;
+        .map_err(|e| format!("Failed to launch vrc-get: {e}"))?;
     let code = out.status.code().unwrap_or(-1);
     let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.stderr.is_empty() {
@@ -628,7 +901,7 @@ pub fn inspect_cau_playmode_settings(unity: &Path) -> Result<Value, String> {
         let en_disp = enabled_val.map_or_else(|| "None".to_owned(), |v| v.to_string());
         let opt_disp = options_val.map_or_else(|| "None".to_owned(), |v| v.to_string());
         Value::String(format!(
-            "CAU (Continuous Avatar Uploader) で PlayMode サムネイル撮影を行うには、Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります (現在: m_EnterPlayModeOptionsEnabled={en_disp}, m_EnterPlayModeOptions={opt_disp})。check-setup --fix で安全に修復できます。"
+            "アップロード準備 (CAU) でサムネイル撮影を行うには、Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります (現在: m_EnterPlayModeOptionsEnabled={en_disp}, m_EnterPlayModeOptions={opt_disp})。画面上部の「環境・詳細」にある「足りない準備を自動修復」ボタンで安全に修復できます。"
         ))
     };
     Ok(json!({
@@ -803,7 +1076,10 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         "vpm_ok": missing.is_empty(),
         "vpm_conditional": conditional_status,
         "vpm_excluded_dev": EXCLUDED_DEV_VPM_PACKAGES,
-        "vrc_get_available": find_in_path("vrc-get").is_some(),
+        "vrc_get_available": find_vrc_get_executable().is_some(),
+        "unity_hub_available": find_unity_hub_executable().is_some(),
+        "unity_license_likely_active": unity_license_likely_active(),
+        "booth_manager_available": find_booth_library_manager_executable().is_some(),
         "booth_root_configured": true,
         "workspace_initialized": true,
         "mochifitter_core_installed": mf_core,
@@ -841,7 +1117,7 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
             json!({ "windows": false, "quest": false, "ios": false }),
         ),
     };
-    let vrc_get_ok = find_in_path("vrc-get").is_some();
+    let vrc_get_ok = find_vrc_get_executable().is_some();
     let (_, conditional_expected) = vpm_package_specs(root)?;
     let mut cond_map = Map::new();
     for (pkg_id, ver) in conditional_expected {
@@ -867,6 +1143,9 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
         "vpm_conditional": cond_map,
         "vpm_excluded_dev": EXCLUDED_DEV_VPM_PACKAGES,
         "vrc_get_available": vrc_get_ok,
+        "unity_hub_available": find_unity_hub_executable().is_some(),
+        "unity_license_likely_active": unity_license_likely_active(),
+        "booth_manager_available": find_booth_library_manager_executable().is_some(),
         "booth_root_configured": booth_ok,
         "workspace_initialized": false,
         "mochifitter_core_installed": false,
