@@ -1,0 +1,3 @@
+[env]
+KAIHEN_MSVC_COMPAT_DIR = { value = "compat/msvc", relative = true }
+CXXFLAGS_x86_64_pc_windows_msvc = "/external:W0 /external:env:KAIHEN_MSVC_COMPAT_DIR /FIkaihen_duckdb_afunix_compat.h"

@@ -19,6 +19,11 @@
 !/uv.lock
 !/Cargo.toml
 !/Cargo.lock
+!/.cargo/
+!/.cargo/config.toml
+!/compat/
+!/compat/msvc/
+!/compat/msvc/kaihen_duckdb_afunix_compat.h
 !/dbt/
 !/dbt/dbt_project.yml
 !/dbt/profiles.yml
