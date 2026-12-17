@@ -3792,7 +3792,7 @@ fn db_lookup_dependencies(db: &Connection, guid: &str) -> Result<Vec<(String, St
         db,
         "select to_json(t)::varchar from (\
             select distinct pkg.source as source, pkg.sha256 as sha256 \
-            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(asset) \
+            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(a) \
             where asset.guid = ? and pkg.inspection_error is null \
             order by pkg.source, pkg.sha256\
          ) t",
@@ -3849,7 +3849,7 @@ fn db_lookup_existing_provenance(
         db,
         "select to_json(t)::varchar from (\
             select distinct pkg.source as source \
-            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(asset) \
+            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(a) \
             where a.guid = ? and lower(a.path) = lower(?) and pkg.inspection_error is null \
             order by pkg.source\
          ) t",
@@ -4028,7 +4028,7 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
         db,
         "select to_json(t)::varchar from (\
             select distinct a.path as path \
-            from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(asset) \
+            from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(a) \
             where p.product_key = ?\
          ) t",
         &[av_pk],
@@ -4078,7 +4078,7 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
                 db,
                 "select to_json(t)::varchar from (\
                     select distinct a.path as path \
-                    from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(asset) \
+                    from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(a) \
                     where p.product_key = ?\
                  ) t",
                 &[it_pk],

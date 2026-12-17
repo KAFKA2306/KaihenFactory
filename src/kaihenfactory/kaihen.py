@@ -6209,7 +6209,7 @@ def main(argv=None):
                         return db.execute("""
                             select distinct pkg.source, pkg.sha256
                             from main.mart_products p, unnest(p.packages) as t(pkg),
-                                 unnest(pkg.assets) as a(asset)
+                                 unnest(pkg.assets) as a(a)
                             where asset.guid = ? and pkg.inspection_error is null
                             order by pkg.source, pkg.sha256
                         """, [guid]).fetchall()
@@ -6232,7 +6232,7 @@ def main(argv=None):
                         pkg_rows = db.execute("""
                             select distinct pkg.source
                             from main.mart_products p, unnest(p.packages) as t(pkg),
-                                 unnest(pkg.assets) as a(asset)
+                                 unnest(pkg.assets) as a(a)
                             where a.guid = ? and lower(a.path) = lower(?)
                               and pkg.inspection_error is null
                             order by pkg.source
@@ -6325,7 +6325,7 @@ def main(argv=None):
                         av_pkg_assets = db.execute("""
                             select distinct a.path
                             from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
-                                 unnest(coalesce(pkg.assets, [])) as a(asset)
+                                 unnest(coalesce(pkg.assets, [])) as a(a)
                             where p.product_key = ?
                         """, [av_pk]).fetchall()
                         avatar_meta["asset_paths"] = [r[0] for r in av_pkg_assets if r and r[0]]
@@ -6352,7 +6352,7 @@ def main(argv=None):
                             it_pkg_assets = db.execute("""
                                 select distinct a.path
                                 from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
-                                     unnest(coalesce(pkg.assets, [])) as a(asset)
+                                     unnest(coalesce(pkg.assets, [])) as a(a)
                                 where p.product_key = ?
                             """, [it_pk]).fetchall()
                             meta = {
