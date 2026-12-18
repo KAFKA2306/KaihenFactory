@@ -3791,10 +3791,12 @@ fn db_lookup_dependencies(db: &Connection, guid: &str) -> Result<Vec<(String, St
     let rows = query_json_rows(
         db,
         "select to_json(t)::varchar from (\
-            select distinct pkg.source as source, pkg.sha256 as sha256 \
-            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(a) \
-            where asset.guid = ? and pkg.inspection_error is null \
-            order by pkg.source, pkg.sha256\
+            select distinct package_row.pkg.source as source, package_row.pkg.sha256 as sha256 \
+            from main.mart_products as product, \
+                 unnest(product.packages) as package_row(pkg), \
+                 unnest(package_row.pkg.assets) as asset_row(asset) \
+            where asset_row.asset.guid = ? and package_row.pkg.inspection_error is null \
+            order by package_row.pkg.source, package_row.pkg.sha256\
          ) t",
         &[guid],
     )?;
@@ -3848,10 +3850,14 @@ fn db_lookup_existing_provenance(
     let pkg_rows = query_json_rows(
         db,
         "select to_json(t)::varchar from (\
-            select distinct pkg.source as source \
-            from main.mart_products p, unnest(p.packages) as u(pkg), unnest(pkg.assets) as a(a) \
-            where a.guid = ? and lower(a.path) = lower(?) and pkg.inspection_error is null \
-            order by pkg.source\
+            select distinct package_row.pkg.source as source \
+            from main.mart_products as product, \
+                 unnest(product.packages) as package_row(pkg), \
+                 unnest(package_row.pkg.assets) as asset_row(asset) \
+            where asset_row.asset.guid = ? \
+              and lower(asset_row.asset.path) = lower(?) \
+              and package_row.pkg.inspection_error is null \
+            order by package_row.pkg.source\
          ) t",
         &[guid, existing_rel],
     )?;
@@ -3864,6 +3870,23 @@ fn db_lookup_existing_provenance(
     } else {
         Ok(Some(srcs.join(", ")))
     }
+}
+
+fn db_lookup_product_asset_paths(db: &Connection, product_key: &str) -> Result<Vec<String>, String> {
+    Ok(query_json_rows(
+        db,
+        "select to_json(t)::varchar from (\
+            select distinct asset_row.asset.path as path \
+            from main.mart_products as product, \
+                 unnest(coalesce(product.packages, [])) as package_row(pkg), \
+                 unnest(coalesce(package_row.pkg.assets, [])) as asset_row(asset) \
+            where product.product_key = ?\
+         ) t",
+        &[product_key],
+    )?
+    .into_iter()
+    .filter_map(|row| row.get("path").and_then(Value::as_str).map(str::to_owned))
+    .collect())
 }
 
 fn db_lookup_update(db: &Connection, row: &Value) -> Result<String, String> {
@@ -4024,21 +4047,7 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
         avatar_meta["blendshapes"] = av_row.get("blendshapes").cloned().unwrap_or_else(|| json!([]));
         avatar_meta["has_vrcfury"] = av_row.get("has_vrcfury").cloned().unwrap_or_else(|| json!(false));
     }
-    let av_pkg_assets = query_json_rows(
-        db,
-        "select to_json(t)::varchar from (\
-            select distinct a.path as path \
-            from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(a) \
-            where p.product_key = ?\
-         ) t",
-        &[av_pk],
-    )?;
-    avatar_meta["asset_paths"] = Value::Array(
-        av_pkg_assets
-            .into_iter()
-            .filter_map(|r| r.get("path").and_then(Value::as_str).map(|s| json!(s)))
-            .collect(),
-    );
+    avatar_meta["asset_paths"] = json!(db_lookup_product_asset_paths(db, av_pk)?);
 
     let mut items_meta = Vec::new();
     if let Some(items_list) = req_row.get("items").and_then(Value::as_array) {
@@ -4074,15 +4083,7 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
             )?
             .into_iter()
             .next();
-            let it_pkg_assets = query_json_rows(
-                db,
-                "select to_json(t)::varchar from (\
-                    select distinct a.path as path \
-                    from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), unnest(coalesce(pkg.assets, [])) as a(a) \
-                    where p.product_key = ?\
-                 ) t",
-                &[it_pk],
-            )?;
+            let it_pkg_assets = db_lookup_product_asset_paths(db, it_pk)?;
             let meta = json!({
                 "product_key": it_pk,
                 "prefab_guid": it_guid,
@@ -4099,7 +4100,7 @@ fn db_lookup_combination_context(db: &Connection, req_row: &Value) -> Result<Val
                 "renderer_nodes": pf_row.as_ref().and_then(|r| r.get("renderer_nodes")).cloned().unwrap_or_else(|| json!([])),
                 "blendshapes": pf_row.as_ref().and_then(|r| r.get("blendshapes")).cloned().unwrap_or_else(|| json!([])),
                 "has_vrcfury": pf_row.as_ref().and_then(|r| r.get("has_vrcfury")).and_then(Value::as_bool).unwrap_or(false),
-                "asset_paths": it_pkg_assets.into_iter().filter_map(|r| r.get("path").and_then(Value::as_str).map(|s| json!(s))).collect::<Vec<_>>(),
+                "asset_paths": it_pkg_assets,
             });
             items_meta.push(meta);
         }
@@ -5640,4 +5641,86 @@ pub fn run_propose(
         println!("generated: {written} proposal(s)");
     }
     Ok((written, public_inputs))
+}
+
+#[cfg(test)]
+mod duckdb_asset_alias_tests {
+    use super::*;
+
+    const TEST_GUID: &str = "11111111111111111111111111111111";
+    const TEST_PRODUCT_KEY: &str = "local:test-product";
+    const TEST_PACKAGE_SOURCE: &str = "test-booth-package";
+    const TEST_PACKAGE_SHA256: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TEST_ASSET_PATH: &str = "Assets/TestAvatar.prefab";
+
+    fn fixture_db() -> Connection {
+        let db = Connection::open_in_memory().expect("open in-memory DuckDB");
+        db.execute_batch(
+            "CREATE TABLE main.mart_products AS
+             SELECT
+                'local:test-product'::VARCHAR AS product_key,
+                [struct_pack(
+                    source := 'test-booth-package'::VARCHAR,
+                    sha256 := 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'::VARCHAR,
+                    inspection_error := NULL::VARCHAR,
+                    assets := [struct_pack(
+                        guid := '11111111111111111111111111111111'::VARCHAR,
+                        path := 'Assets/TestAvatar.prefab'::VARCHAR
+                    )]
+                )] AS packages;
+             CREATE TABLE main.mart_assets (
+                asset_guid VARCHAR,
+                provenance_summary VARCHAR
+             );",
+        )
+        .expect("create nested package and empty provenance fixtures");
+        db
+    }
+
+    #[test]
+    fn nested_package_guid_and_path_queries_use_explicit_unnest_aliases() {
+        let db = fixture_db();
+
+        let stale_guid_alias = query_json_rows(
+            &db,
+            "select to_json(t)::varchar from (\
+                select distinct pkg.source as source, pkg.sha256 as sha256 \
+                from main.mart_products p, unnest(p.packages) as u(pkg), \
+                     unnest(pkg.assets) as a(a) \
+                where asset.guid = ?\
+             ) t",
+            &[TEST_GUID],
+        )
+        .expect_err("the candidate's undeclared asset alias must fail");
+        assert!(stale_guid_alias.contains("Binder Error"), "{stale_guid_alias}");
+
+        assert_eq!(
+            db_lookup_dependencies(&db, TEST_GUID).expect("lookup nested asset GUID"),
+            vec![(TEST_PACKAGE_SOURCE.to_owned(), TEST_PACKAGE_SHA256.to_owned())]
+        );
+
+        let stale_path_alias = query_json_rows(
+            &db,
+            "select to_json(t)::varchar from (\
+                select distinct a.path as path \
+                from main.mart_products p, unnest(coalesce(p.packages, [])) as u(pkg), \
+                     unnest(coalesce(pkg.assets, [])) as a(asset) \
+                where p.product_key = ?\
+             ) t",
+            &[TEST_PRODUCT_KEY],
+        )
+        .expect_err("the prior product path alias must fail");
+        assert!(stale_path_alias.contains("Binder Error"), "{stale_path_alias}");
+
+        assert_eq!(
+            db_lookup_existing_provenance(&db, TEST_GUID, TEST_ASSET_PATH)
+                .expect("match provenance by nested GUID and path"),
+            Some(TEST_PACKAGE_SOURCE.to_owned())
+        );
+        assert_eq!(
+            db_lookup_product_asset_paths(&db, TEST_PRODUCT_KEY)
+                .expect("extract nested product asset paths"),
+            vec![TEST_ASSET_PATH.to_owned()]
+        );
+    }
 }

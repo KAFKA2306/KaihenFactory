@@ -40,10 +40,10 @@ owned_products as (
 mochifitter_core_owned as (
     select count(*) > 0 as core_owned
     from {{ ref('stg_booth__products') }} p
-    cross join unnest(coalesce(p.packages, [])) as t(pkg)
-    cross join unnest(coalesce(pkg.assets, [])) as a(asset)
+    cross join unnest(coalesce(p.packages, [])) as package_row(pkg)
+    cross join unnest(coalesce(package_row.pkg.assets, [])) as asset_row(asset)
     where p.saved is true
-      and lower(coalesce(asset.path, '')) like 'assets/outfitretargetingsystem/%outfitretargetingsystem.dll'
+      and lower(coalesce(asset_row.asset.path, '')) like 'assets/outfitretargetingsystem/%outfitretargetingsystem.dll'
 ),
 local_asset_files as materialized (
     select distinct lower(asset_path) as asset_path_low

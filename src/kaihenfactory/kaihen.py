@@ -35,6 +35,49 @@ ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("BOOTH_ROOT", "UNITY_PROJECT_ROOT")
 
 
+def _db_lookup_dependencies(db, guid):
+    return db.execute("""
+        select distinct package_row.pkg.source, package_row.pkg.sha256
+        from main.mart_products as product
+        cross join unnest(product.packages) as package_row(pkg)
+        cross join unnest(package_row.pkg.assets) as asset_row(asset)
+        where asset_row.asset.guid = ?
+          and package_row.pkg.inspection_error is null
+        order by package_row.pkg.source, package_row.pkg.sha256
+    """, [guid]).fetchall()
+
+
+def _db_lookup_existing_provenance(db, guid, existing_rel):
+    rows = db.execute("""
+        select provenance_summary
+        from main.mart_assets
+        where asset_guid = ?
+    """, [guid]).fetchall()
+    if rows and rows[0][0]:
+        return rows[0][0]
+    pkg_rows = db.execute("""
+        select distinct package_row.pkg.source
+        from main.mart_products as product
+        cross join unnest(product.packages) as package_row(pkg)
+        cross join unnest(package_row.pkg.assets) as asset_row(asset)
+        where asset_row.asset.guid = ?
+          and lower(asset_row.asset.path) = lower(?)
+          and package_row.pkg.inspection_error is null
+        order by package_row.pkg.source
+    """, [guid, existing_rel]).fetchall()
+    return ", ".join(row[0] for row in pkg_rows) if pkg_rows else None
+
+
+def _db_lookup_product_asset_paths(db, product_key):
+    return [row[0] for row in db.execute("""
+        select distinct asset_row.asset.path
+        from main.mart_products as product
+        cross join unnest(coalesce(product.packages, [])) as package_row(pkg)
+        cross join unnest(coalesce(package_row.pkg.assets, [])) as asset_row(asset)
+        where product.product_key = ?
+    """, [product_key]).fetchall()]
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -6206,13 +6249,7 @@ def main(argv=None):
                 # Match the default connection configuration used during refresh; this scope runs SELECTs only.
                 with closing(duckdb.connect(str(safe(db_dir, "kaihen.duckdb")))) as db:
                     def lookup_dependencies(guid):
-                        return db.execute("""
-                            select distinct pkg.source, pkg.sha256
-                            from main.mart_products p, unnest(p.packages) as t(pkg),
-                                 unnest(pkg.assets) as a(a)
-                            where asset.guid = ? and pkg.inspection_error is null
-                            order by pkg.source, pkg.sha256
-                        """, [guid]).fetchall()
+                        return _db_lookup_dependencies(db, guid)
                     def lookup_issues(selection_id, request_hash):
                         return db.execute("""
                             select i.issue_id, i.last_event_id, i.stage, i.error_code,
@@ -6222,22 +6259,7 @@ def main(argv=None):
                               and i.selection_id = ? and i.request_hash = ?
                         """, [selection_id, request_hash]).fetchall()
                     def lookup_existing_provenance(guid, existing_rel):
-                        rows = db.execute("""
-                            select provenance_summary
-                            from main.mart_assets
-                            where asset_guid = ?
-                        """, [guid]).fetchall()
-                        if rows and rows[0][0]:
-                            return rows[0][0]
-                        pkg_rows = db.execute("""
-                            select distinct pkg.source
-                            from main.mart_products p, unnest(p.packages) as t(pkg),
-                                 unnest(pkg.assets) as a(a)
-                            where a.guid = ? and lower(a.path) = lower(?)
-                              and pkg.inspection_error is null
-                            order by pkg.source
-                        """, [guid, existing_rel]).fetchall()
-                        return ", ".join(r[0] for r in pkg_rows) if pkg_rows else None
+                        return _db_lookup_existing_provenance(db, guid, existing_rel)
                     def lookup_update(row):
                         target = row.get("update_from_selection_id")
                         if not isinstance(target, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", target):
@@ -6322,13 +6344,8 @@ def main(argv=None):
                             avatar_meta["renderer_nodes"] = list(av_row[2] or ())
                             avatar_meta["blendshapes"] = list(av_row[3] or ())
                             avatar_meta["has_vrcfury"] = bool(av_row[4])
-                        av_pkg_assets = db.execute("""
-                            select distinct a.path
-                            from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
-                                 unnest(coalesce(pkg.assets, [])) as a(a)
-                            where p.product_key = ?
-                        """, [av_pk]).fetchall()
-                        avatar_meta["asset_paths"] = [r[0] for r in av_pkg_assets if r and r[0]]
+                        av_pkg_assets = _db_lookup_product_asset_paths(db, av_pk)
+                        avatar_meta["asset_paths"] = [path for path in av_pkg_assets if path]
 
                         items_meta = []
                         for it in items_list:
@@ -6349,12 +6366,7 @@ def main(argv=None):
                                 order by inspected desc, len(coalesce(renderer_nodes, [])) desc
                                 limit 1
                             """, [it_guid]).fetchone()
-                            it_pkg_assets = db.execute("""
-                                select distinct a.path
-                                from main.mart_products p, unnest(coalesce(p.packages, [])) as t(pkg),
-                                     unnest(coalesce(pkg.assets, [])) as a(a)
-                                where p.product_key = ?
-                            """, [it_pk]).fetchall()
+                            it_pkg_assets = _db_lookup_product_asset_paths(db, it_pk)
                             meta = {
                                 "product_key": it_pk,
                                 "prefab_guid": it_guid,
@@ -6371,7 +6383,7 @@ def main(argv=None):
                                 "renderer_nodes": list(pf_row[5] or ()) if pf_row else [],
                                 "blendshapes": list(pf_row[6] or ()) if pf_row else [],
                                 "has_vrcfury": bool(pf_row[7]) if pf_row else False,
-                                "asset_paths": [r[0] for r in it_pkg_assets if r and r[0]],
+                                "asset_paths": [path for path in it_pkg_assets if path],
                             }
                             items_meta.append(meta)
                         return {
