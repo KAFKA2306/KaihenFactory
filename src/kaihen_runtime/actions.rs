@@ -4129,6 +4129,12 @@ fn attempt_logs_dir(unity: &Path, attempt: &Value) -> Result<PathBuf, String> {
     safe_rel(unity, &format!(".kaihenfactory/logs/{aid}"))
 }
 
+fn create_attempt_logs_dir(unity: &Path, attempt: &Value) -> Result<PathBuf, String> {
+    let logs = attempt_logs_dir(unity, attempt)?;
+    fs::create_dir_all(&logs).map_err(|e| format!("Failed to create log dir: {e}"))?;
+    Ok(logs)
+}
+
 fn record_attempt_problem(
     root: &Path,
     unity: &Path,
@@ -4410,8 +4416,6 @@ pub fn run_create_avatar(
     let active = safe_rel(data, "active-attempt.json")?;
     let response = safe_rel(data, "batch-result.json")?;
     let mutated = std::cell::Cell::new(false);
-
-    let attempt_logs = |attempt: &Value| attempt_logs_dir(unity, attempt);
 
     let problem = |attempt: &Value,
                        kind: &str,
@@ -4977,8 +4981,7 @@ pub fn run_create_avatar(
             }
             create_checkpoint(unity, &cp_dir, &attempt, "unity_output", &unity_targets)?;
 
-            let logs = attempt_logs(&attempt)?;
-            fs::create_dir(&logs).map_err(|e| format!("Failed to create log dir: {e}"))?;
+            let logs = create_attempt_logs_dir(unity, &attempt)?;
             let ulog = safe_rel(&logs, "unity.log")?;
             let llog = safe_rel(&logs, "launcher.log")?;
             unity_log = Some(ulog.clone());
@@ -5722,5 +5725,23 @@ mod duckdb_asset_alias_tests {
                 .expect("extract nested product asset paths"),
             vec![TEST_ASSET_PATH.to_owned()]
         );
+    }
+
+    #[test]
+    fn attempt_logs_dir_creates_missing_parent_directories_and_is_idempotent() {
+        let temp = tempfile::tempdir().expect("create temporary workspace");
+        let unity = temp.path().join("UnityProject");
+        fs::create_dir(&unity).expect("create Unity project root");
+        let attempt = json!({
+            "attempt_id": "12345678-1234-1234-1234-123456789abc"
+        });
+
+        let logs = create_attempt_logs_dir(&unity, &attempt).expect("create attempt logs");
+        assert!(logs.is_dir(), "attempt log directory should exist");
+        assert!(logs.starts_with(unity.join(".kaihenfactory").join("logs")));
+
+        let retry_logs = create_attempt_logs_dir(&unity, &attempt)
+            .expect("retry should reuse attempt log directory");
+        assert_eq!(retry_logs, logs);
     }
 }
