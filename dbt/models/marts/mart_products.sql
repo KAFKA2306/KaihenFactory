@@ -150,8 +150,8 @@ mochifitter_data_products as (
     where coalesce(pc.selectable_prefab_count, 0) = 0
       and (
           exists (
-              select 1 from unnest(coalesce(pkg.assets, [])) as a(asset)
-              where starts_with(lower(coalesce(asset.path, '')), 'assets/outfitretargetingsystem/')
+              select 1 from unnest(coalesce(pkg.assets, [])) as asset_row(asset)
+              where starts_with(lower(coalesce(asset_row.asset.path, '')), 'assets/outfitretargetingsystem/')
           )
           or lower(coalesce(p.name, '')) like '%もちふぃった%'
           or lower(coalesce(p.name, '')) like '%mochifitter%'

@@ -17,16 +17,16 @@ booth_package_assets as (
         p.product_key,
         p.product_id,
         coalesce(nullif(p.name, ''), p.product_key) as product_name,
-        pkg.package_path,
-        pkg.source as package_source,
-        pkg.sha256 as package_sha256,
-        a.guid as asset_guid,
-        a.path as booth_asset_path
+        package_row.pkg.package_path,
+        package_row.pkg.source as package_source,
+        package_row.pkg.sha256 as package_sha256,
+        asset_row.asset.guid as asset_guid,
+        asset_row.asset.path as booth_asset_path
     from {{ ref('stg_booth__products') }} p,
-         unnest(coalesce(p.packages, [])) as pkg_t(pkg),
-         unnest(coalesce(pkg.assets, [])) as asset_t(a)
+         unnest(coalesce(p.packages, [])) as package_row(pkg),
+         unnest(coalesce(package_row.pkg.assets, [])) as asset_row(asset)
     where starts_with(p.product_key, 'local:')
-      and pkg.inspection_error is null
+      and package_row.pkg.inspection_error is null
 ),
 distinct_booth_guids as (
     select distinct asset_guid
