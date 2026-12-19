@@ -152,6 +152,18 @@ namespace KaihenFactory {
             if (string.IsNullOrEmpty(AssetDatabase.CreateFolder(parent, Path.GetFileName(path))))
                 throw new IOException("Cannot create output folder");
         }
+        static void RollbackCreatedAssets(List<string> createdAssets) {
+            if (createdAssets == null || createdAssets.Count == 0) return;
+            // Item 236: delete dependents before the assets they reference. The
+            // saved Variant references the generated Face Emo prefab/project
+            // assets, and createdAssets tracks those dependencies first. Removing
+            // the Variant first prevents Unity from reimporting it against a
+            // deleted nested prefab and logging a spurious
+            // "Missing Nested Prefab Asset: FaceEmoPrefab" warning on rollback.
+            foreach (var assetPath in KaihenAssetRollback.DeletionOrder(createdAssets))
+                AssetDatabase.DeleteAsset(assetPath);
+            AssetDatabase.SaveAssets();
+        }
         [Serializable] sealed class UploadEvent {
             public DependencyFile[] dependencies;
             public int schema_version = 1;
@@ -1184,6 +1196,13 @@ namespace KaihenFactory {
                 prefabFolder.StartsWith("Assets/Suzuryg/FaceEmo/Prefabs/", StringComparison.Ordinal) &&
                 !createdAssets.Contains(prefabFolder))
                 createdAssets.Add(prefabFolder);
+            // Keep rollback deletion dependency-safe: FaceEmoProject references
+            // the generated prefab/folder, so record the project folder after
+            // those dependencies. Reverse-order cleanup then deletes the saved
+            // Variant, then FaceEmoProject, then FaceEmoPrefab, then generated
+            // FX/menu assets.
+            createdAssets.Remove(projectFolder);
+            createdAssets.Add(projectFolder);
 
             var rootObject = root.transform.Find("FaceEmoPrefab")?.gameObject;
             if (rootObject == null ||
@@ -3204,6 +3223,9 @@ namespace KaihenFactory {
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
+                // Track the saved Variant immediately so every failure below
+                // rolls it back before its generated Face Emo dependencies.
+                createdAssets.Add(output);
                 // Item 234 (BUG3): align the auto-created Face Emo project asset with
                 // the saved Variant root name used by FaceEmoBackupper.RestorePath.
                 // Existing/user Face Emo assets are never modified here.
@@ -3216,7 +3238,6 @@ namespace KaihenFactory {
                     EditorUtility.SetDirty(faceEmoAutoSetup.Launcher.AV3Setting);
                     if (faceEmoAutoSetup.Project != null) EditorUtility.SetDirty(faceEmoAutoSetup.Project);
                 }
-                createdAssets.Add(output);
                 AssetDatabase.SaveAssets();
 
                 RenderMultiAnglePreviews(
@@ -3374,8 +3395,7 @@ namespace KaihenFactory {
                 WriteReceipt(Path.Combine(data, "batch-result.json"), result);
             } finally {
                 if (!savedOk) {
-                    foreach (var assetPath in createdAssets) AssetDatabase.DeleteAsset(assetPath);
-                    if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
+                    RollbackCreatedAssets(createdAssets);
                 }
                 UnityEngine.Object.DestroyImmediate(instance);
             }
@@ -3650,8 +3670,7 @@ namespace KaihenFactory {
                 } catch (Exception ex) {
                     EditorApplication.update -= poller;
                     Debug.LogException(ex);
-                    foreach (var assetPath in createdAssets) AssetDatabase.DeleteAsset(assetPath);
-                    if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
+                    RollbackCreatedAssets(createdAssets);
                     if (Application.isBatchMode) EditorApplication.Exit(1);
                 }
             };
