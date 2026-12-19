@@ -1090,12 +1090,17 @@ namespace KaihenFactory {
             AssetDatabase.AddObjectToAsset(asset, container);
         }
 
+        sealed class FaceEmoAutoSetup {
+            public FaceEmoLauncherComponent Launcher;
+            public FaceEmoProject Project;
+        }
+
         // FaceEmo is part of the core contract. Install its launcher, menu repository,
         // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
-        static void EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+        static FaceEmoAutoSetup EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
             if (HasExistingFaceEmoSetup(root)) {
                 Debug.Log("KaihenFactory: Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.");
-                return;
+                return null;
             }
             var descriptor = Components(root, DescriptorType)
                 .FirstOrDefault(c => c != null && c.gameObject == root) as MonoBehaviour;
@@ -1187,6 +1192,7 @@ namespace KaihenFactory {
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarParameters>() == null)
                 throw new InvalidOperationException("FaceEmo generated components are incomplete");
             AssetDatabase.SaveAssets();
+            return new FaceEmoAutoSetup { Launcher = launcher, Project = project };
         }
 
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
@@ -3163,7 +3169,7 @@ namespace KaihenFactory {
                     autoCombinationAdjustments, warnings);
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
                 ApplyStandardAdjustments(instance, job);
-                EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
+                var faceEmoAutoSetup = EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
                 PrepareQuestAndIosSettings(instance, job, warnings);
                 ValidateRigAndGimmicks(instance, job, attachedOutfits.ToArray(), warnings, validationErrors,
                     out var maxPosDelta, out var maxRotDelta);
@@ -3175,6 +3181,18 @@ namespace KaihenFactory {
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
+                // Item 234 (BUG3): align the auto-created Face Emo project asset with
+                // the saved Variant root name used by FaceEmoBackupper.RestorePath.
+                // Existing/user Face Emo assets are never modified here.
+                if (faceEmoAutoSetup != null && faceEmoAutoSetup.Launcher != null &&
+                    faceEmoAutoSetup.Launcher.AV3Setting != null) {
+                    var savedRootName = string.IsNullOrEmpty(saved.name)
+                        ? Path.GetFileNameWithoutExtension(output)
+                        : saved.name;
+                    faceEmoAutoSetup.Launcher.AV3Setting.TargetAvatarPath = "/" + savedRootName;
+                    EditorUtility.SetDirty(faceEmoAutoSetup.Launcher.AV3Setting);
+                    if (faceEmoAutoSetup.Project != null) EditorUtility.SetDirty(faceEmoAutoSetup.Project);
+                }
                 createdAssets.Add(output);
                 AssetDatabase.SaveAssets();
 
@@ -3264,6 +3282,9 @@ namespace KaihenFactory {
                     AvatarPrefab = output,
                     SelectionId = job.selection_id,
                     ResultJson = Path.Combine(data, "batch-result.json"),
+                    // Item 234/235 integration extensions (kit default flags stay off).
+                    ValidateTargetAvatarPath = true,
+                    DistinguishDefaultShell = true,
                 });
                 string precheckPassSummary = "";
                 if (precheck.ExitCode != 0) {
