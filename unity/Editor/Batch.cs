@@ -2859,17 +2859,34 @@ namespace KaihenFactory {
             }
 
             var errorShaders = new List<string>();
+            var ignoredNonRenderingMaterials = new List<string>();
             var nullBoneRenderers = new List<string>();
             var activeRenderers = instance.GetComponentsInChildren<Renderer>(true)
                 .Where(r => IsRenderableMesh(r, requireActive: true)).ToArray();
-            foreach (var r in activeRenderers) {
+            foreach (var r in instance.GetComponentsInChildren<Renderer>(true)) {
+                if (r == null || !r.gameObject.activeInHierarchy || !r.enabled) continue;
+                if (IsHelperRenderer(r)) continue;
                 var rel = NormalizeNodePath(r.transform, instance.transform);
                 var mats = r.sharedMaterials;
-                if (mats == null || mats.Length == 0 || mats.Any(m => m == null || m.shader == null ||
-                    m.shader.name == "Hidden/InternalErrorShader")) {
+                var hasNullMaterialSlot = mats == null || mats.Length == 0 || mats.Any(m => m == null);
+                var hasInvalidShader = mats != null && mats.Any(m => m != null &&
+                    (m.shader == null || m.shader.name == "Hidden/InternalErrorShader"));
+                var isRenderableMesh = IsRenderableMesh(r, requireActive: true);
+                var isParticleLike = r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer;
+                var scale = r.transform.lossyScale;
+                var verdict = KaihenVisualQa.ClassifyMaterialIssue(
+                    activeAndEnabled: true,
+                    renderableMeshRenderer: isRenderableMesh,
+                    particleLikeRenderer: isParticleLike,
+                    zeroScale: KaihenVisualQa.IsEffectivelyZeroScale(scale.x, scale.y, scale.z),
+                    hasNullMaterialSlot: hasNullMaterialSlot,
+                    hasInvalidShader: hasInvalidShader);
+                if (verdict == KaihenVisualQa.MaterialIssueVerdict.Critical) {
                     errorShaders.Add(rel);
+                } else if (verdict == KaihenVisualQa.MaterialIssueVerdict.IgnoredNonRendering) {
+                    ignoredNonRenderingMaterials.Add(rel);
                 }
-                if (r is SkinnedMeshRenderer smr && HasBrokenSkinBones(smr)) {
+                if (isRenderableMesh && r is SkinnedMeshRenderer smr && HasBrokenSkinBones(smr)) {
                     nullBoneRenderers.Add(rel);
                 }
             }
@@ -2882,6 +2899,12 @@ namespace KaihenFactory {
                     "MissingマテリアルまたはError Shaderが検出されました: " +
                     (errorShaders.Count > 0 ? string.Join(", ", errorShaders.Take(5)) : $"magenta={qaMetrics.max_magenta_ratio:P1}"),
                     $"renderers={errorShaders.Count};magenta={qaMetrics.max_magenta_ratio:F4}");
+            }
+            if (ignoredNonRenderingMaterials.Count > 0) {
+                AddCheck("non_rendering_material_ignored", "info",
+                    "描画に寄与しない補助レンダラーの未設定マテリアルを重大エラーから除外しました: " +
+                    string.Join(", ", ignoredNonRenderingMaterials.Take(5)),
+                    $"renderers={ignoredNonRenderingMaterials.Count}");
             }
             if (nullBoneRenderers.Count > 0) {
                 AddCheck("unbound_or_missing_bones", "critical",
