@@ -5,6 +5,16 @@
 // The checker is intentionally free of UnityEngine/UnityEditor dependencies so
 // the same source compiles both inside Unity Batchmode and in standalone tests.
 //
+// KaihenFactory integration extensions (both default off so the kit CLI behavior
+// remains byte-for-byte equivalent unless explicitly requested):
+//   --validate-target-avatar-path : Item 234 (BUG3) requires AV3Setting.TargetAvatarPath
+//                                   to match "/" + saved variant root name.
+//   --distinguish-default-shell   : Item 235 (BUG4) lets the empty default Face Emo
+//                                   shell pass with a warning, while blocking
+//                                   user-configured Unregistered-only or animation-less
+//                                   Registered expressions.
+// The kit original is never modified; the differences are isolated here.
+//
 // Exit codes: 0 = no blocking findings (warnings allowed), 1 = blocking findings,
 // 2 = usage / project / artifact discovery error.
 using System;
@@ -24,6 +34,8 @@ namespace KaihenFactory {
         public string ResultJson = "";
         public List<string> ExpectExpressions = new List<string>();
         public bool RequireRegistered;
+        public bool ValidateTargetAvatarPath;
+        public bool DistinguishDefaultShell;
         public bool EmitJson;
     }
 
@@ -902,6 +914,69 @@ namespace KaihenFactory {
             return info;
         }
 
+        static string ResolveExplicitRootGameObjectId(UnityProject project, string relPath) {
+            if (string.IsNullOrEmpty(relPath) || !project.Exists(relPath)) return "";
+            var docs = project.Docs(relPath);
+            foreach (var d in docs) {
+                if (d.TypeName != "Transform") continue;
+                var father = ParseRef(FieldScalar(d.Lines, "m_Father", 2));
+                var go = ParseRef(FieldScalar(d.Lines, "m_GameObject", 2));
+                if ((father == null || father.FileId == "" || father.FileId == "0") && go != null && go.FileId != "0") return go.FileId;
+            }
+            return "";
+        }
+
+        // Resolves the saved prefab/variant root GameObject name without Unity.
+        // Root PrefabInstances apply an m_Name modification override; otherwise the
+        // source prefab chain is walked until an explicit root GameObject is found.
+        static string ResolvePrefabRootName(UnityProject project, string relPath, int maxDepth = 32) {
+            var seen = new HashSet<string>();
+            var current = relPath ?? "";
+            for (var depth = 0; depth < maxDepth && !string.IsNullOrEmpty(current) && !seen.Contains(current); depth++) {
+                if (!project.Exists(current)) return "";
+                seen.Add(current);
+                var rootRecords = project.PrefabInstanceRecords(current).Where(r => r.Root).ToList();
+                if (rootRecords.Count > 0) {
+                    var record = rootRecords[0];
+                    var source = project.ResolveGuid(record.Ref.Guid);
+                    Doc rootDoc = null;
+                    foreach (var d in project.Docs(current)) {
+                        if (d.TypeName == "PrefabInstance" && d.FileId == record.FileId) { rootDoc = d; break; }
+                    }
+                    if (rootDoc != null) {
+                        var sourceRootId = ResolveExplicitRootGameObjectId(project, source);
+                        var modBlock = GetBlock(rootDoc.Lines, "m_Modification", 2).Item2;
+                        foreach (var item in ParseListField(modBlock, "m_Modifications", 4)) {
+                            if (!(item is List<string>)) continue;
+                            var prop = ItemField(item, "propertyPath", 6) ?? "";
+                            if (!string.Equals(prop, "m_Name", StringComparison.Ordinal)) continue;
+                            var target = ParseRef(ItemField(item, "target", 6) ?? "");
+                            if (sourceRootId.Length > 0 && (target == null || target.FileId != sourceRootId)) continue;
+                            if (sourceRootId.Length == 0 && target != null && !string.IsNullOrEmpty(target.Guid) &&
+                                !string.Equals(target.Guid, record.Ref.Guid, StringComparison.OrdinalIgnoreCase)) continue;
+                            var value = ItemField(item, "value", 6) ?? "";
+                            if (value.Length > 0) return value;
+                        }
+                    }
+                    if (string.IsNullOrEmpty(source) || !project.Exists(source)) return "";
+                    current = source;
+                    continue;
+                }
+                var docs = project.Docs(current);
+                var rootGoId = ResolveExplicitRootGameObjectId(project, current);
+                if (rootGoId.Length > 0) {
+                    foreach (var d in docs) {
+                        if (d.FileId == rootGoId && (d.TypeName == "GameObject" || d.ClassId == 1))
+                            return FieldScalar(d.Lines, "m_Name", 2) ?? "";
+                    }
+                }
+                var gameObjects = docs.Where(d => (d.TypeName == "GameObject" || d.ClassId == 1) && !d.Stripped).ToList();
+                if (gameObjects.Count == 1) return FieldScalar(gameObjects[0].Lines, "m_Name", 2) ?? "";
+                return "";
+            }
+            return "";
+        }
+
         static List<KeyValuePair<string, Doc>> PrefabGraph(UnityProject project, string relPath, int maxDepth = 5, int maxDocs = 20000) {
             var output = new List<KeyValuePair<string, Doc>>();
             var visited = new HashSet<string>();
@@ -1179,11 +1254,18 @@ namespace KaihenFactory {
                 if (regNonempty) report.Passed("menu.registered.nonempty", SummarizeList(registeredInfo), projectAssetRel, "SerializableMenu.Registered");
                 else if (options.RequireRegistered || options.ExpectExpressions.Count > 0)
                     report.Fail("menu.registered.nonempty", "Registered is empty; added expressions cannot appear in generated ExpressionsMenu", projectAssetRel, "SerializableMenu.Registered");
+                else if (options.DistinguishDefaultShell && ListHasEntries(unregisteredInfo))
+                    report.Fail("menu.registered.nonempty", "Registered is empty while Unregistered contains user expressions; register the user expressions in SerializableMenu.Registered (not the Face Emo default shell)", projectAssetRel, "SerializableMenu.Registered");
                 else
                     report.Warn("menu.registered.nonempty", "Registered is empty (default FaceEmo shell only). Pass --require-registered or --expect-expression to make this blocking.", projectAssetRel, "SerializableMenu.Registered");
 
                 var regModes = FlattenModes(registeredInfo).Where(m => string.IsNullOrEmpty(m.Missing)).ToList();
                 var unregModes = FlattenModes(unregisteredInfo).Where(m => string.IsNullOrEmpty(m.Missing)).ToList();
+                if (options.DistinguishDefaultShell && regNonempty) {
+                    foreach (var m in regModes.Where(m => !m.HasAnimation)) {
+                        report.Fail("menu.expression.registered", "'" + ModeDisplay(m) + "' is Registered but has no animation clip GUID (empty user expression)", projectAssetRel, "SerializableMode.Animation/Branches");
+                    }
+                }
                 foreach (var expected in options.ExpectExpressions) {
                     var matchesReg = regModes.Where(m => NormalizeName(m.Display) == NormalizeName(expected)).ToList();
                     var matchesUnreg = unregModes.Where(m => NormalizeName(m.Display) == NormalizeName(expected)).ToList();
@@ -1224,6 +1306,19 @@ namespace KaihenFactory {
                 if (targetPresent) report.Passed("faceemo.av3setting.targetavatar", "AV3Setting.TargetAvatar fileID=" + targetRef.FileId + " TargetAvatarPath='" + targetPath + "'", projectAssetRel, "AV3Setting.TargetAvatar");
                 else if (targetPath.Length > 0) report.Info("faceemo.av3setting.targetavatar", "AV3Setting.TargetAvatar=0 in persistent project asset (scene-bound), TargetAvatarPath='" + targetPath + "'", projectAssetRel, "AV3Setting.TargetAvatar");
                 else report.Fail("faceemo.av3setting.targetavatar", "AV3Setting has neither TargetAvatar nor TargetAvatarPath", projectAssetRel, "AV3Setting.TargetAvatar/TargetAvatarPath");
+
+                if (options.ValidateTargetAvatarPath) {
+                    var rootName = ResolvePrefabRootName(project, avatarRel);
+                    if (rootName.Length == 0) {
+                        report.Fail("faceemo.av3setting.targetavatar_path", "Could not resolve saved variant root name from " + avatarRel + " to validate AV3Setting.TargetAvatarPath='" + targetPath + "'", projectAssetRel, "AV3Setting.TargetAvatarPath");
+                    } else {
+                        var expectedPath = "/" + rootName;
+                        if (string.Equals(targetPath, expectedPath, StringComparison.Ordinal))
+                            report.Passed("faceemo.av3setting.targetavatar_path", "AV3Setting.TargetAvatarPath='" + targetPath + "' matches saved variant root name '" + rootName + "'", projectAssetRel, "AV3Setting.TargetAvatarPath");
+                        else
+                            report.Fail("faceemo.av3setting.targetavatar_path", "AV3Setting.TargetAvatarPath='" + targetPath + "' does not match saved variant root name '" + rootName + "' (expected '" + expectedPath + "'; saved prefab " + avatarRel + ")", projectAssetRel, "AV3Setting.TargetAvatarPath");
+                    }
+                }
 
                 var defaults = "{" + string.Join(", ", new[] {
                     "ReplaceBlink", "ExpressionDefaults_BlinkEnabled", "ExpressionDefaults_MouthTrackingEnabled",
@@ -1463,6 +1558,9 @@ namespace KaihenFactory {
                         }
                         if (fxInfo.Layers == 0) report.Fail("fx.layers", "AnimatorController has no layers", fxRel, "m_AnimatorLayers");
                         var undefinedEvents = fxInfo.ConditionEvents.Where(e => !fxInfo.Parameters.Contains(e)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                        // Item 241 (BUG10): EN_EMOTE_SELECT_ONLY_LEFT/RIGHT/PRIORITY_RIGHT are
+                        // known advance warnings in generated FaceEmo_FX controllers. Keep them as
+                        // non-blocking WARN findings; do not escalate to FAIL.
                         if (undefinedEvents.Count > 0) report.Warn("fx.condition_params", "transition condition events not in AnimatorParameters: " + PyListRepr(undefinedEvents), fxRel, "m_ConditionEvent");
                         var undefinedStateParams = fxInfo.StateParamRefs.Where(e => !fxInfo.Parameters.Contains(e)).OrderBy(x => x, StringComparer.Ordinal).ToList();
                         if (undefinedStateParams.Count > 0) report.Warn("fx.state_params", "state parameter references not in AnimatorParameters: " + PyListRepr(undefinedStateParams), fxRel, "AnimatorState parameters");
@@ -1709,6 +1807,8 @@ namespace KaihenFactory {
                     case "--selection-id": options.SelectionId = i + 1 < args.Length ? args[++i] : ""; break;
                     case "--expect-expression": if (i + 1 < args.Length) options.ExpectExpressions.Add(args[++i]); break;
                     case "--require-registered": options.RequireRegistered = true; break;
+                    case "--validate-target-avatar-path": options.ValidateTargetAvatarPath = true; break;
+                    case "--distinguish-default-shell": options.DistinguishDefaultShell = true; break;
                     case "--result-json": options.ResultJson = i + 1 < args.Length ? args[++i] : ""; break;
                     case "--json": options.EmitJson = true; break;
                     default:
@@ -1736,6 +1836,7 @@ namespace KaihenFactory {
             string message;
             if (check == "faceemo.launcher") message = "Face Emoランチャー (FaceEmoLauncherComponent) が見つかりません";
             else if (check == "faceemo.launcher.duplicate") message = "Face Emoランチャーが重複しています。1個だけにしてください";
+            else if (check == "faceemo.av3setting.targetavatar_path") message = "Face Emoの対象アバター設定 (AV3Setting.TargetAvatarPath) が保存Variantのルート名と一致しません";
             else if (check.StartsWith("faceemo.project", StringComparison.Ordinal)) message = "FaceEmoProjectアセットを特定できません";
             else if (check.StartsWith("faceemo.menu", StringComparison.Ordinal)) message = "FaceEmoProjectのメニュー情報 (SerializableMenu) が壊れています";
             else if (check.StartsWith("faceemo.av3setting", StringComparison.Ordinal)) message = "Face Emoの対象アバター設定 (AV3Setting.TargetAvatar) が不正です";

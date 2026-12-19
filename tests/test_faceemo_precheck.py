@@ -40,6 +40,7 @@ FX = "Assets/Suzuryg/FaceEmo/Generated/20261219_173747/FaceEmo_FX.controller"
 PROJECT = "Assets/KaihenFactory/FaceEmo/22222222-2222-2222-2222-222222222222/FaceEmoProject.asset"
 
 EXPECT = ["--expect-expression", "friendly smile", "--expect-expression", "amused smirk", "--require-registered"]
+INTEGRATION = ["--validate-target-avatar-path", "--distinguish-default-shell"]
 CHILD_PREFAB = "Assets/Test/Item75Analog.prefab"
 CHILD_ARGS = ["--avatar-prefab", CHILD_PREFAB]
 
@@ -87,6 +88,38 @@ def _add_child_variant(root: Path) -> None:
         encoding="utf-8",
         newline="\n",
     )
+
+
+def _rewrite_menu_containers(root: Path, keep_registered: bool, keep_unregistered: bool) -> None:
+    path = root / PROJECT
+    text = path.read_text(encoding="utf-8")
+    reg_id = re.search(r"  Registered: \{fileID: (-?\d+)\}", text).group(1)
+    unreg_id = re.search(r"  Unregistered: \{fileID: (-?\d+)\}", text).group(1)
+
+    def block(text_value: str, doc_id: str) -> tuple[int, int, str]:
+        start = text_value.index(f"--- !u!114 &{doc_id}\n")
+        nxt = text_value.find("\n--- !u!", start + 1)
+        end = len(text_value) if nxt < 0 else nxt
+        return start, end, text_value[start:end]
+
+    def split_tail(value: str) -> tuple[str, str]:
+        marker = "  m_EditorClassIdentifier:"
+        pos = value.index(marker)
+        pos = value.index("\n", pos) + 1
+        return value[:pos], value[pos:]
+
+    rs, re_, rblock = block(text, reg_id)
+    us, ue, ublock = block(text, unreg_id)
+    rhead, rtail = split_tail(rblock)
+    uhead, _utail = split_tail(ublock)
+    empty = "  Types: \n  Ids: []\n  Modes: []\n  Groups: []"
+    new_reg = rhead + (rtail.rstrip("\n") if keep_registered else empty)
+    new_unreg = uhead + (rtail.rstrip("\n") if keep_unregistered else empty)
+    if rs < us:
+        text = text[:rs] + new_reg + text[re_:us] + new_unreg + text[ue:]
+    else:
+        text = text[:us] + new_unreg + text[ue:rs] + new_reg + text[re_:]
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def mutate(root: Path, name: str) -> None:
@@ -168,34 +201,37 @@ MonoBehaviour:
         text = text.replace("  Branches:\n  - {fileID: 2002}\n", "  Branches: []\n")
         path.write_text(text, encoding="utf-8", newline="\n")
     elif name == "unregistered_only":
-        path = root / PROJECT
+        _rewrite_menu_containers(root, keep_registered=False, keep_unregistered=True)
+    elif name == "default_shell":
+        _rewrite_menu_containers(root, keep_registered=False, keep_unregistered=False)
+    elif name == "targetavatar_path_synced":
+        _patch(root, PROJECT, "TargetAvatarPath: /GeneratedVariantAvatar", "TargetAvatarPath: /GeneratedVariant")
+    elif name == "targetavatar_root_uuid_synced":
+        _patch(root, PROJECT, "TargetAvatarPath: /GeneratedVariantAvatar",
+               "TargetAvatarPath: /22222222-2222-2222-2222-222222222222")
+        _patch(root, VARIANT, "      value: GeneratedVariant",
+               "      value: 22222222-2222-2222-2222-222222222222")
+    elif name == "fx_undefined_condition_params":
+        path = root / FX
         text = path.read_text(encoding="utf-8")
-        reg_id = re.search(r"  Registered: \{fileID: (-?\d+)\}", text).group(1)
-        unreg_id = re.search(r"  Unregistered: \{fileID: (-?\d+)\}", text).group(1)
-
-        def block(text_value: str, doc_id: str) -> tuple[int, int, str]:
-            start = text_value.index(f"--- !u!114 &{doc_id}\n")
-            nxt = text_value.find("\n--- !u!", start + 1)
-            end = len(text_value) if nxt < 0 else nxt
-            return start, end, text_value[start:end]
-
-        def split_tail(value: str) -> tuple[str, str]:
-            marker = "  m_EditorClassIdentifier:"
-            pos = value.index(marker)
-            pos = value.index("\n", pos) + 1
-            return value[:pos], value[pos:]
-
-        rs, re_, rblock = block(text, reg_id)
-        us, ue, ublock = block(text, unreg_id)
-        rhead, rtail = split_tail(rblock)
-        uhead, _utail = split_tail(ublock)
-        empty = "  Types: \n  Ids: []\n  Modes: []\n  Groups: []"
-        new_reg = rhead + empty
-        new_unreg = uhead + rtail.rstrip("\n")
-        if rs < us:
-            text = text[:rs] + new_reg + text[re_:us] + new_unreg + text[ue:]
-        else:
-            text = text[:us] + new_unreg + text[ue:rs] + new_reg + text[re_:]
+        text += """--- !u!1101 &1101999999999999991
+AnimatorStateTransition:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_LEFT
+    m_EventTreshold: 0
+  - m_ConditionMode: 2
+    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_RIGHT
+    m_EventTreshold: 0
+  - m_ConditionMode: 3
+    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_PRIORITY_RIGHT
+    m_EventTreshold: 0
+"""
         path.write_text(text, encoding="utf-8", newline="\n")
     else:
         raise AssertionError(f"unknown mutation {name}")
@@ -331,12 +367,13 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def make_case(self, name: str, mutation: str = "baseline") -> Path:
+    def make_case(self, name: str, mutation="baseline") -> Path:
         case = self.work / "cases" / name
         if case.exists():
             shutil.rmtree(case)
         _write_base(case)
-        mutate(case, mutation)
+        for item in ([mutation] if isinstance(mutation, str) else mutation):
+            mutate(case, item)
         return case
 
     def run_cli(self, project: Path, *extra: str):
@@ -364,6 +401,56 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
 
     def test_baseline_with_required_expressions_passes(self):
         self.assert_case("baseline", EXPECT, 0, "SUMMARY: PASS=21 WARN=2 FAIL=0 -> OK", [])
+
+    def test_integration_mode_validates_targetavatar_path_and_blocks_mismatch(self):
+        self.assert_case("targetavatar_path_synced", INTEGRATION, 0,
+                         "SUMMARY: PASS=18 WARN=2 FAIL=0 -> OK", [])
+        self.assert_case("baseline", INTEGRATION, 1,
+                         "SUMMARY: PASS=17 WARN=2 FAIL=1 -> FAIL",
+                         ["faceemo.av3setting.targetavatar_path"])
+
+    def test_integration_mode_accepts_uuid_root_name_from_saved_variant(self):
+        self.assert_case("targetavatar_root_uuid_synced", INTEGRATION, 0,
+                         "SUMMARY: PASS=18 WARN=2 FAIL=0 -> OK", [])
+
+    def test_integration_mode_allows_default_shell_but_blocks_user_unregistered_only(self):
+        project = self.make_case("integration-default-shell", ("default_shell", "targetavatar_path_synced"))
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=16 WARN=3 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertIn("[WARN] menu.registered.nonempty: Registered is empty (default FaceEmo shell only)", output)
+
+        project = self.make_case("integration-unregistered-only", ("unregistered_only", "targetavatar_path_synced"))
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 1, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", output)
+        self.assertEqual(fails, ["menu.registered.nonempty"], output)
+        self.assertIn("Unregistered contains user expressions", output)
+
+    def test_integration_mode_blocks_registered_user_expressions_without_animation(self):
+        project = self.make_case(
+            "integration-registered-empty-animation",
+            ("registered_empty_animation", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 1, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=4 FAIL=2 -> FAIL", output)
+        self.assertEqual(fails, ["menu.expression.registered", "menu.expression.registered"], output)
+        self.assertIn("empty user expression", output)
+
+    def test_integration_mode_keeps_undefined_fx_condition_params_as_warnings(self):
+        project = self.make_case(
+            "integration-fx-condition-params",
+            ("fx_undefined_condition_params", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertIn("[WARN] fx.condition_params:", output)
+        for param in ("EN_EMOTE_SELECT_ONLY_LEFT", "EN_EMOTE_SELECT_ONLY_RIGHT", "EN_EMOTE_SELECT_ONLY_PRIORITY_RIGHT"):
+            self.assertIn(param, output)
 
     def test_duplicate_launcher_blocks(self):
         self.assert_case("duplicate_launcher", [], 1,
@@ -526,6 +613,25 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
             cau_create,
         )
         self.assertIn("faceemo_precheck_checks = failChecks", fail_block)
+
+    def test_batch_syncs_owned_targetavatar_path_and_enables_integration_flags(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
+        self.assertIn("ValidateTargetAvatarPath = true", batch)
+        self.assertIn("DistinguishDefaultShell = true", batch)
+        self.assertIn("if (faceEmoAutoSetup != null", batch)
+        self.assertIn('TargetAvatarPath = "/" + savedRootName', batch)
+        save_idx = batch.index("var saved = PrefabUtility.SaveAsPrefabAsset(instance, output")
+        sync_idx = batch.index('TargetAvatarPath = "/" + savedRootName')
+        precheck_idx = batch.index("KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions")
+        cau_create = batch.index("AssetDatabase.CreateAsset(setting, cau)")
+        self.assertLess(save_idx, sync_idx)
+        self.assertLess(sync_idx, precheck_idx)
+        self.assertLess(precheck_idx, cau_create)
+        self.assertIn("--validate-target-avatar-path", checker)
+        self.assertIn("--distinguish-default-shell", checker)
+        self.assertIn("Item 241 (BUG10)", checker)
+        self.assertIn("report.Warn(\"fx.condition_params\"", checker)
 
     def test_python_and_rust_classify_faceemo_precheck_failure(self):
         checks = [{
