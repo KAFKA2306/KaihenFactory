@@ -21,8 +21,8 @@ KaihenFactory本体はまだ販売していません。上のリンクは検証�
 ## これ 1 つでできること
 
 - **通常対応衣装（Modular Avatar）**: アバターに対応した衣装・髪型・小物をそのまままとめて適用します。衣装にModular Avatar設定が無い・Merge Armatureが未適用の場合は、Modular AvatarのSetup OutfitとMerge Armatureを自動適用します（著者設定がある衣装は保持）。
-- **FaceEmo の常時セットアップ**: FaceEmo設定が無いアバターでも `jp.suzuryg.face-emo` 1.7.0 を導入し、ランチャー・コンポーネント・表情メニュー/FXを自動で初期設定します（既存のFaceEmo設定は保持）。
-- **Face Emo 生成物の機械事前チェック**: 保存した出力Prefab・FaceEmoProject・ExMenu・FXをCAU登録前に検査し、ランチャー重複・MA Parameters欠落・FXのWrite Defaults混在・未定義メニューパラメータ・TargetAvatar参照切れ・AV3Setting.TargetAvatarPathと保存Variantルート名の不一致・BlendshapeSync不正・結果JSONの致命的QA/ハッシュ不一致を検出したら、CAU設定を作成せず日本語の理由と対象パスを表示して停止します。Face Emo既定シェルの空メニューは警告に留め、ユーザーが登録した表情のUnregisteredのみ・アニメーション未設定は停止します。
+- **FaceEmo の常時セットアップ**: FaceEmo設定が無いアバターでも `jp.suzuryg.face-emo` 1.7.0 を導入し、ランチャー・コンポーネント・表情メニュー/FXを自動で初期設定します（既存のFaceEmo設定は保持し、出力Variantのroot.nameに合わせてFaceEmoProjectを選択用に複製して参照を整合。Prefab Mode保存後も参照を維持）。
+- **Face Emo 生成物の機械事前チェック**: 保存した出力Prefab・FaceEmoProject・ExMenu・FXをCAU登録前に検査し、ランチャー重複・MA Parameters欠落・FXのWrite Defaults混在・未定義メニューパラメータ・TargetAvatar参照切れ・AV3Setting.TargetAvatarPathと保存Variantルート名の不一致・BlendshapeSync不正・結果JSONの致命的QA/ハッシュ不一致を検出したら、CAU設定を作成せず日本語の理由と対象パスを表示して停止します。Face Emo既定シェルの空メニューは警告に留め、ユーザーが登録した表情のUnregisteredのみ・アニメーション未設定は停止します（Face Emoのデフォルト顔モードは対象外）。
 - **非対応衣装（MochiFitter 変換）**: 手持ちのアバターと衣装の変換プロファイルを使って、別アバター向けの衣装も組み合わせられます。
 - **混在コーデ（アイテムごとに個別指定）**: 1 つのコーデの中で「この衣装は通常適用」「このジャケットは MochiFitter 変換」を衣装ごとに切り替えられます。
 - **0 トークンおすすめ提案＆無料候補**: 手持ちの未使用アイテムからの自動提案や、公開カタログに基づく ¥0 の対応候補を画面内で探せます（AI 課金やトークンは使いません）。

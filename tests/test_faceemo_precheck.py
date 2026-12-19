@@ -39,6 +39,11 @@ EXMENU = "Assets/Suzuryg/FaceEmo/Generated/20261219_173747/FaceEmo_ExMenu.asset"
 FX = "Assets/Suzuryg/FaceEmo/Generated/20261219_173747/FaceEmo_FX.controller"
 PROJECT = "Assets/KaihenFactory/FaceEmo/22222222-2222-2222-2222-222222222222/FaceEmoProject.asset"
 
+SETUP_PREFAB = "Assets/Test/ExistingFaceEmoSetup.prefab"
+SETUP_GUID = "529d46a520d878747ab0fd0abef74b69"
+COPIED_PROJECT = "Assets/KaihenFactory/FaceEmo/22222222-2222-2222-2222-222222222222/FaceEmoProjectCopy.asset"
+COPIED_GUID = "2633ce84a923db6468380f7f6d417d56"
+
 EXPECT = ["--expect-expression", "friendly smile", "--expect-expression", "amused smirk", "--require-registered"]
 INTEGRATION = ["--validate-target-avatar-path", "--distinguish-default-shell"]
 CHILD_PREFAB = "Assets/Test/Item75Analog.prefab"
@@ -122,6 +127,123 @@ def _rewrite_menu_containers(root: Path, keep_registered: bool, keep_unregistere
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def _split_unity_docs(text: str):
+    parts = re.split(r"(?m)^(?=--- !u!)", text)
+    header = parts[0]
+    docs = []
+    for part in parts[1:]:
+        match = re.match(r"--- !u!\d+ &(-?\d+)", part)
+        if not match:
+            raise AssertionError(f"malformed Unity YAML doc: {part[:60]!r}")
+        docs.append((match.group(1), part))
+    return header, docs
+
+
+def _project_doc_ids(text: str) -> dict:
+    _, docs = _split_unity_docs(text)
+    result = {}
+    for doc_id, body in docs:
+        match = re.search(r"(?m)^  m_Name: (\S+)\s*$", body)
+        if match:
+            result[match.group(1)] = doc_id
+    return result
+
+
+def _make_variant_override_project(root: Path, synced: bool) -> None:
+    """Model a saved Variant whose existing Face Emo components live in a base
+    prefab and override their project references to a selection-owned copy."""
+    project_text = (root / PROJECT).read_text(encoding="utf-8")
+    ids = _project_doc_ids(project_text)
+    copied_text = project_text.replace(
+        "TargetAvatarPath: /GeneratedVariantAvatar",
+        "TargetAvatarPath: /GeneratedVariant" if synced else "TargetAvatarPath: /GeneratedVariantAvatar",
+        1,
+    )
+    copied = root / COPIED_PROJECT
+    copied.parent.mkdir(parents=True, exist_ok=True)
+    copied.write_text(copied_text, encoding="utf-8", newline="\n")
+    copied.with_suffix(".asset.meta").write_text(
+        "fileFormatVersion: 2\n"
+        f"guid: {COPIED_GUID}\n"
+        "NativeFormatImporter:\n  externalObjects: {}\n"
+        "  mainObjectFileID: 11400000\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    variant_text = (root / VARIANT).read_text(encoding="utf-8")
+    header, docs = _split_unity_docs(variant_text)
+    setup_ids = {
+        "3962346108373094334",
+        "1801620227589440514",
+        "7720750004200962269",
+        "7764921418767368973",
+        "2123457283542524612",
+    }
+    setup_docs = []
+    kept_docs = []
+    for doc_id, body in docs:
+        if doc_id in setup_ids:
+            if doc_id == "1801620227589440514":
+                body = body.replace("  m_Father: {fileID: 1106369317215536619}", "  m_Father: {fileID: 0}")
+            setup_docs.append(body)
+        else:
+            kept_docs.append(body)
+    if len(setup_docs) != len(setup_ids):
+        raise AssertionError("compact fixture FaceEmo docs changed; update override fixture")
+    setup = root / SETUP_PREFAB
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_text(header + "".join(setup_docs), encoding="utf-8", newline="\n")
+    setup.with_suffix(".prefab.meta").write_text(
+        "fileFormatVersion: 2\n"
+        f"guid: {SETUP_GUID}\n"
+        "PrefabImporter:\n  externalObjects: {}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    def override(component_id: str, field: str, asset_id: str) -> str:
+        return (
+            f"    - target: {{fileID: {component_id}, guid: {SETUP_GUID}, type: 3}}\n"
+            f"      propertyPath: {field}\n"
+            "      value: \n"
+            f"      objectReference: {{fileID: {asset_id}, guid: {COPIED_GUID}, type: 2}}\n"
+        )
+
+    launcher_fields = [
+        ("AV3Setting", "AV3Setting"),
+        ("ThumbnailSetting", "ThumbnailSetting"),
+        ("ExpressionEditorSetting", "ExpressionEditorSetting"),
+        ("HierarchyViewState", "HierarchyViewState"),
+        ("MenuItemListViewState", "MenuItemListViewState"),
+        ("ViewSelection", "ViewSelection"),
+        ("InspectorViewState", "InspectorViewState"),
+    ]
+    mods = "".join(
+        override("2123457283542524612", field, ids[name])
+        for field, name in launcher_fields
+    )
+    mods += override("7720750004200962269", "SerializableMenu", ids["SerializableMenu"])
+    mods += override("7764921418767368973", "LatestBackup", ids["FaceEmoProject"])
+    setup_instance = (
+        "--- !u!1001 &515151515151515151\n"
+        "PrefabInstance:\n"
+        "  m_ObjectHideFlags: 0\n"
+        "  serializedVersion: 2\n"
+        "  m_Modification:\n"
+        "    serializedVersion: 3\n"
+        "    m_TransformParent: {fileID: 1106369317215536619}\n"
+        "    m_Modifications:\n"
+        + mods
+        + "    m_RemovedComponents: []\n"
+        "    m_RemovedGameObjects: []\n"
+        "    m_AddedGameObjects: []\n"
+        "    m_AddedComponents: []\n"
+        f"  m_SourcePrefab: {{fileID: 100100000, guid: {SETUP_GUID}, type: 3}}\n"
+    )
+    (root / VARIANT).write_text(header + setup_instance + "".join(kept_docs), encoding="utf-8", newline="\n")
+
+
 def mutate(root: Path, name: str) -> None:
     if name == "baseline":
         return
@@ -200,6 +322,40 @@ MonoBehaviour:
         text = text.replace("  Branches:\n  - {fileID: 2001}\n", "  Branches: []\n")
         text = text.replace("  Branches:\n  - {fileID: 2002}\n", "  Branches: []\n")
         path.write_text(text, encoding="utf-8", newline="\n")
+    elif name == "registered_no_animation_non_default":
+        _patch(root, PROJECT,
+               "  DisplayName: friendly smile\n"
+               "  UseAnimationNameAsDisplayName: 0\n"
+               "  BlinkEnabled: 1\n"
+               "  Animation: {fileID: 0}\n"
+               "  Branches:\n"
+               "  - {fileID: 2001}",
+               "  DisplayName: friendly smile\n"
+               "  UseAnimationNameAsDisplayName: 0\n"
+               "  BlinkEnabled: 1\n"
+               "  Animation: {fileID: 0}\n"
+               "  Branches: []")
+    elif name == "existing_default_face_neutral":
+        _patch(root, PROJECT,
+               "  ChangeDefaultFace: 0\n"
+               "  DisplayName: friendly smile\n"
+               "  UseAnimationNameAsDisplayName: 0\n"
+               "  BlinkEnabled: 1\n"
+               "  Animation: {fileID: 0}\n"
+               "  Branches:\n"
+               "  - {fileID: 2001}",
+               "  ChangeDefaultFace: 1\n"
+               "  DisplayName: Neutral\n"
+               "  UseAnimationNameAsDisplayName: 0\n"
+               "  BlinkEnabled: 1\n"
+               "  Animation: {fileID: 0}\n"
+               "  Branches: []")
+        _patch(root, EXMENU, "  - name: friendly smile", "  - name: Neutral")
+    elif name in ("variant_override_project", "variant_override_project_mismatch"):
+        _make_variant_override_project(
+            root,
+            synced=name == "variant_override_project",
+        )
     elif name == "unregistered_only":
         _rewrite_menu_containers(root, keep_registered=False, keep_unregistered=True)
     elif name == "default_shell":
@@ -439,6 +595,61 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
         self.assertEqual(fails, ["menu.expression.registered", "menu.expression.registered"], output)
         self.assertIn("empty user expression", output)
 
+    def test_integration_mode_allows_registered_default_face_mode_without_animation(self):
+        project = self.make_case(
+            "integration-default-face-neutral",
+            ("existing_default_face_neutral", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertIn("default-face mode", output)
+        self.assertIn("[WARN] menu.Registered.animation:", output)
+        self.assertIn("Neutral", output)
+
+        code, summary, fails, output, stderr = self.run_cli(
+            project, *INTEGRATION,
+            "--expect-expression", "Neutral",
+            "--expect-expression", "amused smirk",
+            "--require-registered",
+        )
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=22 WARN=3 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+
+    def test_integration_mode_blocks_animation_less_registered_user_expression_alongside_animated(self):
+        project = self.make_case(
+            "integration-non-default-no-animation",
+            ("registered_no_animation_non_default", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 1, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=1 -> FAIL", output)
+        self.assertEqual(fails, ["menu.expression.registered"], output)
+        self.assertIn("empty user expression", output)
+
+    def test_integration_mode_resolves_variant_component_reference_overrides(self):
+        project = self.make_case("integration-variant-override", "variant_override_project")
+        code, summary, fails, output, stderr = self.run_cli(
+            project, "--avatar-prefab", VARIANT, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=2 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertIn(COPIED_PROJECT, output)
+
+        project = self.make_case(
+            "integration-variant-override-mismatch",
+            "variant_override_project_mismatch",
+        )
+        code, summary, fails, output, stderr = self.run_cli(
+            project, "--avatar-prefab", VARIANT, *INTEGRATION)
+        self.assertEqual(code, 1, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=17 WARN=2 FAIL=1 -> FAIL", output)
+        self.assertEqual(fails, ["faceemo.av3setting.targetavatar_path"], output)
+        self.assertIn(COPIED_PROJECT, output)
+        self.assertIn("/GeneratedVariantAvatar", output)
+
     def test_integration_mode_keeps_undefined_fx_condition_params_as_warnings(self):
         project = self.make_case(
             "integration-fx-condition-params",
@@ -619,12 +830,25 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
         self.assertIn("ValidateTargetAvatarPath = true", batch)
         self.assertIn("DistinguishDefaultShell = true", batch)
-        self.assertIn("if (faceEmoAutoSetup != null", batch)
+        self.assertIn("if (faceEmoSetup != null", batch)
         self.assertIn('TargetAvatarPath = "/" + savedRootName', batch)
+        self.assertIn("PreserveExistingFaceEmoSetup", batch)
+        self.assertIn("AssetDatabase.CopyAsset(sourcePath, destPath)", batch)
+        self.assertIn("PrefabUtility.RecordPrefabInstancePropertyModifications(component)", batch)
+        binding = (ROOT / "unity" / "Editor" / "KaihenFaceEmoBinding.cs").read_text(encoding="utf-8")
+        self.assertIn("if (!inPrefabStage) {", binding)
+        self.assertIn("!inPrefabStage && repo != null && repo.SerializableMenu != null", binding)
+        self.assertIn("BuildPrefabFieldOverrides", checker)
+        self.assertIn("ChangeDefaultFace", checker)
         save_idx = batch.index("var saved = PrefabUtility.SaveAsPrefabAsset(instance, output")
         sync_idx = batch.index('TargetAvatarPath = "/" + savedRootName')
         precheck_idx = batch.index("KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions")
         cau_create = batch.index("AssetDatabase.CreateAsset(setting, cau)")
+        preserve_idx = batch.index("static FaceEmoSetupResult PreserveExistingFaceEmoSetup")
+        copy_track_idx = batch.index("createdAssets.Add(projectFolder);", preserve_idx)
+        output_track_idx = batch.index("createdAssets.Add(output);")
+        self.assertLess(copy_track_idx, save_idx)
+        self.assertLess(save_idx, output_track_idx)
         self.assertLess(save_idx, sync_idx)
         self.assertLess(sync_idx, precheck_idx)
         self.assertLess(precheck_idx, cau_create)

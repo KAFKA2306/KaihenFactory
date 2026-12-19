@@ -591,6 +591,7 @@ namespace KaihenFactory {
             public string UseAnimationNameAsDisplayName = "";
             public string AnimationGuid = "";
             public List<string> BranchAnimationGuids = new List<string>();
+            public bool ChangeDefaultFace;
             public bool HasAnimation;
         }
 
@@ -615,6 +616,11 @@ namespace KaihenFactory {
             }
             var display = FieldScalar(md.Lines, "DisplayName", 2) ?? "";
             var useAnimName = FieldScalar(md.Lines, "UseAnimationNameAsDisplayName", 2) ?? "";
+            // Item 253: Face Emo marks the default-face mode with ChangeDefaultFace=1.
+            // Its Animation/Branches are legitimately empty (neutral face); it must not
+            // be mistaken for an animation-less Registered user expression.
+            var changeDefaultFace = FieldScalar(md.Lines, "ChangeDefaultFace", 2) ?? "";
+            var isDefaultFace = changeDefaultFace == "1" || string.Equals(changeDefaultFace, "true", StringComparison.OrdinalIgnoreCase);
             var animRef = ParseRef(FieldScalar(md.Lines, "Animation", 2));
             var animGuid = "";
             if (animRef != null && docsById.TryGetValue(animRef.FileId, out var ad)) {
@@ -639,6 +645,7 @@ namespace KaihenFactory {
                 UseAnimationNameAsDisplayName = useAnimName,
                 AnimationGuid = animGuid,
                 BranchAnimationGuids = branchGuids,
+                ChangeDefaultFace = isDefaultFace,
                 HasAnimation = animGuid.Length > 0 || branchGuids.Count > 0,
             };
         }
@@ -1068,6 +1075,63 @@ namespace KaihenFactory {
             return output;
         }
 
+        // Item 234: prefab Variants store overridden component references (for
+        // example FaceEmoLauncherComponent.AV3Setting pointing at a selection-owned
+        // FaceEmoProject copy) as PrefabInstance.m_Modifications instead of editing
+        // the base prefab. Resolve those object-reference overrides so the checks
+        // inspect the effective saved variant, not the unmodified source prefab.
+        static Dictionary<string, Ref> BuildPrefabFieldOverrides(UnityProject project, List<KeyValuePair<string, Doc>> graph) {
+            var overrides = new Dictionary<string, Ref>(StringComparer.Ordinal);
+            var graphPaths = new HashSet<string>(graph.Select(pair => pair.Key), StringComparer.Ordinal);
+            foreach (var pair in graph) {
+                var doc = pair.Value;
+                if (doc.TypeName != "PrefabInstance" && doc.ClassId != 1001) continue;
+                var sourceRef = ParseRef(FieldScalar(doc.Lines, "m_SourcePrefab", 2));
+                if (sourceRef == null || string.IsNullOrEmpty(sourceRef.Guid)) continue;
+                var sourcePath = project.ResolveGuid(sourceRef.Guid);
+                var modBlock = GetBlock(doc.Lines, "m_Modification", 2).Item2;
+                foreach (var item in ParseListField(modBlock, "m_Modifications", 4)) {
+                    if (!(item is List<string>)) continue;
+                    var prop = ItemField(item, "propertyPath", 6) ?? "";
+                    if (prop.Length == 0 || prop.Contains(".")) continue;
+                    var objectRefText = ItemField(item, "objectReference", 6);
+                    if (objectRefText == null) continue;
+                    var target = ParseRef(ItemField(item, "target", 6) ?? "");
+                    if (target == null || string.IsNullOrEmpty(target.FileId)) continue;
+                    var targetPath = !string.IsNullOrEmpty(target.Guid) ? project.ResolveGuid(target.Guid) : null;
+                    if (string.IsNullOrEmpty(targetPath)) targetPath = sourcePath;
+                    string resolvedPath = null;
+                    if (!string.IsNullOrEmpty(targetPath) && graphPaths.Contains(targetPath) &&
+                        project.Docs(targetPath).Any(d => d.FileId == target.FileId)) {
+                        resolvedPath = targetPath;
+                    }
+                    if (resolvedPath == null && !string.IsNullOrEmpty(sourcePath)) {
+                        foreach (var candidate in project.PrefabSourceChain(sourcePath).Item1) {
+                            if (graphPaths.Contains(candidate) && project.Docs(candidate).Any(d => d.FileId == target.FileId)) {
+                                resolvedPath = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (resolvedPath == null) {
+                        var matches = graph.Where(p => p.Value.FileId == target.FileId).Select(p => p.Key).Distinct().ToList();
+                        if (matches.Count == 1) resolvedPath = matches[0];
+                    }
+                    if (resolvedPath == null) continue;
+                    var replacement = ParseRef(objectRefText);
+                    if (replacement == null) continue;
+                    overrides[resolvedPath + "|" + target.FileId + "|" + prop] = replacement;
+                }
+            }
+            return overrides;
+        }
+
+        static Ref ComponentFieldRef(Dictionary<string, Ref> overrides, string path, Doc doc, string field) {
+            if (overrides != null && overrides.TryGetValue(path + "|" + doc.FileId + "|" + field, out var overridden))
+                return overridden;
+            return ParseRef(FieldScalar(doc.Lines, field, 2));
+        }
+
         sealed class MaParamsInfo {
             public HashSet<string> Names = new HashSet<string>();
             public List<Dictionary<string, string>> Entries = new List<Dictionary<string, string>>();
@@ -1152,6 +1216,7 @@ namespace KaihenFactory {
             report.Info("avatar-prefab", "checking avatar prefab: " + avatarRel, avatarRel);
 
             var avatarGraph = PrefabGraph(project, avatarRel);
+            var fieldOverrides = BuildPrefabFieldOverrides(project, avatarGraph);
             var launchers = ComponentDocs(project, avatarGraph, "FaceEmoLauncherComponent.cs");
             if (launchers.Count == 0) {
                 report.Fail("faceemo.launcher", "FaceEmoLauncherComponent not found in avatar prefab graph", avatarRel, "m_Script");
@@ -1172,9 +1237,10 @@ namespace KaihenFactory {
             string projectAssetRel = null;
             KeyValuePair<string, Doc>? launcherDoc = launchers.Count > 0 ? (KeyValuePair<string, Doc>?)launchers[0] : null;
             if (launcherDoc.HasValue) {
+                var lpath = launcherDoc.Value.Key;
                 var ldoc = launcherDoc.Value.Value;
                 foreach (var field in new[] { "AV3Setting", "ThumbnailSetting" }) {
-                    var reference = ParseRef(FieldScalar(ldoc.Lines, field, 2));
+                    var reference = ComponentFieldRef(fieldOverrides, lpath, ldoc, field);
                     if (reference != null && !string.IsNullOrEmpty(reference.Guid)) {
                         var candidate = project.ResolveGuid(reference.Guid);
                         if (!string.IsNullOrEmpty(candidate) && candidate.ToLowerInvariant().EndsWith(".asset", StringComparison.Ordinal)) {
@@ -1186,7 +1252,7 @@ namespace KaihenFactory {
             }
             if (projectAssetRel == null) {
                 foreach (var pair in ComponentDocs(project, avatarGraph, "MenuRepositoryComponent.cs")) {
-                    var reference = ParseRef(FieldScalar(pair.Value.Lines, "SerializableMenu", 2));
+                    var reference = ComponentFieldRef(fieldOverrides, pair.Key, pair.Value, "SerializableMenu");
                     if (reference != null && !string.IsNullOrEmpty(reference.Guid)) {
                         var candidate = project.ResolveGuid(reference.Guid);
                         if (!string.IsNullOrEmpty(candidate)) { projectAssetRel = candidate; break; }
@@ -1195,7 +1261,7 @@ namespace KaihenFactory {
             }
             if (projectAssetRel == null) {
                 foreach (var pair in ComponentDocs(project, avatarGraph, "RestorationCheckpoint.cs")) {
-                    var reference = ParseRef(FieldScalar(pair.Value.Lines, "LatestBackup", 2));
+                    var reference = ComponentFieldRef(fieldOverrides, pair.Key, pair.Value, "LatestBackup");
                     if (reference != null && !string.IsNullOrEmpty(reference.Guid)) {
                         var candidate = project.ResolveGuid(reference.Guid);
                         if (!string.IsNullOrEmpty(candidate)) { projectAssetRel = candidate; break; }
@@ -1263,7 +1329,10 @@ namespace KaihenFactory {
                 var unregModes = FlattenModes(unregisteredInfo).Where(m => string.IsNullOrEmpty(m.Missing)).ToList();
                 if (options.DistinguishDefaultShell && regNonempty) {
                     foreach (var m in regModes.Where(m => !m.HasAnimation)) {
-                        report.Fail("menu.expression.registered", "'" + ModeDisplay(m) + "' is Registered but has no animation clip GUID (empty user expression)", projectAssetRel, "SerializableMode.Animation/Branches");
+                        if (m.ChangeDefaultFace)
+                            report.Info("menu.expression.registered", "'" + ModeDisplay(m) + "' is the Registered default-face mode (ChangeDefaultFace=1, no animation clip) and is allowed alongside animated Registered user expressions", projectAssetRel, "SerializableMode.ChangeDefaultFace");
+                        else
+                            report.Fail("menu.expression.registered", "'" + ModeDisplay(m) + "' is Registered but has no animation clip GUID (empty user expression)", projectAssetRel, "SerializableMode.Animation/Branches");
                     }
                 }
                 foreach (var expected in options.ExpectExpressions) {
@@ -1274,6 +1343,8 @@ namespace KaihenFactory {
                         var anims = m.BranchAnimationGuids.Count > 0 ? m.BranchAnimationGuids : new List<string> { m.AnimationGuid };
                         if (m.HasAnimation)
                             report.Passed("menu.expression.registered", "'" + expected + "' is Registered (mode " + m.FileId + ", path=" + PyListRepr(m.Path) + ", animation GUIDs=" + PyListRepr(anims) + ")", projectAssetRel, "SerializableMode.DisplayName");
+                        else if (m.ChangeDefaultFace)
+                            report.Passed("menu.expression.registered", "'" + expected + "' is the Registered default-face mode (mode " + m.FileId + ", ChangeDefaultFace=1, no animation clip)", projectAssetRel, "SerializableMode.ChangeDefaultFace");
                         else
                             report.Fail("menu.expression.registered", "'" + expected + "' is Registered but has no animation clip GUID (empty expression)", projectAssetRel, "SerializableMode.Animation/Branches");
                     } else if (matchesUnreg.Count > 0) {
@@ -1332,7 +1403,7 @@ namespace KaihenFactory {
             foreach (var pair in checkpoints) {
                 var path = pair.Key;
                 var d = pair.Value;
-                var reference = ParseRef(FieldScalar(d.Lines, "TargetAvatar", 2));
+                var reference = ComponentFieldRef(fieldOverrides, path, d, "TargetAvatar");
                 if (reference == null) continue;
                 if (!string.IsNullOrEmpty(reference.Guid)) {
                     var resolved = project.ResolveGuid(reference.Guid);
@@ -1377,7 +1448,7 @@ namespace KaihenFactory {
                 foreach (var pair in repos) {
                     var path = pair.Key;
                     var d = pair.Value;
-                    var reference = ParseRef(FieldScalar(d.Lines, "SerializableMenu", 2));
+                    var reference = ComponentFieldRef(fieldOverrides, path, d, "SerializableMenu");
                     if (reference != null && !string.IsNullOrEmpty(reference.Guid)) {
                         var resolved = project.ResolveGuid(reference.Guid);
                         if (resolved == projectAssetRel) report.Passed("prefab.menu_repository", "MenuRepositoryComponent.SerializableMenu references " + resolved + " (fileID " + reference.FileId + ")", path, "MenuRepositoryComponent.SerializableMenu");
