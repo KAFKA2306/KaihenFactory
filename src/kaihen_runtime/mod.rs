@@ -696,6 +696,90 @@ mod tests {
     }
 
     #[test]
+    fn portable_deploy_embeds_every_editor_script() {
+        fn walk_editor(
+            dir: &Path,
+            base: &Path,
+            out: &mut BTreeMap<String, Vec<u8>>,
+        ) -> Result<(), String> {
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    walk_editor(&path, base, out)?;
+                } else if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("cs" | "asmdef")
+                ) {
+                    let rel = path
+                        .strip_prefix(base)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.insert(
+                        format!("Editor/{rel}"),
+                        fs::read(&path).map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        let repo_editor = Path::new(env!("CARGO_MANIFEST_DIR")).join("unity/Editor");
+        let mut expected = BTreeMap::new();
+        walk_editor(&repo_editor, &repo_editor, &mut expected).unwrap();
+        let embedded: BTreeMap<String, Vec<u8>> = setup::EMBEDDED_EDITOR_FILES
+            .iter()
+            .map(|(rel, bytes)| ((*rel).to_owned(), bytes.to_vec()))
+            .collect();
+        assert_eq!(embedded, expected);
+        assert!(
+            embedded.contains_key("Editor/KaihenBlendshape.cs"),
+            "embedded editor payload must include KaihenBlendshape.cs"
+        );
+
+        // Portable layout: app root only contains the extracted exe, no unity/ source tree.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("portable");
+        fs::create_dir_all(&root).unwrap();
+        let unity = tmp.path().join("UnityProject");
+        let data = unity.join("Library/KaihenFactory");
+        fs::create_dir_all(unity.join("Assets")).unwrap();
+        fs::create_dir_all(unity.join("Packages")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let (core, _conditional) = setup::vpm_package_specs(&root).unwrap();
+        let mut locked = serde_json::Map::new();
+        for (name, version) in &core {
+            locked.insert(name.clone(), json!({ "version": version }));
+            let pkg_dir = unity.join("Packages").join(name);
+            fs::create_dir_all(&pkg_dir).unwrap();
+            fs::write(pkg_dir.join("package.json"), b"{}").unwrap();
+        }
+        fs::write(
+            unity.join("Packages/vpm-manifest.json"),
+            serde_json::to_vec(&json!({ "locked": locked })).unwrap(),
+        )
+        .unwrap();
+
+        setup::deploy(&root, &unity, &data, &[]).unwrap();
+        let dest = unity.join("Packages/com.kaihenfactory.avatar");
+        for (rel, bytes) in &expected {
+            assert_eq!(
+                fs::read(dest.join(rel)).unwrap(),
+                *bytes,
+                "portable deploy missing or mismatched {rel}"
+            );
+            assert!(dest.join(format!("{rel}.meta")).is_file());
+        }
+        assert_eq!(
+            fs::read(dest.join("Editor/KaihenBlendshape.cs")).unwrap(),
+            fs::read(repo_editor.join("KaihenBlendshape.cs")).unwrap()
+        );
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(data.join("embedded-package.json")).unwrap()).unwrap();
+        assert!(ledger.get("Editor/KaihenBlendshape.cs").is_some());
+    }
+
+    #[test]
     fn end_to_end_refresh_and_help_cli_task() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

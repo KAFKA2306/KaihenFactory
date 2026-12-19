@@ -41,9 +41,53 @@ fn parse_number(token: &Value, name: &str) -> f32 {
         .unwrap_or_else(|| panic!("Missing numeric value for `{name}`")) as f32
 }
 
+fn collect_editor_files(dir: &Path, rel_prefix: &str, out: &mut Vec<String>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("Failed to read unity/Editor entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let name = path
+            .file_name()
+            .expect("unity/Editor entry must have a file name")
+            .to_string_lossy();
+        let rel = format!("{rel_prefix}/{name}");
+        if path.is_dir() {
+            collect_editor_files(&path, &rel, out);
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("cs" | "asmdef")
+        ) {
+            out.push(rel);
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=design.config.json");
     println!("cargo:rerun-if-changed=design/foundation.tokens.json");
+
+    let editor_dir = Path::new("unity/Editor");
+    let mut editor_files = Vec::new();
+    collect_editor_files(editor_dir, "Editor", &mut editor_files);
+    editor_files.sort();
+    assert!(
+        editor_files.iter().any(|rel| rel.ends_with(".cs")),
+        "unity/Editor must contain at least one C# script"
+    );
+    println!("cargo:rerun-if-changed=unity/Editor");
+    let mut embedded_editor = String::from(
+        "// Generated from unity/Editor by build.rs. Every Editor script ships inside the portable exe.\n\
+         pub(crate) const EMBEDDED_EDITOR_FILES: &[(&str, &[u8])] = &[\n",
+    );
+    for rel in &editor_files {
+        println!("cargo:rerun-if-changed=unity/{rel}");
+        embedded_editor.push_str(&format!(
+            "    ({rel:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/unity/{rel}\"))),\n"
+        ));
+    }
+    embedded_editor.push_str("];\n");
 
     let cfg_raw = fs::read_to_string("design.config.json")
         .expect("design.config.json is required at repository root");
@@ -145,4 +189,6 @@ fn main() {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo");
     fs::write(Path::new(&out_dir).join("design_tokens.rs"), out)
         .expect("Failed to write generated design_tokens.rs");
+    fs::write(Path::new(&out_dir).join("embedded_unity_editor.rs"), embedded_editor)
+        .expect("Failed to write generated embedded_unity_editor.rs");
 }

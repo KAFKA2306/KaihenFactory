@@ -4919,9 +4919,16 @@ def _code_fingerprint():
     files = [
         Path(__file__),
         Path(__file__).with_name("unitypackage.py"),
-        ROOT / "unity/Editor/Batch.cs",
         ROOT / "unity/package.json",
     ]
+    editor_dir = ROOT / "unity" / "Editor"
+    if editor_dir.is_dir():
+        files.extend(
+            sorted(
+                p for p in editor_dir.rglob("*")
+                if p.is_file() and p.suffix in {".cs", ".asmdef"}
+            )
+        )
     for directory in ("models", "macros"):
         dbt_dir = ROOT / "dbt" / directory
         if dbt_dir.is_dir():

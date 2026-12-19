@@ -19,8 +19,7 @@ pub const DEFAULT_UNITY_VERSION: &str = "2022.3.22f1";
 pub const BACKGROUND_SYNC_TASK_NAME: &str = "KaihenFactory-ZeroToken-Sync";
 
 const EMBEDDED_UNITY_PACKAGE_JSON: &str = include_str!("../../unity/package.json");
-const EMBEDDED_BATCH_CS: &str = include_str!("../../unity/Editor/Batch.cs");
-const EMBEDDED_EDITOR_ASMDEF: &str = include_str!("../../unity/Editor/KaihenFactory.Editor.asmdef");
+include!(concat!(env!("OUT_DIR"), "/embedded_unity_editor.rs"));
 
 pub const CORE_VPM_REPOSITORIES: [&str; 5] = [
     "https://vpm.nadena.dev/vpm.json",
@@ -671,19 +670,18 @@ pub fn deploy(
             }
         }
     } else {
-        files.insert("Editor/Batch.cs".into(), EMBEDDED_BATCH_CS.as_bytes().to_vec());
-        files.insert(
-            "Editor/Batch.cs.meta".into(),
-            meta_bytes("Editor/Batch.cs", false),
-        );
-        files.insert(
-            "Editor/KaihenFactory.Editor.asmdef".into(),
-            EMBEDDED_EDITOR_ASMDEF.as_bytes().to_vec(),
-        );
-        files.insert(
-            "Editor/KaihenFactory.Editor.asmdef.meta".into(),
-            meta_bytes("Editor/KaihenFactory.Editor.asmdef", false),
-        );
+        for &(rel, bytes) in EMBEDDED_EDITOR_FILES {
+            let mut parts: Vec<&str> = rel.split('/').collect();
+            parts.pop();
+            for depth in 2..=parts.len() {
+                let dir = parts[..depth].join("/");
+                files
+                    .entry(format!("{dir}.meta"))
+                    .or_insert_with(|| meta_bytes(&dir, true));
+            }
+            files.insert(rel.to_owned(), bytes.to_vec());
+            files.insert(format!("{rel}.meta"), meta_bytes(rel, false));
+        }
     }
 
     if dest.exists() {

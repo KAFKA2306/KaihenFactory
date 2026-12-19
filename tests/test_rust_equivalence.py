@@ -164,6 +164,77 @@ class RustEquivalenceTests(unittest.TestCase):
                 status["vpm_excluded_dev"], list(kaihen.EXCLUDED_DEV_VPM_PACKAGES)
             )
 
+    def test_portable_exe_deploys_every_editor_script(self) -> None:
+        exe = _exe_path()
+        repo_editor = ROOT / "unity" / "Editor"
+        expected = {
+            "Editor/" + p.relative_to(repo_editor).as_posix(): p.read_bytes()
+            for p in repo_editor.rglob("*")
+            if p.is_file() and p.suffix in {".cs", ".asmdef"}
+        }
+        self.assertIn("Editor/KaihenBlendshape.cs", expected)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            portable = tmp_path / "portable"
+            portable.mkdir()
+            copied_exe = portable / "kaihenfactory.exe"
+            shutil.copy2(exe, copied_exe)
+            booth = tmp_path / "booth"
+            booth.mkdir()
+            unity_parent = tmp_path / "work"
+            unity = unity_parent / "KaihenFactory" / "default"
+            (unity / "Assets").mkdir(parents=True)
+            (unity / "ProjectSettings").mkdir(parents=True)
+            (unity / "Packages").mkdir(parents=True)
+            (unity / "ProjectSettings" / "ProjectVersion.txt").write_text(
+                "m_EditorVersion: 2022.3.22f1\n", encoding="utf-8"
+            )
+            locked = {}
+            for name, version in kaihen.vpm_package_specs()[0].items():
+                locked[name] = {"version": version}
+                pkg_dir = unity / "Packages" / name
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                (pkg_dir / "package.json").write_text("{}", encoding="utf-8")
+            (unity / "Packages" / "vpm-manifest.json").write_text(
+                json.dumps({"locked": locked}), encoding="utf-8"
+            )
+            (portable / "config.json").write_text(
+                json.dumps(
+                    {
+                        "paths": {
+                            "BOOTH_ROOT": str(booth),
+                            "UNITY_PROJECT_ROOT": str(unity_parent),
+                        },
+                        "workspace": "KaihenFactory/default",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse((portable / "unity").exists())
+
+            proc = subprocess.run(
+                [str(copied_exe), "--task", "unity-init"],
+                cwd=portable,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            dest = unity / "Packages" / "com.kaihenfactory.avatar"
+            for rel, content in expected.items():
+                self.assertEqual(
+                    (dest / rel).read_bytes(), content,
+                    f"portable exe missing or mismatched {rel}",
+                )
+                self.assertTrue((dest / f"{rel}.meta").is_file(), f"missing {rel}.meta")
+            self.assertEqual(
+                (dest / "Editor" / "KaihenBlendshape.cs").read_bytes(),
+                (repo_editor / "KaihenBlendshape.cs").read_bytes(),
+            )
+
     def test_check_setup_equivalence_preinit_and_initialized(self) -> None:
         exe = _exe_path()
         with tempfile.TemporaryDirectory() as tmp:

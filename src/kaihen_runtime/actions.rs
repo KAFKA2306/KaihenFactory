@@ -2509,13 +2509,28 @@ fn code_fingerprint(root: &Path) -> String {
     for rel in [
         "src/kaihenfactory/kaihen.py",
         "src/kaihenfactory/unitypackage.py",
-        "unity/Editor/Batch.cs",
         "unity/package.json",
         "dbt/compiled/pipeline.json",
     ] {
         let p = root.join(rel);
         if let Some(hex) = hash_file_hex_opt(&p) {
             items.push((rel.to_owned(), hex));
+        }
+    }
+    let editor_dir = root.join("unity/Editor");
+    if editor_dir.is_dir() {
+        for entry in walkdir::WalkDir::new(&editor_dir).into_iter().flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("cs" | "asmdef")
+                )
+            {
+                if let (Ok(rel), Some(hex)) = (posix_rel(p, root), hash_file_hex_opt(p)) {
+                    items.push((rel, hex));
+                }
+            }
         }
     }
     for subdir in ["models", "macros"] {
