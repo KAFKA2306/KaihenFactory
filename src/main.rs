@@ -1131,17 +1131,21 @@ struct IssuePartition<'a> {
     actionable_open: Vec<&'a Value>,
     warnings: Vec<&'a Value>,
     resolved: Vec<&'a Value>,
+    historical: Vec<&'a Value>,
 }
 
 fn partition_issues(issues: &[Value]) -> IssuePartition<'_> {
     let mut actionable_open = Vec::new();
     let mut warnings = Vec::new();
     let mut resolved = Vec::new();
+    let mut historical = Vec::new();
     for row in issues {
         let is_open = row["state"] == "open";
         let is_warning = row["event_type"] == "warning";
         if is_warning {
             warnings.push(row);
+        } else if row["state"] == "superseded" {
+            historical.push(row);
         } else if is_open {
             actionable_open.push(row);
         } else {
@@ -1152,7 +1156,24 @@ fn partition_issues(issues: &[Value]) -> IssuePartition<'_> {
         actionable_open,
         warnings,
         resolved,
+        historical,
     }
+}
+
+fn count_archivable_stopped_uploads(uploads: &[Value]) -> usize {
+    let mut ids = HashSet::new();
+    for row in uploads {
+        if row["state"].as_str() != Some("stopped") {
+            continue;
+        }
+        if row["output_prefab_guid"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            continue;
+        }
+        if let Some(id) = row["selection_id"].as_str().filter(|s| !s.trim().is_empty()) {
+            ids.insert(id.to_owned());
+        }
+    }
+    ids.len()
 }
 
 fn upload_has_preview_images(row: &Value, variant_previews_root: Option<&Path>) -> bool {
@@ -1933,6 +1954,7 @@ fn should_clear_input_watch_after_task(task: &str) -> bool {
             | "recover-attempt"
             | "propose"
             | "cancel-avatar-request"
+            | "archive-stopped-requests"
             | "dismiss-avatar-upload"
             | "approve-avatar-visual"
             | "propose-edit"
@@ -4021,7 +4043,12 @@ impl App {
             self.active_proposal_origin = row["origin"].as_str().map(str::to_owned);
             self.active_proposal_key = row["proposal_key"].as_str().map(str::to_owned);
         }
-        self.compatible = false;
+        let saved_confirmed = row["compatibility_confirmed"].as_bool() == Some(true)
+            && matches!(
+                row["compatibility_source"].as_str(),
+                Some("manual" | "previous_upload" | "mochifitter")
+            );
+        self.compatible = saved_confirmed;
         self.combo_rule_loaded_key = self.current_combination_key();
         self.combo_rule_manual_edit = true;
         self.active_combination_rule_ids = self
@@ -4594,20 +4621,25 @@ fn render_issue_card(
 ) -> Option<(String, String)> {
     let mut selected_target = None;
     let is_open = row["state"] == "open";
+    let is_superseded = row["state"] == "superseded";
     let is_warning = row["event_type"] == "warning";
     theme::card_frame(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             theme::badge(
                 ui,
-                if !is_open {
+                if is_superseded {
+                    theme::Tone::Neutral
+                } else if !is_open {
                     theme::Tone::Success
                 } else if is_warning {
                     theme::Tone::Warning
                 } else {
                     theme::Tone::Danger
                 },
-                if !is_open {
+                if is_superseded {
+                    "履歴（旧候補）"
+                } else if !is_open {
                     "✓ 解決済み"
                 } else if is_warning {
                     "⚠ 警告"
@@ -4640,6 +4672,13 @@ fn render_issue_card(
             }
         });
         ui.label(row["symptom_summary"].as_str().unwrap_or("診断詳細がありません"));
+        if is_superseded {
+            ui.label(
+                egui::RichText::new("古い候補（置換・取消済みの予約）の失敗記録です。現在の対応対象ではありません。")
+                    .small()
+                    .color(theme::MUTED_FOREGROUND),
+            );
+        }
         if is_open {
             if let Some(resume) = row["resume_condition"].as_str().filter(|s| !s.trim().is_empty()) {
                 ui.label(
@@ -6534,6 +6573,25 @@ impl App {
                                     Err(e) => self.status = e,
                                 }
                             }
+                            let stopped_archive_count =
+                                count_archivable_stopped_uploads(&self.catalog.uploads);
+                            if stopped_archive_count > 0
+                                && ui
+                                    .add_enabled(
+                                        self.ready && !busy,
+                                        egui::Button::new(format!(
+                                            "停止中の古い予約を履歴へ移動 ({stopped_archive_count}件)"
+                                        )),
+                                    )
+                                    .on_hover_text("生成前のまま失敗して残っている停止予約を取り消して履歴へ移します（失敗記録は保持します）。")
+                                    .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                    .clicked()
+                            {
+                                match self.start_task("archive-stopped-requests", &[]) {
+                                    Ok(()) => self.status = "停止中の古い予約を履歴へ移動中…".into(),
+                                    Err(e) => self.status = e,
+                                }
+                            }
                             let mut picked_issue_target = None;
                             {
                                 let issue_groups = partition_issues(&self.catalog.issues);
@@ -6585,6 +6643,22 @@ impl App {
                                                 .auto_shrink([false, true])
                                                 .show(ui, |ui| {
                                                     for row in &issue_groups.resolved {
+                                                        let _ = render_issue_card(ui, row, &self.catalog.uploads);
+                                                    }
+                                                });
+                                        });
+                                }
+                                if !issue_groups.historical.is_empty() {
+                                    egui::CollapsingHeader::new(format!("過去の候補の失敗履歴 ({}件)", issue_groups.historical.len()))
+                                        .id_salt("issues-historical-history")
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("issues-historical-scroll")
+                                                .max_height(160.0)
+                                                .auto_shrink([false, true])
+                                                .show(ui, |ui| {
+                                                    for row in &issue_groups.historical {
                                                         let _ = render_issue_card(ui, row, &self.catalog.uploads);
                                                     }
                                                 });
@@ -7082,6 +7156,7 @@ impl App {
                 match self.center_tab {
                     CenterTab::Gallery => {
                         let mut cancel_requested = None;
+                        let mut archive_stopped_requested = false;
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
                         let mut save_combo_rule_requested: Option<String> = None;
@@ -7222,6 +7297,22 @@ impl App {
                                             .small()
                                             .color(theme::WARNING_FG),
                                     );
+                                    let stopped_archive_count =
+                                        count_archivable_stopped_uploads(&self.catalog.uploads);
+                                    if stopped_archive_count > 0
+                                        && ui
+                                            .add_enabled(
+                                                idle,
+                                                egui::Button::new(format!(
+                                                    "停止中の古い予約をまとめて履歴へ移動 ({stopped_archive_count}件)"
+                                                )),
+                                            )
+                                            .on_hover_text("古い候補の停止予約を取り消して履歴へ移します。失敗の記録と理由は残ります。")
+                                            .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                            .clicked()
+                                    {
+                                        archive_stopped_requested = true;
+                                    }
                                     ui.add_space(theme::SPACE_1);
                                     for row in &action_required_rows {
                                         let st = row["state"].as_str().unwrap_or("");
@@ -7668,6 +7759,12 @@ impl App {
                         if let Some(id) = cancel_requested {
                             match self.start_task("cancel-avatar-request", &["--", id.as_str()]) {
                                 Ok(()) => self.status = "予約を取り消し中…".into(),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if archive_stopped_requested {
+                            match self.start_task("archive-stopped-requests", &[]) {
+                                Ok(()) => self.status = "停止中の古い予約を履歴へ移動中…".into(),
                                 Err(e) => self.status = e,
                             }
                         }
@@ -8559,6 +8656,80 @@ mod tests {
         assert_eq!(app.superseding_selection_id, None);
     }
 
+    #[test]
+    fn reopening_saved_chain_restores_outfit_step3_check_and_tryon_action() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_parent = root.path().join("ws");
+        let unity_proj = workspace_parent.join("KaihenFactory/default");
+        fs::create_dir_all(unity_proj.join(".kaihenfactory/requests")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": "",
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let mut app = App::new(root.path().to_path_buf(), egui::Context::default());
+        app.ready = true;
+        app.paths = ["booth".into(), workspace_parent.to_string_lossy().into_owned()];
+        let av = sample_product("local:b1", "Avatar A", "avatar", Some("1001"), vec![]);
+        let cloth = sample_product("local:b2", "Outfit B", "clothing", Some("2001"), vec!["1001"]);
+        app.catalog.products = vec![av, cloth];
+
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let old_req = json!({
+            "selection_id": old_id,
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "b".repeat(32),
+            "avatar_package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "b".repeat(32),
+                "package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "avatar_name": "Saved Chain",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native",
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        });
+
+        app.restore_selection_for_reedit(&old_req, Some("stopped")).unwrap();
+        assert_eq!(app.items, vec!["local:b2"]);
+        assert!(app.compatible, "saved Step 3 confirmation must be restored");
+        assert_eq!(app.selection_source(), Some("manual"));
+        assert_eq!(app.action_disabled_reason(), None);
+        assert_eq!(app.superseding_selection_id.as_deref(), Some(old_id));
+
+        let (new_id, _) = app.save_selection().unwrap();
+        let saved_raw = fs::read_to_string(
+            unity_proj.join(".kaihenfactory/requests").join(format!("{new_id}.json")),
+        )
+        .unwrap();
+        let saved_json: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved_json["compatibility_confirmed"], true);
+        assert_eq!(saved_json["compatibility_source"], "manual");
+
+        let mut reopened = App::new(root.path().to_path_buf(), egui::Context::default());
+        reopened.ready = true;
+        reopened.paths = ["booth".into(), workspace_parent.to_string_lossy().into_owned()];
+        reopened.catalog.products = app.catalog.products.clone();
+        reopened.restore_selection_for_reedit(&saved_json, Some("pending")).unwrap();
+        assert_eq!(reopened.avatar.as_deref(), Some("local:b1"));
+        assert_eq!(reopened.items, vec!["local:b2"]);
+        assert!(reopened.selections.contains_key("local:b1"));
+        assert!(reopened.selections.contains_key("local:b2"));
+        assert!(reopened.compatible, "reopened saved chain must keep Step 3 checked");
+        assert_eq!(reopened.selection_source(), Some("manual"));
+        assert_eq!(reopened.action_disabled_reason(), None);
+    }
+
     fn relative_luminance(c: egui::Color32) -> f64 {
         let lin = |ch: u8| {
             let s = ch as f64 / 255.0;
@@ -9154,17 +9325,30 @@ mod tests {
             json!({"issue_id": "warn1", "state": "open", "event_type": "warning"}),
             json!({"issue_id": "warn2", "state": "open", "event_type": "warning"}),
             json!({"issue_id": "res1", "state": "resolved", "event_type": "error"}),
+            json!({"issue_id": "old1", "state": "superseded", "event_type": "error"}),
         ];
         let parts = partition_issues(&issues);
         assert_eq!(parts.actionable_open.len(), 1);
         assert_eq!(parts.warnings.len(), 2);
         assert_eq!(parts.resolved.len(), 1);
+        assert_eq!(parts.historical.len(), 1);
 
         let mut catalog = Catalog::default();
         catalog.issues = issues;
         let tmp = tempfile::tempdir().unwrap();
         let flags = compute_cached_flags(&catalog, tmp.path(), tmp.path(), &json!({}), true);
         assert_eq!(flags.open_actionable_issue_count, 1);
+    }
+
+    #[test]
+    fn archivable_stopped_uploads_exclude_generated_outputs_and_deduplicate_platforms() {
+        let uploads = vec![
+            json!({"selection_id": "aaaaaaaa-1111-4111-8111-111111111111", "state": "stopped", "platform": "windows"}),
+            json!({"selection_id": "aaaaaaaa-1111-4111-8111-111111111111", "state": "stopped", "platform": "quest"}),
+            json!({"selection_id": "bbbbbbbb-2222-4222-8222-222222222222", "state": "stopped", "platform": "windows", "output_prefab_guid": "9".repeat(32)}),
+            json!({"selection_id": "cccccccc-3333-4333-8333-333333333333", "state": "pending", "platform": "windows"}),
+        ];
+        assert_eq!(count_archivable_stopped_uploads(&uploads), 1);
     }
 
     #[test]

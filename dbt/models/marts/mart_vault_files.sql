@@ -242,7 +242,15 @@ resolved_issues as (
         rp.slug as req_slug
     from {{ ref('mart_issues') }} i
     left join request_pages rp on rp.selection_id = i.selection_id
-    where i.state != 'open'
+    where i.state = 'resolved'
+),
+historical_issues as (
+    select
+        i.*,
+        rp.slug as req_slug
+    from {{ ref('mart_issues') }} i
+    left join request_pages rp on rp.selection_id = i.selection_id
+    where i.state = 'superseded'
 ),
 upload_summary_by_state as (
     select
@@ -291,7 +299,8 @@ request_issue_counts as (
     select
         selection_id,
         count(*) filter (where state = 'open') as open_cnt,
-        count(*) filter (where state != 'open') as resolved_cnt
+        count(*) filter (where state = 'resolved') as resolved_cnt,
+        count(*) filter (where state = 'superseded') as superseded_cnt
     from {{ ref('mart_issues') }}
     group by selection_id
 ),
@@ -509,7 +518,7 @@ select
         ((select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'pending') +
          (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'cau_registered'))::varchar ||
         ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
-    '| Issue（要対応 / 警告記録 / 解決済み） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'warning')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
+    '| Issue（要対応 / 警告記録 / 解決済み / 旧候補履歴） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'warning')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'superseded')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
     '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
     '| 未所持の無料BOOTH候補（所持アバター適合 / 全体） | ' ||
         (select count(*) from {{ ref('mart_free_candidates') }} where matched_count > 0)::varchar || ' / ' ||
@@ -936,7 +945,8 @@ select
     '| --- | ---: | ---: |' || chr(10) ||
     '| 要対応 Issue (`open`) | ' || (select count(*) from actionable_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from actionable_issues)::varchar || ' |' || chr(10) ||
     '| 記録済み警告 (`warning`) | ' || (select count(*) from warning_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from warning_issues)::varchar || ' |' || chr(10) ||
-    '| 解決済み (`resolved`) | ' || (select count(*) from resolved_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from resolved_issues)::varchar || ' |' || chr(10) || chr(10) ||
+    '| 解決済み (`resolved`) | ' || (select count(*) from resolved_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from resolved_issues)::varchar || ' |' || chr(10) ||
+    '| 過去の候補の失敗履歴 (`superseded`) | ' || (select count(*) from historical_issues)::varchar || ' | ' || (select coalesce(sum(occurrences), 0) from historical_issues)::varchar || ' |' || chr(10) || chr(10) ||
     '## 未解決の Issue と警告記録' || chr(10) || chr(10) ||
     coalesce((
         select string_agg(
@@ -1021,7 +1031,23 @@ select
             chr(10) order by i.resolved_at desc nulls last, i.issue_id
         )
         from resolved_issues i
-    ), '解決済みのIssueはまだありません。') || chr(10) as content
+    ), '解決済みのIssueはまだありません。') || chr(10) || chr(10) ||
+    '## 過去の候補の失敗履歴 (`superseded`)' || chr(10) || chr(10) ||
+    coalesce((
+        select string_agg(
+            '### ' || coalesce(nullif(i.stage_label, ''), '-') || ' / ' || coalesce(nullif(i.platform, ''), '-') || chr(10) || chr(10) ||
+            '- リクエスト: ' || case when i.req_slug is not null then '[選択記録](requests/' || i.req_slug || '.md)' else '選択記録なし' end ||
+            ' · 状態: `superseded`（置換・取消済みの旧候補。現在の対応対象外）' || chr(10) ||
+            '- **症状**: ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_summary, ''), '-')")) }} || chr(10) ||
+            '<details><summary>診断詳細</summary>' || chr(10) || chr(10) ||
+            '- 問題キー: `' || i.issue_id || '` · エラーコード: `' || coalesce(nullif(i.error_code, ''), '-') || '`' || chr(10) ||
+            '- 選択ID: `' || coalesce(nullif(i.selection_id, ''), '-') || '`' || chr(10) || chr(10) ||
+            {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(i.symptom_detail, ''), '診断詳細なし')")) }} || chr(10) || chr(10) ||
+            '</details>',
+            chr(10) order by i.last_seen desc nulls last, i.issue_id
+        )
+        from historical_issues i
+    ), '過去の候補の失敗履歴はありません。') || chr(10) as content
 
 union all
 

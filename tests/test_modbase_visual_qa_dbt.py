@@ -549,6 +549,33 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             sel_missing_preview = str(uuid.uuid4())
             sel_mf_per_item = str(uuid.uuid4())
             sel_mf_from_res = str(uuid.uuid4())
+            sel_old_failed = str(uuid.uuid4())
+            sel_old_retry = str(uuid.uuid4())
+            sel_current_failed = str(uuid.uuid4())
+            old_failed_req = {
+                "selection_id": sel_old_failed, "decision": "accepted", "saved_at_ns": 400,
+                "avatar_name": "Old Failed Candidate", "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": av_guid, "platforms": ["windows"],
+                "compatibility_confirmed": True, "compatibility_source": "manual", "items": [],
+            }
+            old_failed_hash = kaihen.request_hash(old_failed_req)
+            old_failed_req["request_hash"] = old_failed_hash
+            old_retry_req = {
+                "selection_id": sel_old_retry, "decision": "accepted", "saved_at_ns": 500,
+                "supersedes_selection_id": sel_old_failed,
+                "avatar_name": "Latest Retried Candidate", "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": av_guid, "platforms": ["windows"],
+                "compatibility_confirmed": True, "compatibility_source": "manual", "items": [],
+            }
+            old_retry_req["request_hash"] = kaihen.request_hash(old_retry_req)
+            current_failed_req = {
+                "selection_id": sel_current_failed, "decision": "accepted", "saved_at_ns": 600,
+                "avatar_name": "Current Failed Candidate", "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": av_guid, "platforms": ["windows"],
+                "compatibility_confirmed": True, "compatibility_source": "manual", "items": [],
+            }
+            current_failed_hash = kaihen.request_hash(current_failed_req)
+            current_failed_req["request_hash"] = current_failed_hash
             (sources / "requests.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_legacy, "decision": "accepted", "avatar_name": "Legacy", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
                 json.dumps({"selection_id": sel_review, "decision": "accepted", "avatar_name": "ReviewReq", "avatar_product_key": "local:b1", "avatar_prefab_guid": av_guid, "platforms": ["windows"], "compatibility_confirmed": True, "compatibility_source": "manual", "items": []}),
@@ -582,6 +609,9 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                         "profile_id": "", "remove_objects": [],
                     }],
                 }),
+                json.dumps(old_failed_req),
+                json.dumps(old_retry_req),
+                json.dumps(current_failed_req),
             ]) + "\n", encoding="utf-8")
             (sources / "results.ndjson").write_text("\n".join([
                 json.dumps({"selection_id": sel_missing_preview, "state": "cau_registered",
@@ -594,7 +624,28 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
                 json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
             ]) + "\n", encoding="utf-8")
-            (sources / "events.ndjson").write_text("", encoding="utf-8")
+            old_error_event = {
+                "event_id": "old-candidate-error", "event_type": "error", "attempt_id": "old-attempt-1",
+                "selection_id": sel_old_failed, "stage": "入力確認",
+                "symptom": "Binder Error: Referenced table \"a\" not found in FROM clause!",
+                "occurred_at": "2026-12-01T02:00:00Z", "request_hash": old_failed_hash,
+                "source": "logs", "occurred_at_epoch_ms": 1764554400000,
+                "resume_condition": "最新候補で再実行してください", "condition_hash": "c" * 64,
+                "dependency_hashes": [],
+            }
+            current_error_event = {
+                "event_id": "current-candidate-error", "event_type": "error", "attempt_id": "current-attempt-1",
+                "selection_id": sel_current_failed, "stage": "入力確認",
+                "symptom": "Binder Error: Referenced table \"a\" not found in FROM clause!",
+                "occurred_at": "2026-12-01T03:00:00Z", "request_hash": current_failed_hash,
+                "source": "logs", "occurred_at_epoch_ms": 1764558000000,
+                "resume_condition": "原因を解消して再実行してください", "condition_hash": "d" * 64,
+                "dependency_hashes": [],
+            }
+            (sources / "events.ndjson").write_text(
+                "\n".join([json.dumps(old_error_event), json.dumps(current_error_event)]) + "\n",
+                encoding="utf-8",
+            )
             (sources / "assets.ndjson").write_text("", encoding="utf-8")
             (sources / "mod_base_overrides.ndjson").write_text("", encoding="utf-8")
             (sources / "combination_rules.ndjson").write_text("\n".join([
@@ -688,6 +739,31 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(uploads[sel_review], ("upload_review_required", True))
                 self.assertEqual(uploads[sel_pass], ("cau_registered", False))
                 self.assertEqual(uploads[sel_missing_preview], ("upload_review_required", False))
+
+                # Retired-candidate failures are history, not current actionable errors.
+                issue_states = dict(con.execute(
+                    "select selection_id, state from main.mart_issues where selection_id in (?, ?)",
+                    [sel_old_failed, sel_current_failed],
+                ).fetchall())
+                self.assertEqual(issue_states[sel_old_failed], "superseded")
+                self.assertEqual(issue_states[sel_current_failed], "open")
+                self.assertEqual(con.execute(
+                    "select count from main.mart_overview where metric = 'issue_kind' and category = 'actionable'"
+                ).fetchone()[0], 1)
+                self.assertEqual(con.execute(
+                    "select count from main.mart_overview where metric = 'issue_state' and category = 'superseded'"
+                ).fetchone()[0], 1)
+                self.assertEqual(con.execute(
+                    "select count(*) from main.mart_uploads where selection_id = ?", [sel_old_failed]
+                ).fetchone()[0], 0)
+                old_candidate_md, = con.execute(
+                    "select content from main.mart_vault_files where path = 'wiki/issues.md'"
+                ).fetchone()
+                open_part, history_part = old_candidate_md.split("## 過去の候補の失敗履歴", 1)
+                self.assertIn(sel_current_failed, open_part)
+                self.assertNotIn(sel_old_failed, open_part)
+                self.assertIn(sel_old_failed, history_part)
+                self.assertIn("`superseded`", history_part)
 
                 mf_pairs = {r[0] for r in con.execute(
                     "select source_profile_id from main.mart_combinations where compatibility_tier = 'convertible' and avatar_product_key = 'local:b2'"

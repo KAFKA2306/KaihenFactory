@@ -1462,6 +1462,52 @@ pub fn resolve_cancelled_issues(
     Ok(count)
 }
 
+pub fn archive_stopped_requests(
+    unity: &Path,
+    data: &Path,
+    db_dir: &Path,
+) -> Result<usize, String> {
+    let db_path = safe_rel(db_dir, "kaihen.duckdb")?;
+    let stopped: Vec<String> = {
+        let conn = crate::dbt_pipeline::open_read_only(&db_path)?;
+        let mut stmt = conn
+            .prepare(
+                "select distinct selection_id from main.mart_uploads \
+                 where state = 'stopped' and selection_id is not null order by selection_id",
+            )
+            .map_err(|e| format!("DuckDB prepare failed: {e}"))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| format!("DuckDB query failed: {e}"))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| format!("DuckDB row error: {e}"))? {
+            ids.push(row.get(0).map_err(|e| e.to_string())?);
+        }
+        ids
+    };
+    let mut archived = 0usize;
+    for sid in stopped {
+        let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{sid}.json"))?;
+        if result_path.exists() {
+            continue;
+        }
+        let (sel_id, sel_hash, cancel_id) = match cancel_pending(unity, data, &sid) {
+            Ok(v) => v,
+            Err(e)
+                if e.contains("already superseded")
+                    || e.contains("Generated or partial output exists")
+                    || e.contains("Upload history exists") =>
+            {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
+        resolve_cancelled_issues(unity, db_dir, &sel_id, &sel_hash, &cancel_id)?;
+        archived += 1;
+    }
+    Ok(archived)
+}
+
 pub fn dismiss_generated(
     unity: &Path,
     data: &Path,

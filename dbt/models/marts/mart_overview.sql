@@ -37,7 +37,7 @@ upload_groups as (
 issue_groups as (
     select 'issue_state' as metric, states.category,
         count(i.issue_id) filter (where i.state = states.category) as count
-    from (values ('open'), ('resolved')) as states(category)
+    from (values ('open'), ('resolved'), ('superseded')) as states(category)
     left join {{ ref('mart_issues') }} i on true
     group by states.category
 ),
