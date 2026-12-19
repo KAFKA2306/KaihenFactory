@@ -3127,6 +3127,34 @@ class VisualQaFailedError(RuntimeError):
         self.preview_paths = list(preview_paths or ())
 
 
+class FaceEmoPrecheckFailedError(RuntimeError):
+    def __init__(self, message, checks=None):
+        super().__init__(message)
+        self.checks = list(checks or ())
+
+
+def _faceemo_precheck_prerequisites(checks, fallback):
+    rows = []
+    for c in checks or ():
+        if c.get("severity") != "critical":
+            continue
+        path = str(c.get("path") or "")
+        field = str(c.get("field") or "")
+        target = path + (":" + field if path and field else field)
+        rows.append({
+            "kind": "faceemo_precheck_failed",
+            "target": c.get("code"),
+            "summary": c.get("summary"),
+            "referrers": [target] if target else [],
+        })
+    return rows or [{
+        "kind": "faceemo_precheck_failed",
+        "target": None,
+        "summary": fallback,
+        "referrers": [],
+    }]
+
+
 def _validate_target_path(raw, allow_empty=False):
     if raw is None or raw == "":
         if allow_empty:
@@ -3730,6 +3758,7 @@ def completed_batch(unity, response, attempt):
         or result.get("selection_id") != id_ or result.get("request_hash") != attempt["request_hash"]
         or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
         or result.get("upload_setting_id") != cau
+        or result.get("faceemo_precheck_status") == "failed"
         or not re.fullmatch(r"[0-9a-f]{32}", str(result.get("output_prefab_guid", "")))):
         raise ValueError("No matching completed Unity batch")
     for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256"),
@@ -5076,6 +5105,12 @@ def classify_runtime_error(stage, exc, message):
             }],
             "resume_condition": "4アングルプレビューと素体除去・BlendShape・シェーダー設定を確認してから再実行してください。",
         }
+    if isinstance(exc, FaceEmoPrecheckFailedError):
+        return {
+            "error_code": "faceemo_precheck_failed",
+            "missing_prerequisites": _faceemo_precheck_prerequisites(exc.checks, str(exc)),
+            "resume_condition": "Face Emoの生成物（出力Prefab・ExMenu・FX・FaceEmoProject）の不合格項目を確認し、衣装やアバター設定を見直してから再実行してください。",
+        }
     if isinstance(exc, ImportDependencyError):
         return {
             "error_code": exc.error_code,
@@ -5820,6 +5855,14 @@ def run(
                             summary,
                             checks=batch_res.get("visual_qa_checks") or [],
                             preview_paths=batch_res.get("preview_paths") or [],
+                        )
+                    elif (batch_res.get("attempt_id") == attempt["attempt_id"]
+                            and batch_res.get("selection_id") == id_
+                            and batch_res.get("state") == "faceemo_precheck_failed"):
+                        summary = batch_res.get("faceemo_precheck_summary") or "Face Emo事前チェックで不合格項目を検出しました"
+                        exc = FaceEmoPrecheckFailedError(
+                            summary,
+                            checks=batch_res.get("faceemo_precheck_checks") or [],
                         )
                 except (OSError, json.JSONDecodeError, ValueError):
                     pass

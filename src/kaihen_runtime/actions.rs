@@ -39,6 +39,10 @@ pub enum ActionError {
         checks: Vec<Value>,
         preview_paths: Vec<String>,
     },
+    FaceEmoPrecheckFailed {
+        summary: String,
+        checks: Vec<Value>,
+    },
     ImportDependency(ImportErrorInfo),
     SubprocessFailed {
         stage: String,
@@ -55,7 +59,8 @@ impl std::fmt::Display for ActionError {
             ActionError::CompatibilityUnconfirmed(m)
             | ActionError::CheckpointUserModified(m)
             | ActionError::Other(m) => f.write_str(m),
-            ActionError::VisualQaFailed { summary, .. } => f.write_str(summary),
+            ActionError::VisualQaFailed { summary, .. }
+            | ActionError::FaceEmoPrecheckFailed { summary, .. } => f.write_str(summary),
             ActionError::ImportDependency(info) => f.write_str(&info.message),
             ActionError::SubprocessFailed {
                 stage,
@@ -1295,6 +1300,7 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
         || result.get("selection_id").and_then(Value::as_str) != Some(id.as_str())
         || result.get("request_hash") != attempt.get("request_hash")
         || result.get("state").and_then(Value::as_str) != Some("cau_registered")
+        || result.get("faceemo_precheck_status").and_then(Value::as_str) == Some("failed")
         || result.get("output_prefab_path").and_then(Value::as_str) != Some(output.as_str())
         || result.get("upload_setting_id").and_then(Value::as_str) != Some(cau.as_str())
         || !result
@@ -2825,6 +2831,42 @@ pub fn classify_runtime_error(stage: &str, err: &ActionError, message: &str) -> 
                 "error_code": "visual_qa_failed",
                 "missing_prerequisites": prereqs,
                 "resume_condition": "4アングルプレビューと素体除去・BlendShape・シェーダー設定を確認してから再実行してください。",
+            })
+        }
+        ActionError::FaceEmoPrecheckFailed { summary, checks } => {
+            let mut prereqs: Vec<Value> = checks
+                .iter()
+                .filter(|c| c.get("severity").and_then(Value::as_str) == Some("critical"))
+                .map(|c| {
+                    let path = c.get("path").and_then(Value::as_str).unwrap_or("");
+                    let field = c.get("field").and_then(Value::as_str).unwrap_or("");
+                    let target = if !path.is_empty() && !field.is_empty() {
+                        format!("{path}:{field}")
+                    } else if !path.is_empty() {
+                        path.to_owned()
+                    } else {
+                        field.to_owned()
+                    };
+                    json!({
+                        "kind": "faceemo_precheck_failed",
+                        "target": c.get("code").cloned().unwrap_or(Value::Null),
+                        "summary": c.get("summary").cloned().unwrap_or(Value::Null),
+                        "referrers": if target.is_empty() { vec![] } else { vec![target] },
+                    })
+                })
+                .collect();
+            if prereqs.is_empty() {
+                prereqs.push(json!({
+                    "kind": "faceemo_precheck_failed",
+                    "target": Value::Null,
+                    "summary": summary,
+                    "referrers": [],
+                }));
+            }
+            json!({
+                "error_code": "faceemo_precheck_failed",
+                "missing_prerequisites": prereqs,
+                "resume_condition": "Face Emoの生成物（出力Prefab・ExMenu・FX・FaceEmoProject）の不合格項目を確認し、衣装やアバター設定を見直してから再実行してください。",
             })
         }
         ActionError::ImportDependency(info) => {
@@ -5454,6 +5496,23 @@ pub fn run_create_avatar(
                                 checks,
                                 preview_paths,
                             };
+                        } else if batch_res.get("attempt_id") == attempt.get("attempt_id")
+                            && batch_res.get("selection_id").and_then(Value::as_str)
+                                == Some(id.as_str())
+                            && batch_res.get("state").and_then(Value::as_str)
+                                == Some("faceemo_precheck_failed")
+                        {
+                            let summary = batch_res
+                                .get("faceemo_precheck_summary")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Face Emo事前チェックで不合格項目を検出しました")
+                                .to_owned();
+                            let checks = batch_res
+                                .get("faceemo_precheck_checks")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            exc = ActionError::FaceEmoPrecheckFailed { summary, checks };
                         }
                     }
                 }
@@ -5464,6 +5523,7 @@ pub fn run_create_avatar(
                         ActionError::ImportDependency(_) => "ImportDependencyError",
                         ActionError::CheckpointUserModified(_) => "CheckpointUserModifiedError",
                         ActionError::VisualQaFailed { .. } => "VisualQaFailedError",
+                        ActionError::FaceEmoPrecheckFailed { .. } => "FaceEmoPrecheckFailedError",
                         ActionError::CompatibilityUnconfirmed(_) => "CompatibilityUnconfirmed",
                         ActionError::SubprocessFailed { .. } => "CalledProcessError",
                         ActionError::Other(_) => "RuntimeError",
@@ -6208,6 +6268,48 @@ mod duckdb_asset_alias_tests {
         let none = check_unity_resume_prerequisites(&unity, &data, sid, &req_hash, &[], None)
             .unwrap_err();
         assert!(none.contains("停止中の失敗が記録されていない"), "{none}");
+    }
+}
+
+#[cfg(test)]
+mod faceemo_precheck_error_tests {
+    use super::*;
+
+    #[test]
+    fn faceemo_precheck_failure_classifies_with_target_path_and_japanese_resume_condition() {
+        let error = ActionError::FaceEmoPrecheckFailed {
+            summary: "Face Emo事前チェック不合格 (1件)".to_owned(),
+            checks: vec![json!({
+                "code": "prefab.targetavatar",
+                "severity": "critical",
+                "summary": "Face Emoの対象アバター参照 (TargetAvatar) を出力Prefabの親チェーンから解決できません: missing",
+                "path": "Assets/Test/GeneratedVariant.prefab",
+                "field": "RestorationCheckpoint.TargetAvatar",
+            })],
+        };
+        let classified = classify_runtime_error("Unity Batchmode", &error, "message");
+        assert_eq!(classified["error_code"], json!("faceemo_precheck_failed"));
+        assert_eq!(classified["missing_prerequisites"][0]["kind"], json!("faceemo_precheck_failed"));
+        assert_eq!(classified["missing_prerequisites"][0]["target"], json!("prefab.targetavatar"));
+        assert_eq!(
+            classified["missing_prerequisites"][0]["referrers"],
+            json!(["Assets/Test/GeneratedVariant.prefab:RestorationCheckpoint.TargetAvatar"])
+        );
+        assert!(classified["resume_condition"]
+            .as_str()
+            .unwrap()
+            .contains("Face Emo"));
+
+        let fallback = classify_runtime_error(
+            "Unity Batchmode",
+            &ActionError::FaceEmoPrecheckFailed {
+                summary: "FACEEMO_FALLBACK".to_owned(),
+                checks: vec![],
+            },
+            "message",
+        );
+        assert_eq!(fallback["missing_prerequisites"][0]["summary"], json!("FACEEMO_FALLBACK"));
+        assert_eq!(fallback["missing_prerequisites"][0]["referrers"], json!([]));
     }
 }
 

@@ -73,6 +73,9 @@ namespace KaihenFactory {
         [Serializable] public class VisualQaCheck {
             public string code, severity, summary, metric;
         }
+        [Serializable] public class FaceEmoPrecheckCheck {
+            public string code, severity, summary, path, field;
+        }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
             public string fit_mode, source_character, target_character, profile_id;
@@ -107,6 +110,8 @@ namespace KaihenFactory {
             public string[] combination_rule_hits, auto_combination_adjustments;
             public string[] validation_warnings, validation_errors;
             public DependencyFile[] dependencies;
+            public string faceemo_precheck_status, faceemo_precheck_summary;
+            public FaceEmoPrecheckCheck[] faceemo_precheck_checks;
         }
         [Serializable] sealed class InspectTarget {
             public string cache_key, source_kind, package_sha256, prefab_guid, prefab_path, asset_path, preview_output_path;
@@ -247,6 +252,7 @@ namespace KaihenFactory {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             if (result == null || prefab == null || result.selection_id != id || result.state != "cau_registered" ||
                 string.Equals(result.visual_qa_status, "failed", StringComparison.Ordinal) ||
+                string.Equals(result.faceemo_precheck_status, "failed", StringComparison.Ordinal) ||
                 result.upload_setting_id != settingPath || result.output_prefab_path != path ||
                 result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path) ||
                 setting.avatarDescriptor == null ||
@@ -1084,12 +1090,17 @@ namespace KaihenFactory {
             AssetDatabase.AddObjectToAsset(asset, container);
         }
 
+        sealed class FaceEmoAutoSetup {
+            public FaceEmoLauncherComponent Launcher;
+            public FaceEmoProject Project;
+        }
+
         // FaceEmo is part of the core contract. Install its launcher, menu repository,
         // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
-        static void EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+        static FaceEmoAutoSetup EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
             if (HasExistingFaceEmoSetup(root)) {
                 Debug.Log("KaihenFactory: Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.");
-                return;
+                return null;
             }
             var descriptor = Components(root, DescriptorType)
                 .FirstOrDefault(c => c != null && c.gameObject == root) as MonoBehaviour;
@@ -1181,6 +1192,7 @@ namespace KaihenFactory {
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarParameters>() == null)
                 throw new InvalidOperationException("FaceEmo generated components are incomplete");
             AssetDatabase.SaveAssets();
+            return new FaceEmoAutoSetup { Launcher = launcher, Project = project };
         }
 
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
@@ -3157,7 +3169,7 @@ namespace KaihenFactory {
                     autoCombinationAdjustments, warnings);
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
                 ApplyStandardAdjustments(instance, job);
-                EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
+                var faceEmoAutoSetup = EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
                 PrepareQuestAndIosSettings(instance, job, warnings);
                 ValidateRigAndGimmicks(instance, job, attachedOutfits.ToArray(), warnings, validationErrors,
                     out var maxPosDelta, out var maxRotDelta);
@@ -3169,6 +3181,18 @@ namespace KaihenFactory {
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
+                // Item 234 (BUG3): align the auto-created Face Emo project asset with
+                // the saved Variant root name used by FaceEmoBackupper.RestorePath.
+                // Existing/user Face Emo assets are never modified here.
+                if (faceEmoAutoSetup != null && faceEmoAutoSetup.Launcher != null &&
+                    faceEmoAutoSetup.Launcher.AV3Setting != null) {
+                    var savedRootName = string.IsNullOrEmpty(saved.name)
+                        ? Path.GetFileNameWithoutExtension(output)
+                        : saved.name;
+                    faceEmoAutoSetup.Launcher.AV3Setting.TargetAvatarPath = "/" + savedRootName;
+                    EditorUtility.SetDirty(faceEmoAutoSetup.Launcher.AV3Setting);
+                    if (faceEmoAutoSetup.Project != null) EditorUtility.SetDirty(faceEmoAutoSetup.Project);
+                }
                 createdAssets.Add(output);
                 AssetDatabase.SaveAssets();
 
@@ -3195,14 +3219,16 @@ namespace KaihenFactory {
                 var resultTargetCharacter = DeriveMochiFitterResultField(job.target_character, itemFitResults, r => r.target_character);
                 var resultProfileId = DeriveMochiFitterResultField(job.profile_id, itemFitResults, r => r.profile_id);
 
-                if (qaStatus == "failed") {
-                    var failResult = new Result {
+                Result MakeResult(string state, string uploadSettingId, string outputPrefabGuid, string outputPrefabPath,
+                    string outputSha, string outputMetaSha, string settingSha, string settingMetaSha,
+                    DependencyFile[] deps, string[] errors) {
+                    return new Result {
                         selection_id = job.selection_id, request_hash = job.request_hash,
                         attempt_id = job.attempt_id,
-                        output_prefab_guid = "", output_prefab_path = "",
+                        output_prefab_guid = outputPrefabGuid, output_prefab_path = outputPrefabPath,
                         requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
                         requested_visibility = requestedVis, visibility_note = visNote,
-                        upload_setting_id = "", state = "visual_qa_failed",
+                        upload_setting_id = uploadSettingId, state = state,
                         fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
                         source_character = resultSourceCharacter, target_character = resultTargetCharacter,
                         profile_id = resultProfileId,
@@ -3225,12 +3251,72 @@ namespace KaihenFactory {
                         combination_rule_hits = job.combination_rule_hits ?? Array.Empty<string>(),
                         auto_combination_adjustments = autoCombinationAdjustments.Distinct(StringComparer.Ordinal).ToArray(),
                         validation_warnings = warnings.ToArray(),
-                        validation_errors = validationErrors.Concat(new[] { qaSummary }).Distinct().ToArray(),
-                        dependencies = Array.Empty<DependencyFile>(),
+                        validation_errors = errors,
+                        dependencies = deps,
+                        output_sha256 = outputSha, output_meta_sha256 = outputMetaSha,
+                        setting_sha256 = settingSha, setting_meta_sha256 = settingMetaSha,
                     };
+                }
+
+                if (qaStatus == "failed") {
+                    var failResult = MakeResult(
+                        "visual_qa_failed", "", "", "",
+                        "", "", "", "",
+                        Array.Empty<DependencyFile>(),
+                        validationErrors.Concat(new[] { qaSummary }).Distinct().ToArray());
                     WriteReceipt(Path.Combine(data, "batch-result.json"), failResult);
                     throw new InvalidOperationException("Visual QA failed: " + qaSummary);
                 }
+
+                // Face Emo precheck runs on the actually saved variant and generated
+                // FaceEmoProject/ExMenu/FX before CAU registration and before any
+                // upload-ready receipt exists. A provisional receipt is checked by
+                // the same qa.* rules as --result-json and overwritten on completion.
+                var precheckReceipt = MakeResult(
+                    "faceemo_precheck_pending", "", AssetDatabase.AssetPathToGUID(output), output,
+                    FileSha256(output), File.Exists(output + ".meta") ? FileSha256(output + ".meta") : "", "", "",
+                    Array.Empty<DependencyFile>(), validationErrors.ToArray());
+                WriteReceipt(Path.Combine(data, "batch-result.json"), precheckReceipt);
+                var precheck = KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions {
+                    ProjectRoot = projectRoot,
+                    AvatarPrefab = output,
+                    SelectionId = job.selection_id,
+                    ResultJson = Path.Combine(data, "batch-result.json"),
+                    // Item 234/235 integration extensions (kit default flags stay off).
+                    ValidateTargetAvatarPath = true,
+                    DistinguishDefaultShell = true,
+                });
+                string precheckPassSummary = "";
+                if (precheck.ExitCode != 0) {
+                    var failChecks = precheck.Findings
+                        .Where(f => f.Level == "FAIL")
+                        .Select(f => new FaceEmoPrecheckCheck {
+                            code = f.Check,
+                            severity = "critical",
+                            summary = KaihenFaceEmoPrecheck.JapaneseGuidance(f) + ": " + f.Detail,
+                            path = f.File,
+                            field = f.Field,
+                        }).ToArray();
+                    if (failChecks.Length == 0) {
+                        failChecks = new[] { new FaceEmoPrecheckCheck {
+                            code = "faceemo.precheck.execution",
+                            severity = "critical",
+                            summary = "Face Emo事前チェックを実行できません: " + (precheck.Error ?? ""),
+                            path = output,
+                            field = "",
+                        } };
+                    }
+                    var details = failChecks.Select(c =>
+                        c.summary + (string.IsNullOrEmpty(c.path) ? "" : " [" + c.path + (string.IsNullOrEmpty(c.field) ? "" : ":" + c.field) + "]"));
+                    var failSummary = "Face Emo事前チェック不合格 (" + failChecks.Length + "件): " + string.Join(" / ", details);
+                    precheckReceipt.state = "faceemo_precheck_failed";
+                    precheckReceipt.faceemo_precheck_status = "failed";
+                    precheckReceipt.faceemo_precheck_summary = failSummary;
+                    precheckReceipt.faceemo_precheck_checks = failChecks;
+                    WriteReceipt(Path.Combine(data, "batch-result.json"), precheckReceipt);
+                    throw new InvalidOperationException("FaceEmo precheck failed: " + failSummary);
+                }
+                precheckPassSummary = "Face Emo事前チェック合格 (FAIL=0 / WARN=" + precheck.WarnCount + " / PASS=" + precheck.PassCount + ")";
 
                 var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
                 setting.avatarName = job.avatar_name;
@@ -3253,40 +3339,15 @@ namespace KaihenFactory {
                     warnings.Add("Build dependency snapshot skipped: " + depEx.GetType().Name + ": " + depEx.Message);
                 }
 
-                var result = new Result {
-                    selection_id = job.selection_id, request_hash = job.request_hash,
-                    attempt_id = job.attempt_id,
-                    output_prefab_guid = AssetDatabase.AssetPathToGUID(output), output_prefab_path = output,
-                    requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
-                    requested_visibility = requestedVis, visibility_note = visNote,
-                    upload_setting_id = cau, state = "cau_registered",
-                    fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
-                    source_character = resultSourceCharacter, target_character = resultTargetCharacter,
-                    profile_id = resultProfileId,
-                    mochifitter_stage1_config = stage1Config, mochifitter_stage2_config = stage2Config,
-                    converted_outfit_prefab_paths = convertedPaths.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
-                    converted_outfit_prefab_guids = convertedGuids.Where(s => !string.IsNullOrEmpty(s)).ToArray(),
-                    item_fit_results = itemFitResults ?? Array.Empty<ItemFitResult>(),
-                    scale_compensation = scaleSummary,
-                    retarget_max_pos_delta = maxPosDelta,
-                    retarget_max_rot_delta = maxRotDelta,
-                    sdk_autofix_applied = sdkAutofix,
-                    preview_status = previewStatus,
-                    preview_reason = previewReason,
-                    preview_paths = previewPaths,
-                    visual_qa_status = qaStatus,
-                    visual_qa_summary = qaSummary,
-                    visual_qa_checks = qaChecks,
-                    mod_base_applied_removals = modBaseAppliedRemovals.ToArray(),
-                    mod_base_remaining_active = modBaseRemaining,
-                    combination_rule_hits = job.combination_rule_hits ?? Array.Empty<string>(),
-                    auto_combination_adjustments = autoCombinationAdjustments.Distinct(StringComparer.Ordinal).ToArray(),
-                    validation_warnings = warnings.ToArray(),
-                    validation_errors = validationErrors.ToArray(),
-                    dependencies = depSnapshot,
-                    output_sha256 = FileSha256(output), output_meta_sha256 = FileSha256(output + ".meta"),
-                    setting_sha256 = FileSha256(cau), setting_meta_sha256 = FileSha256(cau + ".meta")
-                };
+                var result = MakeResult(
+                    "cau_registered", cau,
+                    AssetDatabase.AssetPathToGUID(output), output,
+                    FileSha256(output), File.Exists(output + ".meta") ? FileSha256(output + ".meta") : "",
+                    FileSha256(cau), File.Exists(cau + ".meta") ? FileSha256(cau + ".meta") : "",
+                    depSnapshot, validationErrors.ToArray());
+                result.faceemo_precheck_status = "passed";
+                result.faceemo_precheck_summary = precheckPassSummary;
+                result.faceemo_precheck_checks = Array.Empty<FaceEmoPrecheckCheck>();
                 WriteReceipt(Path.Combine(data, "batch-result.json"), result);
             } finally {
                 if (!savedOk) {
