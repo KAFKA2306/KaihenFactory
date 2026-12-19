@@ -80,7 +80,6 @@ def _seed_vcc_workspace(ws: Path) -> tuple[Path, Path, Path, Path, Path]:
     (unity / "Packages" / "packages-lock.json").write_text(
         json.dumps({"dependencies": {}}), encoding="utf-8"
     )
-    (unity / "Temp" / "UnityLockfile").write_bytes(b"")
     (app_root / "config.json").write_text(
         json.dumps(
             {
@@ -502,24 +501,28 @@ class RustEquivalenceTests(unittest.TestCase):
             py_can = kaihen.cancel_pending(py_u, py_d, sel_cancel)
             py_dis = kaihen.dismiss_generated(py_u, py_d, sel_approve)
 
-            # Run Rust actions on rs_ws
+            # Run Rust actions on rs_ws while simulating an active Editor lock so the CLI's
+            # post-action catalog refresh defers Unity deployment as it did before.
             rs_app_root, rs_u, rs_d, rs_vault = ws_paths["rs"]
-            for cmd in (
-                ["save-combination-rule", sel_approve],
-                ["approve-avatar-visual", sel_approve],
-                ["cancel-avatar-request", sel_cancel],
-                ["dismiss-avatar-upload", sel_approve],
-            ):
-                proc = subprocess.run(
-                    [str(exe), "--task", *cmd],
-                    cwd=rs_app_root,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=30,
-                )
-                self.assertEqual(proc.returncode, 0, f"{cmd} failed: {proc.stderr}\n{proc.stdout}")
+            selection_lock = rs_u / "Temp/UnityLockfile"
+            selection_lock.write_bytes(b"")
+            with selection_lock.open("r+b"):
+                for cmd in (
+                    ["save-combination-rule", sel_approve],
+                    ["approve-avatar-visual", sel_approve],
+                    ["cancel-avatar-request", sel_cancel],
+                    ["dismiss-avatar-upload", sel_approve],
+                ):
+                    proc = subprocess.run(
+                        [str(exe), "--task", *cmd],
+                        cwd=rs_app_root,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 0, f"{cmd} failed: {proc.stderr}\n{proc.stdout}")
 
             # 1. Compare combination rules byte/semantics
             py_cr = json.loads((py_u / ".kaihenfactory" / "combination_rules.json").read_text(encoding="utf-8"))
@@ -609,17 +612,22 @@ class RustEquivalenceTests(unittest.TestCase):
                 ],
             )
 
-            # Compare list_prefabs output Python vs Rust-populated catalog
+            # Compare list_prefabs output Python vs Rust-populated catalog.
             py_pfs = py_up.list_prefabs(av_pkg)
-            proc = subprocess.run(
-                [str(exe), "--task", "refresh-catalog"],
-                cwd=app_root,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-            )
+            # Hold the lockfile open to simulate an active Unity Editor during refresh so
+            # Unity deployment/prefab inspection stays deferred without invoking a real editor.
+            lock_path = unity / "Temp" / "UnityLockfile"
+            lock_path.write_bytes(b"")
+            with lock_path.open("r+b"):
+                proc = subprocess.run(
+                    [str(exe), "--task", "refresh-catalog"],
+                    cwd=app_root,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=120,
+                )
             self.assertIn(proc.returncode, (0, 2), proc.stderr)
             self.assertIn("KAIHEN_SYNC_COMPLETE", proc.stdout)
 

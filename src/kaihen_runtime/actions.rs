@@ -11,6 +11,7 @@ use super::setup::{
     check_platform_support, check_platform_support_for_unity, current_cau_present, deploy, editor,
     has_complete_previews, output_paths,
 };
+use super::unity_lock::unity_project_is_open;
 use super::unitypackage::{
     import_mochifitter_packages, import_prefabs, is_mochifitter_package, ImportErrorInfo,
     PackageImportError, PlannedWrite,
@@ -2862,7 +2863,7 @@ pub fn classify_runtime_error(stage: &str, err: &ActionError, message: &str) -> 
                     "missing_prerequisites": [{
                         "kind": "unity_lock",
                         "target": "Temp/UnityLockfile",
-                        "summary": "Unity Editor が起動中です（Temp/UnityLockfile が存在）",
+                        "summary": "Unity Editor がこのプロジェクトを開いています",
                         "referrers": [],
                     }],
                     "resume_condition": "Unity Editor を閉じてから再実行してください。",
@@ -4539,7 +4540,7 @@ pub fn recover_active_attempt(
     if !active.exists() {
         return Ok(outcome);
     }
-    if unity.join("Temp/UnityLockfile").exists() {
+    if unity_project_is_open(unity) {
         eprintln!("blocked: close Unity before recovering the interrupted operation");
         outcome.blocked_by_unity = true;
         outcome.clean_ok = false;
@@ -4866,6 +4867,9 @@ pub fn run_create_avatar(
             continue;
         }
         let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json"))?;
+        // Reconcile stale locks before checking stored prerequisite hashes so an old
+        // unity_editor_open issue resumes once the stale lock is gone.
+        let _unity_project_open = unity_project_is_open(unity);
         let mut attempt = json!({
             "attempt_id": Uuid::new_v4().to_string(),
             "selection_id": id,
@@ -5022,7 +5026,7 @@ pub fn run_create_avatar(
                     ));
                 }
             }
-            if unity.join("Temp/UnityLockfile").exists() {
+            if unity_project_is_open(unity) {
                 return Err(ActionError::Other("Close Unity Editor first".into()));
             }
 
