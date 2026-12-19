@@ -808,6 +808,47 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertNotIn("bshapes.Count < 200", batch_cs)
         self.assertIn("var nonOutfit = active.Where(r => !IsInsideAnyOutfit(r.transform)).ToArray();", batch_cs)
 
+    def test_unity_batch_cs_always_applies_ma_setup_outfit_and_faceemo_setup(self):
+        root = Path(__file__).resolve().parents[1]
+        batch_cs = (root / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        asmdef = json.loads(
+            (root / "unity" / "Editor" / "KaihenFactory.Editor.asmdef").read_text(encoding="utf-8")
+        )
+        refs = set(asmdef.get("references", []))
+        self.assertIn("jp.suzuryg.face-emo.appmain.Editor", refs)
+        self.assertIn("jp.suzuryg.face-emo.components.Runtime", refs)
+        self.assertIn("jp.suzuryg.face-emo.usecase.Runtime", refs)
+
+        # MA Setup Outfit runs whenever Merge Armature is absent or incomplete,
+        # preserving valid author-supplied configuration without the old MA/VRCFury skip.
+        self.assertIn("static bool HasValidMergeArmature(", batch_cs)
+        self.assertIn("if (HasValidMergeArmature(root, outfit, out _)) return;", batch_cs)
+        self.assertIn("SetupOutfit.SetupOutfitUI(outfit)", batch_cs)
+        self.assertIn('throw new InvalidOperationException("Modular Avatar did not configure the outfit")', batch_cs)
+        self.assertNotIn("if (!configured && animator != null && animator.isHuman &&", batch_cs)
+        self.assertNotIn("Preserve supplied MA/VRCFury configuration. For explicitly compatible", batch_cs)
+
+        # FaceEmo initialization creates launcher/components/menu via upstream FaceEmo APIs,
+        # preserves existing FaceEmo setup, and registers generated assets for rollback.
+        self.assertIn("EnsureFaceEmoSetup(instance, job.selection_id, createdAssets)", batch_cs)
+        self.assertIn("static bool HasExistingFaceEmoSetup(GameObject root)", batch_cs)
+        self.assertIn("Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.", batch_cs)
+        self.assertIn("new FaceEmoInstaller(launcherObject)", batch_cs)
+        self.assertIn("launcher.AV3Setting.TargetAvatar = descriptor;", batch_cs)
+        self.assertIn("installer.Container.Resolve<IMenuRepository>()", batch_cs)
+        self.assertIn("installer.Container.Resolve<IFxGenerator>().Generate(menu, new HashSet<string>())", batch_cs)
+        self.assertIn("FaceEmo generated components are incomplete", batch_cs)
+        self.assertIn("AddFaceEmoSubAsset(launcher.AV3Setting, project, \"AV3Setting\")", batch_cs)
+        self.assertIn("AssetDatabase.CreateAsset(project, projectFolder + \"/FaceEmoProject.asset\")", batch_cs)
+        self.assertIn("WaitForUniqueFaceEmoGeneratedSlot()", batch_cs)
+        binding_cs = (root / "unity" / "Editor" / "KaihenFaceEmoBinding.cs").read_text(encoding="utf-8")
+        self.assertIn("[InitializeOnLoad]", binding_cs)
+        self.assertIn("CloneIfPersistent(launcher.AV3Setting)", binding_cs)
+        self.assertIn("launcher.AV3Setting.TargetAvatar = descriptor;", binding_cs)
+        self.assertIn("PrefabStage.prefabStageOpened", binding_cs)
+        self.assertIn("EditorApplication.hierarchyChanged", binding_cs)
+        self.assertIn("Deactivated duplicate FaceEmoLauncherComponent object", batch_cs)
+
     def test_unity_blendshape_pipeline_reads_ma_sync_and_detects_size_mismatch(self):
         root = Path(__file__).resolve().parents[1]
         batch_cs = (root / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
@@ -1324,14 +1365,33 @@ class StandaloneRuntimeTests(unittest.TestCase):
         self.assertNotIn("vrchat.blackstartx.gesture-manager", core_deps)
         self.assertNotIn("vrchat.blackstartx.gesture-manager", cond_deps)
         self.assertIn("dev.limitex.avatar-compressor", core_deps)
+        self.assertEqual(core_deps.get("jp.suzuryg.face-emo"), "1.7.0")
         self.assertEqual(
             set(cond_deps),
-            {"com.vrcfury.vrcfury", "jp.suzuryg.face-emo", "com.github.kurotu.vrc-quest-tools"},
+            {"com.vrcfury.vrcfury", "com.github.kurotu.vrc-quest-tools"},
         )
         for cond_id in cond_deps:
             self.assertNotIn(cond_id, core_deps)
+        self.assertIn(
+            "https://suzuryg.github.io/vpm-repos/vpm.json",
+            kaihen.CORE_VPM_REPOSITORIES,
+        )
+        self.assertNotIn(
+            "https://suzuryg.github.io/vpm-repos/vpm.json",
+            kaihen.CONDITIONAL_VPM_REPOSITORIES.values(),
+        )
 
         self.assertEqual(kaihen.required_conditional_vpm({"platforms": ["windows"]}, {}), [])
+        self.assertEqual(
+            kaihen.required_conditional_vpm(
+                {"platforms": ["windows"]},
+                {
+                    "avatar_meta": {"has_vrcfury": False, "renderer_nodes": [], "asset_paths": []},
+                    "items_meta": [{"has_vrcfury": False, "renderer_nodes": ["FaceEmoLauncherComponent"], "asset_paths": []}],
+                },
+            ),
+            [],
+        )
         self.assertEqual(
             kaihen.required_conditional_vpm(
                 {"platforms": ["windows", "quest"]},
@@ -1340,7 +1400,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                     "items_meta": [{"has_vrcfury": False, "renderer_nodes": ["FaceEmoLauncherComponent"], "asset_paths": []}],
                 },
             ),
-            ["com.github.kurotu.vrc-quest-tools", "com.vrcfury.vrcfury", "jp.suzuryg.face-emo"],
+            ["com.github.kurotu.vrc-quest-tools", "com.vrcfury.vrcfury"],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1379,8 +1439,48 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 mock_vrc_get.side_effect = fake_vrc_get
                 kaihen.resolve_vpm(unity, extra_packages=["com.github.kurotu.vrc-quest-tools"])
                 self.assertIn("https://kurotu.github.io/vpm-repos/vpm.json", added_repos)
+                self.assertIn("https://suzuryg.github.io/vpm-repos/vpm.json", added_repos)
                 self.assertNotIn("https://vcc.vrcfury.com/", added_repos)
-                self.assertNotIn("https://suzuryg.github.io/vpm-repos/vpm.json", added_repos)
+
+            # Fresh managed workspace missing the core FaceEmo package installs it
+            # and ensures the FaceEmo VPM repository is registered.
+            with tempfile.TemporaryDirectory() as tmp:
+                unity = Path(tmp) / "unity"
+                (unity / "Packages").mkdir(parents=True)
+                (unity / ".kaihenfactory").mkdir(parents=True)
+                (unity / ".kaihenfactory" / "project.json").write_text('{"template": true}', encoding="utf-8")
+                core_expected, _ = kaihen.vpm_package_specs()
+                locked = {k: {"version": v} for k, v in core_expected.items() if k != "jp.suzuryg.face-emo"}
+                for k in locked:
+                    (unity / "Packages" / k).mkdir(parents=True)
+                    (unity / "Packages" / k / "package.json").write_text("{}", encoding="utf-8")
+                (unity / "Packages" / "vpm-manifest.json").write_text(
+                    json.dumps({"locked": locked}), encoding="utf-8"
+                )
+                added_repos = []
+                dependencies = []
+
+                def fake_resolve(_unity, *args, check=True):
+                    if args[:2] == ("repo", "list"):
+                        return (0, "")
+                    if args[:2] == ("repo", "add"):
+                        added_repos.append(args[2])
+                        return (0, "")
+                    if args[:1] == ("resolve",):
+                        manifest = json.loads((unity / "Packages" / "vpm-manifest.json").read_text(encoding="utf-8"))
+                        dependencies.extend(manifest.get("dependencies", {}).keys())
+                        for pkg_id, ver in core_expected.items():
+                            manifest.setdefault("locked", {})[pkg_id] = {"version": ver}
+                            (unity / "Packages" / pkg_id).mkdir(parents=True, exist_ok=True)
+                            (unity / "Packages" / pkg_id / "package.json").write_text("{}", encoding="utf-8")
+                        (unity / "Packages" / "vpm-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                        return (0, "")
+                    return (0, "")
+
+                with mock.patch.object(kaihen, "vrc_get", side_effect=fake_resolve):
+                    kaihen.resolve_vpm(unity)
+                self.assertIn("jp.suzuryg.face-emo", dependencies)
+                self.assertIn("https://suzuryg.github.io/vpm-repos/vpm.json", added_repos)
 
 
 if __name__ == "__main__":

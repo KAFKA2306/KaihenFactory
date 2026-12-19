@@ -3,7 +3,12 @@
   "references": [
     "com.anatawa12.continuous-avatar-uploader.editor",
     "nadena.dev.modular-avatar.core",
-    "nadena.dev.modular-avatar.core.editor"
+    "nadena.dev.modular-avatar.core.editor",
+    "jp.suzuryg.face-emo.appmain.Editor",
+    "jp.suzuryg.face-emo.components.Runtime",
+    "jp.suzuryg.face-emo.domain.Runtime",
+    "jp.suzuryg.face-emo.usecase.Runtime",
+    "jp.suzuryg.face-emo.external.mathijs-bakker.extenject.Runtime"
   ],
   "includePlatforms": [
     "Editor"

@@ -35,7 +35,7 @@
 
 - `KaihenFactory-Setup.exe` / ポータブル ZIP 版の起動、初回セットアップ、`vrc-get` 自動導入の不具合
 - BOOTH 保存先フォルダからの `.unitypackage` 取り込み・カタログ同期の不具合
-- 通常適用（Modular Avatar）・MochiFitter 変換設定・混在コーデ・4アングル試着生成・CAU 設定生成に関するアプリの不具合
+- 通常適用（Modular Avatar）・Modular Avatar Setup Outfit/Merge Armature の自動適用・FaceEmo の常時導入と初期設定（既存設定保持を含む）・MochiFitter 変換設定・混在コーデ・4アングル試着生成・CAU 設定生成に関するアプリの不具合
 - アップデート・旧バージョンへの復元・アンインストール時のデータ保全に関する不具合
 
 ### サポート対象外（ご自身または各提供元での確認をお願いします）

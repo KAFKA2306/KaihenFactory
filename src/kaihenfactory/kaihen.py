@@ -2840,15 +2840,14 @@ CORE_VPM_REPOSITORIES = (
     "https://vpm.limitex.dev/index.json",
     "https://azukimochi.github.io/vpm-repos/index.json",
     "https://vpm.narazaka.net/index.json",
+    "https://suzuryg.github.io/vpm-repos/vpm.json",
 )
 CONDITIONAL_VPM_REPOSITORIES = {
     "com.vrcfury.vrcfury": "https://vcc.vrcfury.com/",
-    "jp.suzuryg.face-emo": "https://suzuryg.github.io/vpm-repos/vpm.json",
     "com.github.kurotu.vrc-quest-tools": "https://kurotu.github.io/vpm-repos/vpm.json",
 }
 CONDITIONAL_VPM_CONDITIONS = {
     "com.vrcfury.vrcfury": "VRCFuryコンポーネント/資産を含むアバター・衣装の改変時",
-    "jp.suzuryg.face-emo": "FaceEmoコンポーネント/資産を含むアバター・衣装の改変時",
     "com.github.kurotu.vrc-quest-tools": "Quest / iOS 向けビルド対象を含む改変時",
 }
 EXCLUDED_DEV_VPM_PACKAGES = ("vrchat.blackstartx.gesture-manager",)
@@ -2879,7 +2878,6 @@ def required_conditional_vpm(job, combo_ctx=None):
             if isinstance(it, dict):
                 metas.append(it)
     has_vrcfury = False
-    has_face_emo = False
     for meta_row in metas:
         if meta_row.get("has_vrcfury"):
             has_vrcfury = True
@@ -2891,12 +2889,8 @@ def required_conditional_vpm(job, combo_ctx=None):
         joined = "\n".join(texts).lower()
         if "vrcfury" in joined:
             has_vrcfury = True
-        if "faceemo" in joined or "face-emo" in joined or "face_emo" in joined:
-            has_face_emo = True
     if has_vrcfury:
         needed.append("com.vrcfury.vrcfury")
-    if has_face_emo:
-        needed.append("jp.suzuryg.face-emo")
     return needed
 
 
