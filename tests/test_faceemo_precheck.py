@@ -1,0 +1,697 @@
+"""Regression tests for the Face Emo precheck integrated into KaihenFactory.
+
+The compact pixel-free fixture below is derived from the Face Emo verification
+kit (item 172) and contains only synthetic/trimmed Unity YAML needed to exercise
+the shipped C# checker (`unity/Editor/KaihenFaceEmoPrecheck.cs`). Fixtures are
+generated in temporary directories because repository policy excludes Assets/
+and *.meta from Git.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+import zlib
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_PKG = ROOT / "src" / "kaihenfactory"
+if str(SRC_PKG) not in sys.path:
+    sys.path.insert(0, str(SRC_PKG))
+
+import kaihen  # noqa: E402
+
+KIT_SHA256 = "A6313447E579359D2C7C146E7B350E1F735FF2E3D1B50E089EA681BF0DA230EA"
+
+FIXTURE_B64 = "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"
+BASE_FILES = json.loads(zlib.decompress(base64.b64decode(FIXTURE_B64)).decode("utf-8"))
+
+VARIANT = "Assets/Test/GeneratedVariant.prefab"
+PRE = "Assets/Suzuryg/FaceEmo/Prefabs/GeneratedVariantAvatar_e2a2de79e97f4ffe9261d6571e657a44/FaceEmoPrefab.prefab"
+EXMENU = "Assets/Suzuryg/FaceEmo/Generated/20261219_173747/FaceEmo_ExMenu.asset"
+FX = "Assets/Suzuryg/FaceEmo/Generated/20261219_173747/FaceEmo_FX.controller"
+PROJECT = "Assets/KaihenFactory/FaceEmo/22222222-2222-2222-2222-222222222222/FaceEmoProject.asset"
+
+EXPECT = ["--expect-expression", "friendly smile", "--expect-expression", "amused smirk", "--require-registered"]
+CHILD_PREFAB = "Assets/Test/Item75Analog.prefab"
+CHILD_ARGS = ["--avatar-prefab", CHILD_PREFAB]
+
+CHILD_PREFAB_TEXT = """%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &1000000000000000001
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 0}
+    m_Modifications: []
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 6dbe4fda8ec03b24ba8ee2ecd3e8865c, type: 3}
+"""
+
+
+def _write_base(root: Path) -> Path:
+    for rel, text in BASE_FILES.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    return root
+
+
+def _patch(root: Path, rel: str, old: str, new: str) -> None:
+    path = root / rel
+    text = path.read_text(encoding="utf-8")
+    if old not in text:
+        raise AssertionError(f"fixture mutation target not found in {rel}: {old[:80]!r}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+
+
+def _add_child_variant(root: Path) -> None:
+    prefab = root / CHILD_PREFAB
+    prefab.write_text(CHILD_PREFAB_TEXT, encoding="utf-8", newline="\n")
+    prefab.with_suffix(".prefab.meta").write_text(
+        "fileFormatVersion: 2\n"
+        "guid: 75a00000000000000000000000000001\n"
+        "PrefabImporter:\n  externalObjects: {}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def mutate(root: Path, name: str) -> None:
+    if name == "baseline":
+        return
+    if name == "duplicate_launcher":
+        path = root / VARIANT
+        text = path.read_text(encoding="utf-8")
+        text += """--- !u!114 &999999999999999999
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3962346108373094334}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f95fa6f118f057d43b99a38d869062c6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+"""
+        path.write_text(text, encoding="utf-8", newline="\n")
+    elif name == "missing_ma_parameters":
+        _patch(root, PRE, "71a96d4ea0c344f39e277d82035bf9bd", "deadbeefdeadbeefdeadbeefdeadbeef")
+    elif name == "mixed_write_defaults":
+        path = root / FX
+        text = path.read_text(encoding="utf-8")
+        if text.count("m_WriteDefaultValues: 0") < 2:
+            raise AssertionError("expected two uniform Write Defaults states")
+        path.write_text(text.replace("m_WriteDefaultValues: 0", "m_WriteDefaultValues: 1", 1),
+                        encoding="utf-8", newline="\n")
+    elif name == "undefined_menu_parameter":
+        _patch(root, EXMENU, "name: CN_EMOTE_PRELOCK_ENABLE", "name: NOT_DEFINED_PARAM")
+    elif name == "missing_targetavatar":
+        _patch(root, PROJECT, "TargetAvatarPath: /GeneratedVariantAvatar", "TargetAvatarPath: ")
+        _patch(root, VARIANT, "TargetAvatar: {fileID: 715786696392870376}", "TargetAvatar: {fileID: 0}")
+    elif name == "blendshape_sync_bad":
+        path = root / VARIANT
+        text = path.read_text(encoding="utf-8")
+        text += """--- !u!114 &888888888888888888
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3962346108373094334}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: cc11223344556677889900aabbccddee, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  Bindings:
+  - ReferenceMesh:
+      referencePath: Body
+    ReferenceBlendshape: (Wear bra)Breasts_Cow
+    LocalBlendshape: (Wear bra)Breasts_Cow
+"""
+        path.write_text(text, encoding="utf-8", newline="\n")
+    elif name == "variant_parent_resolves":
+        _add_child_variant(root)
+    elif name == "variant_grandparent_resolves":
+        _patch(root, VARIANT, "TargetAvatar: {fileID: 715786696392870376}",
+               "TargetAvatar: {fileID: 8836151658740542092}")
+        _add_child_variant(root)
+    elif name == "variant_parent_missing_fileid":
+        _patch(root, VARIANT, "TargetAvatar: {fileID: 715786696392870376}",
+               "TargetAvatar: {fileID: 999999999999999999}")
+        _add_child_variant(root)
+    elif name == "variant_parent_broken":
+        _patch(root, VARIANT, "TargetAvatar: {fileID: 715786696392870376}",
+               "TargetAvatar: {fileID: 8836151658740542092}")
+        _patch(root, VARIANT,
+               "m_SourcePrefab: {fileID: 100100000, guid: 8278f5998cdefb34b94b6d96d46ff366, type: 3}",
+               "m_SourcePrefab: {fileID: 100100000, guid: deadbeefdeadbeefdeadbeefdeadbeef, type: 3}")
+    elif name == "registered_empty_animation":
+        path = root / PROJECT
+        text = path.read_text(encoding="utf-8")
+        text = text.replace("  Branches:\n  - {fileID: 2001}\n", "  Branches: []\n")
+        text = text.replace("  Branches:\n  - {fileID: 2002}\n", "  Branches: []\n")
+        path.write_text(text, encoding="utf-8", newline="\n")
+    elif name == "unregistered_only":
+        path = root / PROJECT
+        text = path.read_text(encoding="utf-8")
+        reg_id = re.search(r"  Registered: \{fileID: (-?\d+)\}", text).group(1)
+        unreg_id = re.search(r"  Unregistered: \{fileID: (-?\d+)\}", text).group(1)
+
+        def block(text_value: str, doc_id: str) -> tuple[int, int, str]:
+            start = text_value.index(f"--- !u!114 &{doc_id}\n")
+            nxt = text_value.find("\n--- !u!", start + 1)
+            end = len(text_value) if nxt < 0 else nxt
+            return start, end, text_value[start:end]
+
+        def split_tail(value: str) -> tuple[str, str]:
+            marker = "  m_EditorClassIdentifier:"
+            pos = value.index(marker)
+            pos = value.index("\n", pos) + 1
+            return value[:pos], value[pos:]
+
+        rs, re_, rblock = block(text, reg_id)
+        us, ue, ublock = block(text, unreg_id)
+        rhead, rtail = split_tail(rblock)
+        uhead, _utail = split_tail(ublock)
+        empty = "  Types: \n  Ids: []\n  Modes: []\n  Groups: []"
+        new_reg = rhead + empty
+        new_unreg = uhead + rtail.rstrip("\n")
+        if rs < us:
+            text = text[:rs] + new_reg + text[re_:us] + new_unreg + text[ue:]
+        else:
+            text = text[:us] + new_unreg + text[ue:rs] + new_reg + text[re_:]
+        path.write_text(text, encoding="utf-8", newline="\n")
+    else:
+        raise AssertionError(f"unknown mutation {name}")
+
+
+def write_result_json(root: Path, checks=None, sha=None, output_path=None, state="cau_registered") -> Path:
+    payload = {
+        "selection_id": "22222222-2222-2222-2222-222222222222",
+        "state": state,
+        "output_prefab_path": output_path or VARIANT,
+        "output_sha256": sha if sha is not None else hashlib.sha256((root / VARIANT).read_bytes()).hexdigest(),
+        "visual_qa_status": "passed",
+        "visual_qa_checks": checks or [],
+        "validation_errors": [],
+    }
+    path = root / "result.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", newline="\n")
+    return path
+
+
+PROGRAM_CS = r'''using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using KaihenFactory;
+
+static class Program {
+    static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "--api") {
+            var options = new FaceEmoPrecheckOptions {
+                ProjectRoot = args.Length > 1 ? args[1] : "",
+                AvatarPrefab = args.Length > 2 ? args[2] : "",
+                SelectionId = args.Length > 3 ? args[3] : "",
+                ResultJson = args.Length > 4 ? args[4] : "",
+            };
+            for (int i = 5; i < args.Length; i++) options.ExpectExpressions.Add(args[i]);
+            var result = KaihenFaceEmoPrecheck.Check(options);
+            var payload = new Dictionary<string, object> {
+                ["exit_code"] = result.ExitCode,
+                ["error"] = result.Error,
+                ["pass"] = result.PassCount,
+                ["warn"] = result.WarnCount,
+                ["fail"] = result.FailCount,
+                ["findings"] = result.Findings.Select(f => new Dictionary<string, object> {
+                    ["level"] = f.Level,
+                    ["check"] = f.Check,
+                    ["detail"] = f.Detail,
+                    ["file"] = f.File,
+                    ["field"] = f.Field,
+                    ["guidance"] = KaihenFaceEmoPrecheck.JapaneseGuidance(f),
+                }).ToList(),
+            };
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.WriteLine(JsonSerializer.Serialize(payload));
+            return result.ExitCode;
+        }
+        return KaihenFaceEmoPrecheck.RunCli(args);
+    }
+}
+'''
+
+
+def build_harness(workdir: Path) -> Path:
+    dotnet = shutil.which("dotnet")
+    if not dotnet:
+        raise unittest.SkipTest("dotnet SDK is required to compile KaihenFaceEmoPrecheck.cs")
+    workdir.mkdir(parents=True, exist_ok=True)
+    version = subprocess.run([dotnet, "--version"], capture_output=True, text=True, timeout=60)
+    if version.returncode != 0:
+        raise AssertionError("dotnet --version failed: " + version.stderr)
+    major = int(version.stdout.strip().split(".")[0])
+    tfm = f"net{major}.0"
+    source = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").as_posix()
+    (workdir / "harness.csproj").write_text(
+        f"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>{tfm}</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>9.0</LangVersion>
+    <AssemblyName>harness</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="{source}" Link="KaihenFaceEmoPrecheck.cs" />
+  </ItemGroup>
+</Project>
+""",
+        encoding="utf-8",
+    )
+    (workdir / "Program.cs").write_text(PROGRAM_CS, encoding="utf-8")
+    build = subprocess.run(
+        [dotnet, "build", str(workdir / "harness.csproj"), "-c", "Release", "--nologo", "-v:q"],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    if build.returncode != 0:
+        raise AssertionError("C# harness build failed:\n" + build.stdout + "\n" + build.stderr)
+    matches = sorted((workdir / "bin").rglob("harness.exe"))
+    if not matches:
+        raise AssertionError("harness.exe not produced")
+    return matches[0]
+
+
+def parse_cli_output(output: str):
+    summary_match = re.search(
+        r"SUMMARY: PASS=(\d+) WARN=(\d+) FAIL=(\d+) -> (OK|FAIL)", output
+    )
+    if not summary_match:
+        return None, []
+    summary = (
+        f"SUMMARY: PASS={summary_match.group(1)} WARN={summary_match.group(2)} "
+        f"FAIL={summary_match.group(3)} -> {summary_match.group(4)}"
+    )
+    fails = []
+    for line in output.splitlines():
+        if line.startswith("[FAIL] "):
+            fails.append(line[len("[FAIL] "):].split(":", 1)[0].strip())
+    return summary, fails
+
+
+class CompactFaceEmoPrecheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.work = Path(cls._tmp.name)
+        cls.harness = build_harness(cls.work / "harness")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def make_case(self, name: str, mutation: str = "baseline") -> Path:
+        case = self.work / "cases" / name
+        if case.exists():
+            shutil.rmtree(case)
+        _write_base(case)
+        mutate(case, mutation)
+        return case
+
+    def run_cli(self, project: Path, *extra: str):
+        proc = subprocess.run(
+            [str(self.harness), str(project), *extra],
+            capture_output=True,
+            timeout=60,
+        )
+        output = proc.stdout.decode("utf-8", errors="replace")
+        summary, fails = parse_cli_output(output)
+        return proc.returncode, summary, fails, output, proc.stderr.decode("utf-8", errors="replace")
+
+    def assert_case(self, mutation, extra, expected_exit, expected_summary, expected_fails):
+        project = self.make_case(f"{mutation}-{len(extra)}", mutation)
+        code, summary, fails, output, stderr = self.run_cli(project, *extra)
+        self.assertEqual(code, expected_exit, output + stderr)
+        self.assertEqual(summary, expected_summary, output)
+        for check in expected_fails:
+            self.assertIn(check, fails, output)
+        if expected_exit != 0:
+            self.assertEqual(sorted(fails), sorted(expected_fails), output)
+
+    def test_baseline_default_policy_passes_with_warnings(self):
+        self.assert_case("baseline", [], 0, "SUMMARY: PASS=17 WARN=2 FAIL=0 -> OK", [])
+
+    def test_baseline_with_required_expressions_passes(self):
+        self.assert_case("baseline", EXPECT, 0, "SUMMARY: PASS=21 WARN=2 FAIL=0 -> OK", [])
+
+    def test_duplicate_launcher_blocks(self):
+        self.assert_case("duplicate_launcher", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["faceemo.launcher.duplicate"])
+
+    def test_missing_ma_parameters_blocks(self):
+        self.assert_case("missing_ma_parameters", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["faceemoprefab.parameters"])
+
+    def test_mixed_write_defaults_blocks(self):
+        self.assert_case("mixed_write_defaults", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["fx.write_defaults"])
+
+    def test_undefined_menu_parameter_blocks(self):
+        self.assert_case("undefined_menu_parameter", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["menu.parameters.defined"])
+
+    def test_missing_target_avatar_blocks(self):
+        self.assert_case("missing_targetavatar", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=2 -> FAIL",
+                         ["faceemo.av3setting.targetavatar", "prefab.targetavatar"])
+
+    def test_blendshape_sync_bad_bindings_blocks(self):
+        self.assert_case("blendshape_sync_bad", [], 1,
+                         "SUMMARY: PASS=17 WARN=2 FAIL=1 -> FAIL", ["blendshape.serialized_bindings"])
+
+    def test_variant_parent_descriptor_chain_resolves(self):
+        self.assert_case("variant_parent_resolves", CHILD_ARGS + EXPECT, 0,
+                         "SUMMARY: PASS=21 WARN=2 FAIL=0 -> OK", [])
+
+    def test_variant_grandparent_descriptor_chain_resolves(self):
+        self.assert_case("variant_grandparent_resolves", CHILD_ARGS + EXPECT, 0,
+                         "SUMMARY: PASS=21 WARN=2 FAIL=0 -> OK", [])
+
+    def test_variant_parent_missing_fileid_blocks(self):
+        self.assert_case("variant_parent_missing_fileid", CHILD_ARGS + EXPECT, 1,
+                         "SUMMARY: PASS=20 WARN=2 FAIL=1 -> FAIL", ["prefab.targetavatar"])
+
+    def test_variant_parent_broken_source_guid_blocks(self):
+        self.assert_case("variant_parent_broken", [], 1,
+                         "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["prefab.targetavatar"])
+
+    def test_registered_empty_animation_blocks_with_expected_expressions(self):
+        self.assert_case(
+            "registered_empty_animation", EXPECT, 1,
+            "SUMMARY: PASS=19 WARN=4 FAIL=2 -> FAIL",
+            ["menu.expression.registered", "menu.expression.registered"],
+        )
+
+    def test_unregistered_only_blocks_with_expected_expressions(self):
+        self.assert_case(
+            "unregistered_only", EXPECT, 1,
+            "SUMMARY: PASS=17 WARN=2 FAIL=3 -> FAIL",
+            ["menu.registered.nonempty", "menu.expression.registered", "menu.expression.registered"],
+        )
+
+    def test_result_json_visual_qa_checks_are_enforced(self):
+        project = self.make_case("result-ok", "baseline")
+        result = write_result_json(project)
+        code, summary, fails, output, stderr = self.run_cli(project, "--result-json", str(result))
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=19 WARN=2 FAIL=0 -> OK")
+        self.assertEqual(fails, [])
+
+        project = self.make_case("result-critical", "baseline")
+        result = write_result_json(project, checks=[{
+            "code": "blendshape_sync_mismatch", "severity": "critical", "summary": "bad",
+        }])
+        code, summary, fails, output, _ = self.run_cli(project, "--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=2 FAIL=1 -> FAIL")
+        self.assertEqual(fails, ["qa.visual_checks"])
+
+        project = self.make_case("result-stale", "baseline")
+        result = write_result_json(project, sha="0" * 64)
+        code, summary, fails, output, _ = self.run_cli(project, "--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=2 FAIL=1 -> FAIL")
+        self.assertEqual(fails, ["qa.output_hash"])
+
+        project = self.make_case("result-path", "baseline")
+        result = write_result_json(project, output_path="Assets/Test/Other.prefab")
+        code, summary, fails, output, _ = self.run_cli(project, "--result-json", str(result))
+        self.assertEqual(code, 1, output)
+        self.assertEqual(summary, "SUMMARY: PASS=19 WARN=2 FAIL=1 -> FAIL")
+        self.assertEqual(fails, ["qa.output_match"])
+
+    def test_csharp_api_exposes_japanese_guidance_and_target_path(self):
+        project = self.make_case("api-guidance", "duplicate_launcher")
+        proc = subprocess.run(
+            [str(self.harness), "--api", str(project), VARIANT, "", ""],
+            capture_output=True,
+            timeout=60,
+        )
+        payload = json.loads(proc.stdout.decode("utf-8-sig"))
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(payload["exit_code"], 1)
+        self.assertEqual(payload["fail"], 1)
+        critical = [f for f in payload["findings"] if f["level"] == "FAIL"]
+        self.assertEqual([f["check"] for f in critical], ["faceemo.launcher.duplicate"])
+        self.assertEqual(critical[0]["file"], VARIANT)
+        self.assertEqual(critical[0]["field"], "FaceEmoLauncherComponent")
+        self.assertIn("ランチャー", critical[0]["guidance"])
+
+    def test_optional_real_kit_parity_when_kit_is_available(self):
+        kit_dir = os.environ.get("FACEEMO_PRECHECK_KIT_DIR")
+        if not kit_dir:
+            self.skipTest("set FACEEMO_PRECHECK_KIT_DIR to compare against the read-only kit")
+        kit_root = Path(kit_dir)
+        script = kit_root / "faceemo_precheck.py"
+        fixtures = kit_root / "verification-fixtures"
+        if not script.is_file() or not fixtures.is_dir():
+            self.skipTest("FACEEMO_PRECHECK_KIT_DIR does not contain the kit and fixtures")
+        cases = [
+            ("registered_ok", EXPECT),
+            ("unregistered_only", EXPECT),
+            ("duplicate_launcher", []),
+            ("missing_ma_parameters", []),
+            ("mixed_write_defaults", []),
+            ("undefined_menu_parameter", []),
+            ("missing_targetavatar", []),
+            ("registered_empty_animation", EXPECT),
+            ("blendshape_sync_bad", []),
+            ("variant_parent_resolves", CHILD_ARGS + EXPECT),
+            ("variant_grandparent_resolves", CHILD_ARGS + EXPECT),
+            ("variant_parent_missing_fileid", CHILD_ARGS + EXPECT),
+            ("variant_parent_broken", []),
+        ]
+        for fixture, extra in cases:
+            project = fixtures / fixture
+            py = subprocess.run([sys.executable, str(script), str(project), *extra],
+                                capture_output=True, timeout=60)
+            py_out = py.stdout.decode("utf-8", errors="replace")
+            py_summary, py_fails = parse_cli_output(py_out)
+            output = self.run_cli(project, *extra)
+            code, summary, fails = output[0], output[1], output[2]
+            self.assertEqual(code, py.returncode, fixture)
+            self.assertEqual(summary, py_summary, fixture)
+            self.assertEqual(fails, py_fails, fixture)
+
+
+class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
+    def test_batch_runs_precheck_before_cau_registration_and_writes_structured_failure(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
+        self.assertIn(KIT_SHA256, checker)
+        self.assertNotIn("using UnityEngine", checker)
+        self.assertNotIn("using UnityEditor", checker)
+        precheck_call = batch.index("KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions")
+        cau_create = batch.index("AssetDatabase.CreateAsset(setting, cau)")
+        self.assertLess(precheck_call, cau_create)
+        self.assertIn('"faceemo_precheck_pending"', batch)
+        self.assertIn('"faceemo_precheck_failed"', batch)
+        self.assertIn('result.faceemo_precheck_status = "passed"', batch)
+        self.assertIn("KaihenFaceEmoPrecheck.JapaneseGuidance(f)", batch)
+        self.assertIn('string.Equals(result.faceemo_precheck_status, "failed"', batch)
+        fail_block = batch[batch.index('precheckReceipt.state = "faceemo_precheck_failed"'):]
+        self.assertLess(
+            batch.index('precheckReceipt.state = "faceemo_precheck_failed"'),
+            cau_create,
+        )
+        self.assertIn("faceemo_precheck_checks = failChecks", fail_block)
+
+    def test_python_and_rust_classify_faceemo_precheck_failure(self):
+        checks = [{
+            "code": "prefab.targetavatar",
+            "severity": "critical",
+            "summary": "対象アバター参照を解決できません",
+            "path": VARIANT,
+            "field": "RestorationCheckpoint.TargetAvatar",
+        }]
+        classified = kaihen.classify_runtime_error(
+            "Unity Batchmode",
+            kaihen.FaceEmoPrecheckFailedError("Face Emo事前チェック不合格", checks),
+            "Unity Batchmode: FaceEmoPrecheckFailedError",
+        )
+        self.assertEqual(classified["error_code"], "faceemo_precheck_failed")
+        self.assertIn("Face Emo", classified["resume_condition"])
+        row = classified["missing_prerequisites"][0]
+        self.assertEqual(row["kind"], "faceemo_precheck_failed")
+        self.assertEqual(row["target"], "prefab.targetavatar")
+        self.assertEqual(row["referrers"], [VARIANT + ":RestorationCheckpoint.TargetAvatar"])
+
+        fallback = kaihen.classify_runtime_error(
+            "Unity Batchmode",
+            kaihen.FaceEmoPrecheckFailedError("FACEEMO_FALLBACK", []),
+            "message",
+        )["missing_prerequisites"][0]
+        self.assertEqual(fallback["summary"], "FACEEMO_FALLBACK")
+
+        python_source = (ROOT / "src" / "kaihenfactory" / "kaihen.py").read_text(encoding="utf-8")
+        rust_source = (ROOT / "src" / "kaihen_runtime" / "actions.rs").read_text(encoding="utf-8")
+        self.assertIn("FaceEmoPrecheckFailedError", python_source)
+        self.assertIn('== "faceemo_precheck_failed"', python_source)
+        self.assertIn("ActionError::FaceEmoPrecheckFailed", rust_source)
+        self.assertIn('== Some("faceemo_precheck_failed")', rust_source)
+
+    def test_dbt_mart_issues_has_japanese_faceemo_precheck_summary(self):
+        sql = (ROOT / "dbt" / "models" / "marts" / "mart_issues.sql").read_text(encoding="utf-8")
+        self.assertIn("l.canonical_code = 'faceemo_precheck_failed'", sql)
+        self.assertIn("Face Emoの生成物", sql)
+
+    def test_python_completed_batch_never_recovers_failed_precheck_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            reqs = unity / ".kaihenfactory/requests"
+            results = unity / ".kaihenfactory/results"
+            for directory in (root / "booth", data, reqs, results, unity / ".kaihenfactory/events", unity / "Assets/Avatar"):
+                directory.mkdir(parents=True, exist_ok=True)
+            (unity / "Assets/Avatar/Avatar.prefab").write_text("prefab", encoding="utf-8")
+            sid = str(uuid.uuid4())
+            req = {
+                "selection_id": sid,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": "a" * 32,
+                "avatar_package": None,
+                "items": [],
+                "avatar_name": "Face Emo A",
+                "platforms": ["windows"],
+                "upload_mode": "new",
+                "visibility": "private",
+                "public_confirmed": False,
+                "fit_mode": "native",
+                "compatibility_confirmed": False,
+                "compatibility_source": "avatar_only",
+            }
+            (reqs / f"{sid}.json").write_text(json.dumps(req), encoding="utf-8")
+            req_hash = kaihen.request_hash(req)
+            kaihen.save_unity_resume_receipt(
+                data,
+                {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": req_hash},
+                ["Assets/Avatar/Avatar.prefab"],
+            )
+            output_prefab, out_cau = kaihen.output_paths(sid)
+
+            def fake_subprocess_run(cmd, **kwargs):
+                active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
+                response = {
+                    "attempt_id": active["attempt_id"],
+                    "selection_id": sid,
+                    "request_hash": active["request_hash"],
+                    "state": "faceemo_precheck_failed",
+                    "faceemo_precheck_status": "failed",
+                    "faceemo_precheck_summary": "Face Emo事前チェック不合格 (1件): 対象アバター参照を解決できません",
+                    "faceemo_precheck_checks": [{
+                        "code": "prefab.targetavatar",
+                        "severity": "critical",
+                        "summary": "Face Emoの対象アバター参照を解決できません: missing",
+                        "path": VARIANT,
+                        "field": "RestorationCheckpoint.TargetAvatar",
+                    }],
+                    "output_prefab_path": "",
+                    "upload_setting_id": "",
+                }
+                (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
+                raise subprocess.CalledProcessError(1, cmd)
+
+            mutated = {"mutated": False}
+
+            def lookup_issues(_selection_id, _request_hash):
+                return [("issue-1", "evt-1", "Unity Batchmode", "unity_batchmode_failed",
+                         (), None, "hash", "再開")]
+
+            with mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True}), \
+                 mock.patch.object(kaihen, "deploy"), \
+                 mock.patch.object(kaihen, "import_prefabs") as mock_import, \
+                 mock.patch.object(kaihen.subprocess, "run", side_effect=fake_subprocess_run):
+                ok = kaihen.run(
+                    root / "booth",
+                    unity,
+                    data,
+                    lambda _g: [],
+                    lookup_issues,
+                    lambda _r: None,
+                    db_dir=root / "db",
+                    selection_ids=[sid],
+                    unity_only=True,
+                    mutated_out=mutated,
+                )
+            self.assertFalse(ok)
+            mock_import.assert_not_called()
+            self.assertFalse((results / f"{sid}.json").exists())
+            events = [json.loads(p.read_text(encoding="utf-8"))
+                      for p in (unity / ".kaihenfactory/events").glob("*.json")]
+            failures = [e for e in events if e.get("error_code") == "faceemo_precheck_failed"]
+            self.assertTrue(failures, events)
+            event = failures[-1]
+            self.assertIn("Face Emo", event.get("resume_condition", ""))
+            self.assertEqual(
+                event["missing_prerequisites"][0]["referrers"],
+                [VARIANT + ":RestorationCheckpoint.TargetAvatar"],
+            )
+            self.assertEqual(event.get("selection_id"), sid)
+
+            # Even a forged later receipt with cau_registered cannot revive a failed check.
+            output_guid = "c" * 32
+            for rel, data_bytes in (
+                (output_prefab, b"prefab"),
+                (output_prefab + ".meta", f"fileFormatVersion: 2\nguid: {output_guid}\n".encode()),
+                (out_cau, b"cau"),
+                (out_cau + ".meta", b"fileFormatVersion: 2\nguid: " + b"d" * 32 + b"\n"),
+            ):
+                target = unity / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data_bytes)
+            forged = {
+                "attempt_id": str(uuid.uuid4()),
+                "selection_id": sid,
+                "request_hash": req_hash,
+                "state": "cau_registered",
+                "output_prefab_path": output_prefab,
+                "upload_setting_id": out_cau,
+                "output_prefab_guid": output_guid,
+                "output_sha256": hashlib.sha256((unity / output_prefab).read_bytes()).hexdigest(),
+                "output_meta_sha256": hashlib.sha256((unity / (output_prefab + ".meta")).read_bytes()).hexdigest(),
+                "setting_sha256": hashlib.sha256((unity / out_cau).read_bytes()).hexdigest(),
+                "setting_meta_sha256": hashlib.sha256((unity / (out_cau + ".meta")).read_bytes()).hexdigest(),
+                "faceemo_precheck_status": "failed",
+            }
+            forged_path = root / "forged.json"
+            forged_path.write_text(json.dumps(forged), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                kaihen.completed_batch(unity, forged_path, forged)
+
+
+if __name__ == "__main__":
+    unittest.main()
