@@ -59,6 +59,16 @@ with events as (
     qualify row_number() over (
         partition by o.problem_key order by o.event_at desc nulls last, r.event_at desc, r.event_id desc
     ) = 1
+), selection_retired as (
+    select l.problem_key,
+        nullif(trim(coalesce(l.selection_id, '')), '') is not null
+        and not exists (
+            select 1 from {{ ref('stg_local__requests') }} r
+            where r.selection_id = l.selection_id
+              and r.is_current is true
+              and r.decision = 'accepted'
+        ) as is_retired
+    from latest l
 )
 select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.target_guid, l.platform,
     l.symptom, coalesce(nullif(l.error_code, ''), l.canonical_code) as error_code,
@@ -144,5 +154,11 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
         evidence_type varchar, verified boolean, verification_status varchar
     )[])) as public_remedy_candidates,
     f.cause, f.resolution, f.evidence, f.source as resolution_source, f.resolution_event_id, f.resolved_at,
-    case when f.occurrence_key = l.occurrence_key then 'resolved' else 'open' end as state
-from latest l join summary s using (problem_key) left join fixes f using (problem_key)
+    case
+        when f.occurrence_key = l.occurrence_key then 'resolved'
+        when sr.is_retired then 'superseded'
+        else 'open'
+    end as state
+from latest l join summary s using (problem_key)
+left join fixes f using (problem_key)
+left join selection_retired sr using (problem_key)

@@ -6,9 +6,9 @@ pub mod setup;
 pub mod unitypackage;
 
 use actions::{
-    approve_visual_review, cancel_pending, dismiss_generated, parse_create_avatar_args,
-    propose_edit, recover_active_attempt, resolve_cancelled_issues, run_create_avatar, run_propose,
-    save_combination_rule,
+    approve_visual_review, archive_stopped_requests, cancel_pending, dismiss_generated,
+    parse_create_avatar_args, propose_edit, recover_active_attempt, resolve_cancelled_issues,
+    run_create_avatar, run_propose, save_combination_rule,
 };
 use catalog_sync::{refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
@@ -35,6 +35,7 @@ fn print_help() {
          \x20 create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n\
          \x20 open-review                     Open Unity Editor to review and upload CAU-ready avatars\n\
          \x20 cancel-avatar-request <id>      Cancel an unstarted avatar request\n\
+         \x20 archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n\
          \x20 dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n\
          \x20 approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n\
          \x20 save-combination-rule <id>      Save a selection's adjustments as a 0-token combination rule\n\
@@ -210,6 +211,9 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             if resolved > 0 {
                 println!("resolved {resolved} issue(s): request cancellation recorded");
             }
+        } else if args == ["archive-stopped-requests"] {
+            let archived = archive_stopped_requests(&paths.unity, &data, &paths.db_dir).map_err(Err)?;
+            println!("done: archived {archived} stopped reservation(s)");
         } else if args.len() == 2 && args[0] == "dismiss-avatar-upload" {
             dismiss_generated(&paths.unity, &data, &args[1]).map_err(Err)?;
         } else if args.len() == 2 && args[0] == "approve-avatar-visual" {
@@ -885,6 +889,84 @@ mod tests {
         assert!(!rec.blocked_by_unity);
         assert!(!data.join("active-attempt.json").exists());
         assert!(unity.join(format!(".kaihenfactory/events/{aid}.json")).is_file());
+    }
+
+    #[test]
+    fn archive_stopped_requests_cancels_unstarted_only_and_resolves_issues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unity = tmp.path().join("unity");
+        let data = unity.join("Library/KaihenFactory");
+        let db_dir = tmp.path().join("db");
+        let req_dir = unity.join(".kaihenfactory/requests");
+        let ev_dir = unity.join(".kaihenfactory/events");
+        let res_dir = unity.join(".kaihenfactory/results");
+        for d in [&data, &db_dir, &req_dir, &ev_dir, &res_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let stopped_id = uuid::Uuid::new_v4().to_string();
+        let generated_id = uuid::Uuid::new_v4().to_string();
+        let stopped_req = json!({"selection_id": stopped_id, "decision": "accepted"});
+        let stopped_path = req_dir.join(format!("{stopped_id}.json"));
+        save_json(&stopped_path, &stopped_req).unwrap();
+        save_json(
+            &req_dir.join(format!("{generated_id}.json")),
+            &json!({"selection_id": generated_id, "decision": "accepted"}),
+        )
+        .unwrap();
+        save_json(
+            &res_dir.join(format!("{generated_id}.json")),
+            &json!({"selection_id": generated_id, "state": "cau_registered"}),
+        )
+        .unwrap();
+        let stopped_hash = request_hash(&serde_json::from_str::<Value>(
+            &fs::read_to_string(&stopped_path).unwrap(),
+        ).unwrap())
+        .unwrap();
+        let db_path = db_dir.join("kaihen.duckdb");
+        {
+            let conn = duckdb::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "create table main.mart_uploads(selection_id varchar, state varchar);\
+                 create table main.mart_issues(issue_id varchar, last_event_id varchar, state varchar,\
+                     event_type varchar, selection_id varchar, request_hash varchar);",
+            )
+            .unwrap();
+            conn.execute(
+                "insert into main.mart_uploads values (?, 'stopped'), (?, 'stopped')",
+                duckdb::params![stopped_id, generated_id],
+            )
+            .unwrap();
+            conn.execute(
+                "insert into main.mart_issues values ('issue-1', 'evt-1', 'open', 'error', ?, ?)",
+                duckdb::params![stopped_id, stopped_hash],
+            )
+            .unwrap();
+        }
+        let archived = archive_stopped_requests(&unity, &data, &db_dir).unwrap();
+        assert_eq!(archived, 1);
+
+        let events: Vec<Value> = fs::read_dir(&ev_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+            .collect();
+        assert!(events.iter().any(|e| {
+            e["event_type"] == "resolution"
+                && e["issue_id"] == "issue-1"
+                && e["source"] == "cancelled_unstarted_selection"
+        }));
+
+        let requests: Vec<Value> = fs::read_dir(&req_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+            .collect();
+        assert!(requests.iter().any(|r| {
+            r["decision"] == "cancelled" && r["supersedes_selection_id"] == stopped_id.as_str()
+        }));
+        assert!(!requests.iter().any(|r| {
+            r["decision"] == "cancelled" && r["supersedes_selection_id"] == generated_id.as_str()
+        }));
     }
 }
 

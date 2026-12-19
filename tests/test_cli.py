@@ -31,6 +31,7 @@ class CliHelpTests(unittest.TestCase):
         self.assertIn("create-avatar [--review]", result.stdout)
         self.assertIn("open-review", result.stdout)
         self.assertIn("save-combination-rule <id>", result.stdout)
+        self.assertIn("archive-stopped-requests", result.stdout)
         self.assertIn("--selection-id", result.stdout)
         self.assertNotIn("Unknown command", result.stderr)
 
@@ -201,6 +202,63 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 selection_ids=[str(uuid.uuid4())],
             )
             self.assertFalse(ok_missing)
+
+    def test_archive_stopped_requests_cancels_only_unstarted_and_resolves_issues(self):
+        import duckdb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            db_dir = root / "db"
+            req_dir = unity / ".kaihenfactory/requests"
+            ev_dir = unity / ".kaihenfactory/events"
+            res_dir = unity / ".kaihenfactory/results"
+            for d in (data, db_dir, req_dir, ev_dir, res_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            stopped_id = str(uuid.uuid4())
+            generated_id = str(uuid.uuid4())
+            stopped_req = {"selection_id": stopped_id, "decision": "accepted"}
+            (req_dir / f"{stopped_id}.json").write_text(json.dumps(stopped_req), encoding="utf-8")
+            (req_dir / f"{generated_id}.json").write_text(
+                json.dumps({"selection_id": generated_id, "decision": "accepted"}), encoding="utf-8"
+            )
+            (res_dir / f"{generated_id}.json").write_text(
+                json.dumps({"selection_id": generated_id, "state": "cau_registered"}), encoding="utf-8"
+            )
+            stopped_hash = kaihen.request_hash(stopped_req)
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as db:
+                db.execute("create table mart_uploads(selection_id varchar, state varchar)")
+                db.execute(
+                    "create table mart_issues(issue_id varchar, last_event_id varchar, state varchar, "
+                    "event_type varchar, selection_id varchar, request_hash varchar)"
+                )
+                db.execute(
+                    "insert into mart_uploads values (?, 'stopped'), (?, 'stopped')",
+                    [stopped_id, generated_id],
+                )
+                db.execute(
+                    "insert into mart_issues values ('issue-1', 'evt-1', 'open', 'error', ?, ?)",
+                    [stopped_id, stopped_hash],
+                )
+            archived = kaihen.archive_stopped_requests(unity, data, db_dir)
+            self.assertEqual(archived, 1)
+            events = [json.loads(p.read_text(encoding="utf-8")) for p in ev_dir.glob("*.json")]
+            self.assertTrue(any(
+                e.get("event_type") == "resolution"
+                and e.get("issue_id") == "issue-1"
+                and e.get("source") == "cancelled_unstarted_selection"
+                for e in events
+            ))
+            requests = [json.loads(p.read_text(encoding="utf-8")) for p in req_dir.glob("*.json")]
+            self.assertTrue(any(
+                r.get("decision") == "cancelled" and r.get("supersedes_selection_id") == stopped_id
+                for r in requests
+            ))
+            self.assertFalse(any(
+                r.get("decision") == "cancelled" and r.get("supersedes_selection_id") == generated_id
+                for r in requests
+            ))
 
 
 class OpenReviewGuardAndSubcommandTests(unittest.TestCase):

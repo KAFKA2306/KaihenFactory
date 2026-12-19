@@ -3990,6 +3990,37 @@ def save_combination_rule(unity, data, selection_id):
     return saved_ids
 
 
+def archive_stopped_requests(unity, data, db_dir):
+    import duckdb
+    with closing(duckdb.connect(str(safe(db_dir, "kaihen.duckdb")), read_only=True)) as db:
+        rows = db.execute("""
+            select distinct selection_id
+            from main.mart_uploads
+            where state = 'stopped' and selection_id is not null
+            order by selection_id
+        """).fetchall()
+    archived = 0
+    for (sid,) in rows:
+        if safe(unity, f".kaihenfactory/results/{sid}.json").exists():
+            continue
+        try:
+            selection_id, selection_hash, cancellation_id = cancel_pending(unity, data, sid)
+        except ValueError as exc:
+            if any(
+                reason in str(exc)
+                for reason in (
+                    "already superseded",
+                    "Generated or partial output exists",
+                    "Upload history exists",
+                )
+            ):
+                continue
+            raise
+        resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id)
+        archived += 1
+    return archived
+
+
 def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancellation_id):
     import datetime as dt
     import duckdb
@@ -6166,6 +6197,7 @@ def main(argv=None):
                 "  create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n"
                 "  open-review                     Open Unity Editor to review and upload CAU-ready avatars\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
+                "  archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
                 "  approve-avatar-visual <id>      Approve 4-angle visual QA preview for an upload selection\n"
                 "  save-combination-rule <id>      Save a selection's adjustments as a 0-token combination rule\n"
@@ -6235,6 +6267,9 @@ def main(argv=None):
                     )
                     if resolved:
                         print(f"resolved {resolved} issue(s): request cancellation recorded", flush=True)
+            elif args == ["archive-stopped-requests"]:
+                archived = archive_stopped_requests(unity, data, db_dir)
+                print(f"done: archived {archived} stopped reservation(s)", flush=True)
             elif len(args) == 2 and args[0] == "dismiss-avatar-upload":
                 dismiss_generated(unity, data, args[1])
             elif len(args) == 2 and args[0] == "approve-avatar-visual":
