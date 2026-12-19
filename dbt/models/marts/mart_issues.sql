@@ -106,6 +106,8 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
             then 'Unity用ツール (VPM) の準備に失敗しました（「足りない準備を自動修復」をお試しください）'
         when l.canonical_code = 'unity_batchmode_failed'
             then 'Unityでのアバター作成中にエラーが発生しました（エラーログを確認してください）'
+        when l.canonical_code = 'faceemo_precheck_failed'
+            then 'Face Emoの生成物（出力Prefab・ExMenu・FX・FaceEmoProject）が事前チェックで不合格になりました'
         when nullif(trim(coalesce(l.symptom, '')), '') is null then '診断詳細がありません'
         when l.stage = 'BOOTH資産の取り込み' then 'BOOTH資産の取り込みに失敗しました'
         else '処理中に問題が発生しました'
