@@ -30,7 +30,8 @@ with requests as (
         case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id
     from upload_evidence group by all
 ), stopped as (
-    select i.selection_id, e.request_hash, i.symptom, i.resume_condition, i.issue_id
+    select i.selection_id, e.request_hash, i.symptom, i.resume_condition, i.issue_id,
+        i.stage as stopped_stage
     from {{ ref('mart_issues') }} i
     join {{ ref('stg_local__events') }} e on e.event_id = i.last_event_id
     where i.state = 'open' and i.selection_id is not null and e.request_hash is not null
@@ -59,7 +60,7 @@ with requests as (
         result.scale_compensation, result.sdk_autofix_applied, result.validation_warnings,
         c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
         h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
-        s.issue_id, s.symptom, s.resume_condition
+        s.issue_id, s.symptom, s.resume_condition, s.stopped_stage
     from requests r
     left join {{ ref('stg_local__results') }} result
       on r.artifact_selection_id = result.selection_id
@@ -124,6 +125,9 @@ select selection_id, platform, avatar_name, state,
      and not historical_upload and has_complete_previews) as can_approve_visual,
     (state in ('cau_registered', 'output_missing', 'upload_review_required', 'stopped')) as can_dismiss,
     (state in ('pending', 'stopped', 'compatibility_unconfirmed')) as can_cancel,
+    (state = 'stopped' and not coalesce(registered, false)
+     and stopped_stage in ('Unity Batchmode', '生成結果の確定')) as can_resume_unity,
+    stopped_stage,
     case state
         when 'cau_registered' then 'CAU準備完了'
         when 'upload_confirmed_cau' then 'アップロード済み'
@@ -152,6 +156,9 @@ select selection_id, platform, avatar_name, state,
             then '「保存済みを実行」で4アングル試着とアップロード準備 (CAU) を作成できます。'
         when state = 'compatibility_unconfirmed'
             then '試着確認が未チェックです。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。'
+        when state = 'stopped' and not coalesce(registered, false)
+             and stopped_stage in ('Unity Batchmode', '生成結果の確定')
+            then '原因を確認し、条件を整えてから「Unity Batchmodeのみ再開」でインポート済み資産を再利用して再開できます。'
         when state = 'stopped'
             then '原因を確認し、条件を整えてから「保存済みを実行」で再開できます。'
         when state = 'dismissed'

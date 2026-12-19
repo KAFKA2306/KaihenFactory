@@ -1298,6 +1298,7 @@ pub fn import_prefabs(
     lookup_dependencies: &dyn Fn(&str) -> Result<Vec<(String, String)>, String>,
     before_write: &mut dyn FnMut(&[PlannedWrite]) -> Result<(), String>,
     lookup_existing_provenance: &dyn Fn(&str, &str) -> Result<Option<String>, String>,
+    resolved_paths: Option<&mut Vec<String>>,
 ) -> Result<Vec<Value>, PackageImportError> {
     if selections.is_empty() {
         return Ok(Vec::new());
@@ -1353,6 +1354,7 @@ pub fn import_prefabs(
         Some(lookup_dependencies),
         before_write,
         Some(lookup_existing_provenance),
+        resolved_paths,
     )
 }
 
@@ -1365,6 +1367,7 @@ pub fn import_mochifitter_packages(
     lookup_dependencies: &dyn Fn(&str) -> Result<Vec<(String, String)>, String>,
     before_write: &mut dyn FnMut(&[PlannedWrite]) -> Result<(), String>,
     lookup_existing_provenance: &dyn Fn(&str, &str) -> Result<Option<String>, String>,
+    resolved_paths: Option<&mut Vec<String>>,
 ) -> Result<Vec<Value>, PackageImportError> {
     if package_specs.is_empty() {
         return Ok(Vec::new());
@@ -1435,6 +1438,7 @@ pub fn import_mochifitter_packages(
         Some(lookup_dependencies),
         before_write,
         Some(lookup_existing_provenance),
+        resolved_paths,
     )
 }
 
@@ -1454,7 +1458,9 @@ fn import_archives(
     lookup_dependencies: Option<&dyn Fn(&str) -> Result<Vec<(String, String)>, String>>,
     before_write: &mut dyn FnMut(&[PlannedWrite]) -> Result<(), String>,
     lookup_existing_provenance: Option<&dyn Fn(&str, &str) -> Result<Option<String>, String>>,
+    mut resolved_paths: Option<&mut Vec<String>>,
 ) -> Result<Vec<Value>, PackageImportError> {
+    let mut resolved_out: BTreeSet<String> = BTreeSet::new();
     let (guids, paths) = installed(unity)?;
     let product_roots: HashSet<String> = pkg_to_idx
         .keys()
@@ -2159,6 +2165,8 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                     ..ImportErrorInfo::simple("existing_asset_content_conflict", "")
                 }));
             }
+            resolved_out.insert(posix_rel(&dest, unity)?);
+            resolved_out.insert(posix_rel(&dest_meta, unity)?);
             continue;
         }
         if dest.exists() || dest_meta.exists() {
@@ -2261,6 +2269,10 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                 .cmp(&b.dest.to_string_lossy().replace('\\', "/"))
         })
     });
+    for item in &plan {
+        resolved_out.insert(posix_rel(&item.dest, unity)?);
+        resolved_out.insert(posix_rel(&item.dest_meta, unity)?);
+    }
     before_write(&plan)?;
     for item in &plan {
         if let Some(src) = &item.source {
@@ -2317,6 +2329,9 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
             "guids": w_vec,
             "referenced_by": w_refs,
         }));
+    }
+    if let Some(out) = resolved_paths.as_deref_mut() {
+        out.extend(resolved_out);
     }
     Ok(warnings)
 }

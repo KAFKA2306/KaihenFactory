@@ -919,6 +919,7 @@ def import_prefabs(
     *,
     before_write=None,
     lookup_existing_provenance=None,
+    resolved_paths=None,
 ):
     if not selections:
         return []
@@ -955,6 +956,7 @@ def import_prefabs(
             allowed_mochifitter_sources=mochifitter_sources,
             before_write=before_write,
             lookup_existing_provenance=lookup_existing_provenance,
+            resolved_paths=resolved_paths,
         )
 
 
@@ -967,6 +969,7 @@ def import_mochifitter_packages(
     *,
     before_write=None,
     lookup_existing_provenance=None,
+    resolved_paths=None,
 ):
     """Safely import verified MochiFitter core and profile assets under Assets/OutfitRetargetingSystem."""
     if not package_specs:
@@ -1012,6 +1015,7 @@ def import_mochifitter_packages(
             allowed_mochifitter_sources=mochifitter_sources,
             before_write=before_write,
             lookup_existing_provenance=lookup_existing_provenance,
+            resolved_paths=resolved_paths,
         )
 
 
@@ -1028,6 +1032,7 @@ def import_archives(
     allowed_mochifitter_sources=(),
     before_write=None,
     lookup_existing_provenance=None,
+    resolved_paths=None,
 ):
     guids, paths = installed(unity)
     entry_sources = entry_sources or {}
@@ -1286,6 +1291,9 @@ def import_archives(
                         }],
                         resume_condition=f"既存アセット '{path}' とパッケージ内の同一GUID資産の内容が異なります。上書きしないため既存資産またはパッケージ版を確認してください。",
                     )
+                if resolved_paths is not None:
+                    resolved_paths.append(dest.relative_to(unity).as_posix())
+                    resolved_paths.append(dest_meta.relative_to(unity).as_posix())
                 continue
             if dest.exists() or dest_meta.exists():
                 raise ValueError("Unowned destination collision: " + path)
@@ -1341,6 +1349,10 @@ def import_archives(
         sorted_plan = sorted(
             plan, key=lambda entry: (len(entry[0].parts), entry[0].as_posix())
         )
+        if resolved_paths is not None:
+            for dest, dest_meta, _, _ in sorted_plan:
+                resolved_paths.append(dest.relative_to(unity).as_posix())
+                resolved_paths.append(dest_meta.relative_to(unity).as_posix())
         if before_write is not None:
             before_write(sorted_plan)
         for dest, dest_meta, source, meta in sorted_plan:

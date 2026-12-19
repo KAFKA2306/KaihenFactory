@@ -3755,8 +3755,11 @@ pub fn verify_mochifitter_item_routes(
 // create-avatar execution engine + propose
 // =========================================================================
 
-pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), String> {
+pub fn parse_create_avatar_request_args(
+    args: &[String],
+) -> Result<(bool, Vec<String>, bool), String> {
     let mut review = false;
+    let mut unity_only = false;
     let mut selection_ids = Vec::new();
     let mut idx = 1;
     while idx < args.len() {
@@ -3764,9 +3767,15 @@ pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), 
         if token == "--review" {
             review = true;
             idx += 1;
+        } else if token == "--unity-only" {
+            unity_only = true;
+            idx += 1;
         } else if token == "--selection-id" {
             if idx + 1 >= args.len() {
-                return Err("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]".into());
+                return Err(
+                    "Usage: kaihen.py create-avatar [--review] [--selection-id <id>] [--unity-only]"
+                        .into(),
+                );
             }
             selection_ids.push(validate_uuid_str(&args[idx + 1])?);
             idx += 2;
@@ -3774,10 +3783,211 @@ pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), 
             selection_ids.push(validate_uuid_str(rest)?);
             idx += 1;
         } else {
-            return Err("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]".into());
+            return Err(
+                "Usage: kaihen.py create-avatar [--review] [--selection-id <id>] [--unity-only]"
+                    .into(),
+            );
         }
     }
-    Ok((review, selection_ids))
+    if unity_only && selection_ids.len() != 1 {
+        return Err("Usage: kaihen.py create-avatar --selection-id <id> --unity-only".into());
+    }
+    Ok((review, selection_ids, unity_only))
+}
+
+#[allow(dead_code)]
+pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), String> {
+    let parsed = parse_create_avatar_request_args(args)?;
+    Ok((parsed.0, parsed.1))
+}
+
+const UNITY_RESUME_STAGES: [&str; 2] = ["Unity Batchmode", "生成結果の確定"];
+
+fn unity_resume_receipt_path(data: &Path, selection_id: &str) -> Result<PathBuf, String> {
+    safe_rel(data, &format!("unity-resume/{selection_id}.json"))
+}
+
+fn save_unity_resume_receipt(
+    data: &Path,
+    attempt: &Value,
+    imported_paths: &[String],
+) -> Result<(), String> {
+    let sid = attempt["selection_id"].as_str().unwrap_or("");
+    let mut paths: Vec<String> = imported_paths
+        .iter()
+        .filter(|path| !path.is_empty())
+        .cloned()
+        .collect();
+    paths.sort();
+    paths.dedup();
+    save_json(
+        &unity_resume_receipt_path(data, sid)?,
+        &json!({
+            "schema_version": 1,
+            "selection_id": sid,
+            "request_hash": attempt["request_hash"],
+            "attempt_id": attempt["attempt_id"],
+            "recorded_at": now_utc_iso(),
+            "imported_paths": paths,
+        }),
+    )?;
+    Ok(())
+}
+
+fn db_verify_imported_assets(
+    unity: &Path,
+    db: &Connection,
+    req_row: &Value,
+) -> Result<(), String> {
+    let mut guids: Vec<String> = Vec::new();
+    if let Some(avatar) = req_row.get("avatar_prefab_guid").and_then(Value::as_str) {
+        guids.push(avatar.to_owned());
+    }
+    if let Some(items) = req_row.get("items").and_then(Value::as_array) {
+        for item in items {
+            if let Some(guid) = item.get("prefab_guid").and_then(Value::as_str) {
+                guids.push(guid.to_owned());
+            }
+        }
+    }
+    let mut missing: Vec<String> = Vec::new();
+    for guid in guids {
+        if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            missing.push(guid);
+            continue;
+        }
+        let rows = match query_json_rows(
+            db,
+            "select to_json(t)::varchar from (\
+                select asset_path, missing_dependency_guids, missing_script_guids \
+                from main.mart_assets where lower(asset_guid) = lower(?)\
+             ) t",
+            &[&guid],
+        ) {
+            Ok(rows) => rows,
+            Err(_) => {
+                return Err(
+                    "インポート済み資産の取り込み記録を確認できません。再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。"
+                        .into(),
+                )
+            }
+        };
+        let found = rows.iter().any(|row| {
+            let Some(asset_path) = row.get("asset_path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            let present = safe_rel(unity, asset_path)
+                .map(|path| path.is_file())
+                .unwrap_or(false);
+            let deps_empty = row
+                .get("missing_dependency_guids")
+                .and_then(Value::as_array)
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            let scripts_empty = row
+                .get("missing_script_guids")
+                .and_then(Value::as_array)
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            present && deps_empty && scripts_empty
+        });
+        if !found {
+            missing.push(guid);
+        }
+    }
+    if !missing.is_empty() {
+        let mut sample = missing.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if missing.len() > 3 {
+            sample.push_str(&format!(" ほか{}件", missing.len() - 3));
+        }
+        return Err(format!(
+            "インポート済み資産が不足しています（選択Prefabの取込記録: {sample}）。再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。"
+        ));
+    }
+    Ok(())
+}
+
+fn check_unity_resume_prerequisites(
+    unity: &Path,
+    data: &Path,
+    selection_id: &str,
+    request_hash_value: &str,
+    open_issues: &[Value],
+    legacy_assets_check: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
+    let Some(latest) = open_issues.first() else {
+        return Err(
+            "停止中の失敗が記録されていないためUnity Batchmodeのみ再開できません。「保存済みを実行」または「このコーデで再編集」を使ってください。"
+                .into(),
+        );
+    };
+    let stage = latest.get("stage").and_then(Value::as_str).unwrap_or("");
+    if !UNITY_RESUME_STAGES.contains(&stage) {
+        let label = if stage.is_empty() { "処理中" } else { stage };
+        return Err(format!(
+            "この予約は「{label}」で停止しているためUnity Batchmodeのみ再開できません。「この予約だけ再実行」または「このコーデで再編集」でBOOTH資産の取り込みからやり直してください。"
+        ));
+    }
+    let path = unity_resume_receipt_path(data, selection_id)?;
+    if !path.is_file() {
+        if let Some(check) = legacy_assets_check {
+            return check();
+        }
+        return Err(
+            "インポート済み資産の再利用情報がありません。「この予約だけ再実行」または「このコーデで再編集」でBOOTH資産の取り込みからやり直してください。"
+                .into(),
+        );
+    }
+    let receipt = match read_json(&path) {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(
+                "インポート済み資産の再利用情報を読めません。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+                    .into(),
+            )
+        }
+    };
+    if receipt.get("schema_version").and_then(Value::as_i64) != Some(1)
+        || receipt.get("selection_id").and_then(Value::as_str) != Some(selection_id)
+        || receipt.get("request_hash").and_then(Value::as_str) != Some(request_hash_value)
+    {
+        return Err(
+            "保存済みコーデとインポート済み資産の記録が一致しません。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+                .into(),
+        );
+    }
+    let Some(imported) = receipt.get("imported_paths").and_then(Value::as_array) else {
+        return Err(
+            "インポート済み資産の記録が壊れています。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+                .into(),
+        );
+    };
+    let mut missing: Vec<String> = Vec::new();
+    for item in imported {
+        let Some(relative) = item.as_str().filter(|value| !value.is_empty()) else {
+            return Err(
+                "インポート済み資産の記録が壊れています。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+                    .into(),
+            );
+        };
+        let exists = safe_rel(unity, relative)
+            .map(|path| path.exists())
+            .unwrap_or(false);
+        if !exists {
+            missing.push(relative.to_owned());
+        }
+    }
+    if !missing.is_empty() {
+        let mut sample = missing.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if missing.len() > 3 {
+            sample.push_str(&format!(" ほか{}件", missing.len() - 3));
+        }
+        return Err(format!(
+            "インポート済み資産が不足しています（{}件: {sample}）。再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。",
+            missing.len()
+        ));
+    }
+    Ok(())
 }
 
 fn required_conditional_vpm(job: &Value, combo_ctx: Option<&Value>) -> Vec<String> {
@@ -3884,7 +4094,8 @@ fn db_lookup_issues(
                    i.missing_guids, i.target_guid, i.condition_hash, i.resume_condition \
             from main.mart_issues i \
             where i.state = 'open' and i.event_type in ('error', 'crash') \
-              and i.selection_id = ? and i.request_hash = ?\
+              and i.selection_id = ? and i.request_hash = ? \
+             order by i.last_seen desc nulls last, i.last_event_id desc\
          ) t",
         &[selection_id, req_hash],
     )
@@ -4473,7 +4684,11 @@ pub fn run_create_avatar(
     db_dir: &Path,
     db: &Connection,
     selection_ids: &[String],
+    unity_only: bool,
 ) -> Result<(bool, bool), String> {
+    if unity_only && selection_ids.len() != 1 {
+        return Err("--unity-only requires exactly one --selection-id".into());
+    }
     let active = safe_rel(data, "active-attempt.json")?;
     let response = safe_rel(data, "batch-result.json")?;
     let mutated = std::cell::Cell::new(false);
@@ -4663,6 +4878,33 @@ pub fn run_create_avatar(
             "selection_id": id,
             "request_hash": request_hash(row)?,
         });
+        if unity_only {
+            if result_path.exists() {
+                failed = true;
+                eprintln!(
+                    "stopped: {id} 既に生成結果があります。一覧を更新して確認してください。"
+                );
+                continue;
+            }
+            let open_issues = db_lookup_issues(
+                db,
+                &id,
+                attempt["request_hash"].as_str().unwrap_or(""),
+            )?;
+            let legacy_check = || db_verify_imported_assets(unity, db, row);
+            if let Err(reason) = check_unity_resume_prerequisites(
+                unity,
+                data,
+                &id,
+                attempt["request_hash"].as_str().unwrap_or(""),
+                &open_issues,
+                Some(&legacy_check),
+            ) {
+                failed = true;
+                eprintln!("stopped: {id} {reason}");
+                continue;
+            }
+        }
         let cp_dir = checkpoint_dir(unity, attempt["attempt_id"].as_str().unwrap_or(""))?;
         let mut stage = "入力確認".to_owned();
         let mut unity_log: Option<PathBuf> = None;
@@ -4699,6 +4941,7 @@ pub fn run_create_avatar(
                 return Ok(());
             }
 
+            if !unity_only {
             let open_issues =
                 db_lookup_issues(db, &id, attempt["request_hash"].as_str().unwrap_or(""))?;
             let mut blocking: Vec<(String, String, Option<String>)> = Vec::new();
@@ -4759,6 +5002,7 @@ pub fn run_create_avatar(
                     "retry: {id} prerequisite state changed; retrying ({} open issue(s))",
                     open_issues.len()
                 );
+            }
             }
 
             let blueprint_id = if row.get("upload_mode").and_then(Value::as_str) == Some("update") {
@@ -4847,6 +5091,8 @@ pub fn run_create_avatar(
                 deployed_extra = combined.into_iter().collect();
             }
 
+            let mut resolved_paths: Vec<String> = Vec::new();
+            if !unity_only {
             stage = "BOOTH資産の取り込み".into();
             let mut imports: Vec<(String, String, String)> = Vec::new();
             let mut refs: Vec<(&str, &str, Option<&Value>)> = vec![(
@@ -4983,6 +5229,7 @@ pub fn run_create_avatar(
                     &dep_lookup,
                     &mut snapshot_import_plan,
                     &prov_lookup,
+                    Some(&mut resolved_paths),
                 )?;
                 for w in &mf_warnings {
                     record_import_warning(&attempt, w)?;
@@ -4998,6 +5245,7 @@ pub fn run_create_avatar(
                 &dep_lookup,
                 &mut snapshot_import_plan,
                 &prov_lookup,
+                Some(&mut resolved_paths),
             )?;
             if cp_dir.exists() {
                 mark_checkpoint_import_complete(&cp_dir)?;
@@ -5006,7 +5254,11 @@ pub fn run_create_avatar(
                 record_import_warning(&attempt, w)?;
                 mutated.set(true);
             }
+            }
             verify_mochifitter_item_routes(unity, db, &mut job, row)?;
+            if !unity_only {
+                save_unity_resume_receipt(data, &attempt, &resolved_paths)?;
+            }
             let _ = fs::remove_file(&response);
             save_json(&safe_rel(data, "upload-request.json")?, &job)?;
 
@@ -5146,6 +5398,7 @@ pub fn run_create_avatar(
             stage = "生成結果の確定".into();
             save_json(&result_path, &completed_batch(unity, &response, &attempt)?)?;
             mutated.set(true);
+            let _ = fs::remove_file(unity_resume_receipt_path(data, &id)?);
             let _ = fs::remove_file(&active);
             cleanup_checkpoint(&cp_dir)?;
             let _ = resolve_previous(&attempt, &result_path)?;
@@ -5789,6 +6042,38 @@ mod duckdb_asset_alias_tests {
     }
 
     #[test]
+    fn legacy_import_resume_verifies_existing_prefab_assets() {
+        let db = Connection::open_in_memory().expect("open in-memory DuckDB");
+        db.execute_batch(
+            "CREATE TABLE main.mart_assets (
+                asset_guid VARCHAR,
+                asset_path VARCHAR,
+                missing_dependency_guids VARCHAR[],
+                missing_script_guids VARCHAR[]
+             );
+             INSERT INTO main.mart_assets VALUES
+                ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'Assets/Av/Av.prefab', [], []);",
+        )
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path().join("unity");
+        fs::create_dir_all(unity.join("Assets/Av")).unwrap();
+        fs::write(unity.join("Assets/Av/Av.prefab"), b"prefab").unwrap();
+        let row = json!({"avatar_prefab_guid": "a".repeat(32), "items": []});
+        assert!(db_verify_imported_assets(&unity, &db, &row).is_ok());
+        fs::remove_file(unity.join("Assets/Av/Av.prefab")).unwrap();
+        let missing = db_verify_imported_assets(&unity, &db, &row).unwrap_err();
+        assert!(missing.contains("インポート済み資産が不足しています"), "{missing}");
+        let no_record = db_verify_imported_assets(
+            &unity,
+            &db,
+            &json!({"avatar_prefab_guid": "b".repeat(32), "items": []}),
+        )
+        .unwrap_err();
+        assert!(no_record.contains("不足しています"), "{no_record}");
+    }
+
+    #[test]
     fn attempt_logs_dir_creates_missing_parent_directories_and_is_idempotent() {
         let temp = tempfile::tempdir().expect("create temporary workspace");
         let unity = temp.path().join("UnityProject");
@@ -5804,5 +6089,127 @@ mod duckdb_asset_alias_tests {
         let retry_logs = create_attempt_logs_dir(&unity, &attempt)
             .expect("retry should reuse attempt log directory");
         assert_eq!(retry_logs, logs);
+    }
+
+    #[test]
+    fn unity_only_parse_and_resume_prerequisites_fail_closed() {
+        let sid = "12345678-1234-1234-1234-123456789abc";
+        let args: Vec<String> = [
+            "create-avatar",
+            "--selection-id",
+            sid,
+            "--unity-only",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            parse_create_avatar_request_args(&args).unwrap(),
+            (false, vec![sid.to_string()], true)
+        );
+        let missing_id: Vec<String> = ["create-avatar", "--unity-only"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse_create_avatar_request_args(&missing_id).is_err());
+
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path().join("unity");
+        let data = unity.join("Library/KaihenFactory");
+        fs::create_dir_all(&data).unwrap();
+        let req_hash = "a".repeat(64);
+        let issue = json!({
+            "issue_id": "issue-1",
+            "last_event_id": "evt-1",
+            "stage": "Unity Batchmode",
+            "error_code": "unity_batchmode_failed",
+        });
+        let issues = vec![issue.clone()];
+        let reason = check_unity_resume_prerequisites(
+            &unity,
+            &data,
+            sid,
+            &req_hash,
+            &issues,
+            None,
+        )
+        .unwrap_err();
+        assert!(reason.contains("再利用情報がありません"), "{reason}");
+        let fallback = check_unity_resume_prerequisites(
+            &unity,
+            &data,
+            sid,
+            &req_hash,
+            &issues,
+            Some(&|| Ok(())),
+        );
+        assert!(fallback.is_ok());
+        let fallback_missing = check_unity_resume_prerequisites(
+            &unity,
+            &data,
+            sid,
+            &req_hash,
+            &issues,
+            Some(&|| Err("missing legacy assets".to_owned())),
+        )
+        .unwrap_err();
+        assert!(fallback_missing.contains("missing legacy assets"), "{fallback_missing}");
+
+        let attempt = json!({
+            "attempt_id": "22345678-1234-1234-1234-123456789abc",
+            "selection_id": sid,
+            "request_hash": req_hash,
+        });
+        save_unity_resume_receipt(
+            &data,
+            &attempt,
+            &[
+                "Assets/Avatar/Avatar.prefab".to_string(),
+                "Assets/Avatar/Avatar.prefab.meta".to_string(),
+            ],
+        )
+        .unwrap();
+        let reason =
+            check_unity_resume_prerequisites(&unity, &data, sid, &req_hash, &issues, None)
+                .unwrap_err();
+        assert!(reason.contains("インポート済み資産が不足しています"), "{reason}");
+        assert!(reason.contains("Assets/Avatar/Avatar.prefab"), "{reason}");
+
+        fs::create_dir_all(unity.join("Assets/Avatar")).unwrap();
+        fs::write(unity.join("Assets/Avatar/Avatar.prefab"), b"prefab").unwrap();
+        fs::write(unity.join("Assets/Avatar/Avatar.prefab.meta"), b"meta").unwrap();
+        assert!(
+            check_unity_resume_prerequisites(&unity, &data, sid, &req_hash, &issues, None)
+                .is_ok()
+        );
+        let stale = check_unity_resume_prerequisites(
+            &unity,
+            &data,
+            sid,
+            &"b".repeat(64),
+            &issues,
+            None,
+        )
+        .unwrap_err();
+        assert!(stale.contains("一致しません"), "{stale}");
+        let import_issue = json!({
+            "issue_id": "issue-2",
+            "last_event_id": "evt-2",
+            "stage": "BOOTH資産の取り込み",
+            "error_code": "missing_script_dependency_guids",
+        });
+        let early = check_unity_resume_prerequisites(
+            &unity,
+            &data,
+            sid,
+            &req_hash,
+            &[import_issue],
+            None,
+        )
+        .unwrap_err();
+        assert!(early.contains("BOOTH資産の取り込み"), "{early}");
+        let none = check_unity_resume_prerequisites(&unity, &data, sid, &req_hash, &[], None)
+            .unwrap_err();
+        assert!(none.contains("停止中の失敗が記録されていない"), "{none}");
     }
 }

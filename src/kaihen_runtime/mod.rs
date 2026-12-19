@@ -7,8 +7,8 @@ pub mod unitypackage;
 
 use actions::{
     approve_visual_review, archive_stopped_requests, cancel_pending, dismiss_generated,
-    parse_create_avatar_args, propose_edit, recover_active_attempt, resolve_cancelled_issues,
-    run_create_avatar, run_propose, save_combination_rule,
+    parse_create_avatar_request_args, propose_edit, recover_active_attempt,
+    resolve_cancelled_issues, run_create_avatar, run_propose, save_combination_rule,
 };
 use catalog_sync::{refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
@@ -32,7 +32,7 @@ fn print_help() {
          \x20 recover-attempt                 Safely recover or roll back an interrupted avatar attempt\n\
          \x20 propose                         Generate deterministic outfit proposals from owned assets & history\n\
          \x20 propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n\
-         \x20 create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n\
+         \x20 create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n\
          \x20 open-review                     Open Unity Editor to review and upload CAU-ready avatars\n\
          \x20 cancel-avatar-request <id>      Cancel an unstarted avatar request\n\
          \x20 archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n\
@@ -164,11 +164,13 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
 
     let mut review = false;
     let mut selection_ids = Vec::new();
+    let mut unity_only = false;
     let raw_command = args.join(" ");
     if cmd == "create-avatar" {
-        let parsed = parse_create_avatar_args(&args).map_err(Err)?;
+        let parsed = parse_create_avatar_request_args(&args).map_err(Err)?;
         review = parsed.0;
         selection_ids = parsed.1;
+        unity_only = parsed.2;
         args = vec!["create-avatar".into()];
     }
 
@@ -258,18 +260,26 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
                 return Err(Err("Close Unity Editor first".into()));
             }
         } else if is_create {
-            let pi = refresh_locked(
-                root,
-                &paths.booth,
-                &paths.unity,
-                &data,
-                &paths.db_dir,
-                &paths.target,
-                None,
-            )
-            .map_err(Err)?;
-            public_inputs = Some(pi);
+            if !unity_only {
+                let pi = refresh_locked(
+                    root,
+                    &paths.booth,
+                    &paths.unity,
+                    &data,
+                    &paths.db_dir,
+                    &paths.target,
+                    None,
+                )
+                .map_err(Err)?;
+                public_inputs = Some(pi);
+            }
             let db_path = safe_rel(&paths.db_dir, "kaihen.duckdb").map_err(Err)?;
+            if unity_only && !db_path.is_file() {
+                return Err(Err(
+                    "既存カタログが未初期化のためUnity Batchmodeのみ再開できません。先に「再同期」を実行してください。"
+                        .into(),
+                ));
+            }
             let db = duckdb::Connection::open(&db_path)
                 .map_err(|e| Err(format!("Failed to open DuckDB: {e}")))?;
             let (run_ok, did_mutate) = run_create_avatar(
@@ -280,13 +290,17 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
                 &paths.db_dir,
                 &db,
                 &selection_ids,
+                unity_only,
             )
             .map_err(Err)?;
             ok = run_ok;
             mutated = did_mutate;
+            if unity_only && mutated {
+                println!("KAIHEN_UNITY_RESUME_MUTATED");
+            }
         }
 
-        if (!is_create && !is_recover) || mutated {
+        if ((!is_create && !is_recover) || mutated) && !unity_only {
             refresh_locked(
                 root,
                 &paths.booth,
@@ -503,6 +517,7 @@ mod tests {
             plan_seen += items.len();
             Ok(())
         };
+        let mut resolved_paths: Vec<String> = Vec::new();
         let warnings = import_prefabs(
             &booth,
             &unity,
@@ -511,10 +526,14 @@ mod tests {
             &no_deps,
             &mut on_plan,
             &no_prov,
+            Some(&mut resolved_paths),
         )
         .unwrap();
         assert!(warnings.is_empty());
         assert!(plan_seen >= 2);
+        assert!(resolved_paths.contains(&"Assets/TestAvatar/Milltina.prefab".to_string()));
+        assert!(resolved_paths.contains(&"Assets/TestAvatar/Milltina.prefab.meta".to_string()));
+        assert!(resolved_paths.contains(&"Assets/TestAvatar/Materials/TestMat.mat".to_string()));
         assert!(unity.join("Assets/TestAvatar/Milltina.prefab").is_file());
         assert!(unity.join("Assets/TestAvatar/Materials/TestMat.mat").is_file());
 
@@ -547,6 +566,7 @@ mod tests {
             &no_deps,
             &mut no_plan,
             &no_prov,
+            None,
         )
         .unwrap_err();
         match err {
