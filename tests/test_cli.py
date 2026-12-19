@@ -504,7 +504,6 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("foreach (var smr in avatarBodySmrs)", batch_cs)
         # 5. Zero-reset of body deformation blendshapes, 400-cap InspectPrefabs, and ApplyOverrides disambiguation.
         self.assertIn("IsProtectedNonBodyBlendshape", batch_cs)
-        self.assertIn("IsBreastSizeVariant", batch_cs)
         self.assertIn("Mathf.Abs(cur) <= 0.01f", batch_cs)
         self.assertIn("above: cur > 0f, isZeroReset: true", batch_cs)
         self.assertIn('$"body_reset_zero: {smr.name}.{entry}"', batch_cs)
@@ -512,6 +511,40 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("const int maxBlendShapes = 400;", batch_cs)
         self.assertNotIn("bshapes.Count < 200", batch_cs)
         self.assertIn("var nonOutfit = active.Where(r => !IsInsideAnyOutfit(r.transform)).ToArray();", batch_cs)
+
+    def test_unity_blendshape_pipeline_reads_ma_sync_and_detects_size_mismatch(self):
+        root = Path(__file__).resolve().parents[1]
+        batch_cs = (root / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        helper_cs = (root / "unity" / "Editor" / "KaihenBlendshape.cs").read_text(encoding="utf-8")
+
+        # Modular Avatar 1.18 serializes Blendshape (reference) and m_shapes (ShapeChanger).
+        self.assertNotIn("ReferenceBlendshape", batch_cs)
+        self.assertNotIn('FindProperty("Shapes")', batch_cs)
+        self.assertNotIn("if (!hasNoBraSync)", batch_cs)
+        self.assertNotIn("allSyncedLocalShapes", batch_cs)
+        self.assertIn('GetString(el, "Blendshape")', helper_cs)
+        self.assertIn('so.FindProperty("m_shapes")', helper_cs)
+        self.assertIn("KaihenBlendshape.ReadSyncBindings", batch_cs)
+        self.assertIn("KaihenBlendshape.CollectShapeChangerShapeNames", batch_cs)
+        self.assertIn("KaihenBlendshape.OutfitSupportsShape", batch_cs)
+
+        # (Wear bra)/(No bra) must stay distinct and Milltina+Chérie Maid's
+        # (No bra) sync must not preserve the preset (Wear bra)Breasts_Cow=100.
+        self.assertIn("public static string BraMode", helper_cs)
+        self.assertIn("public static string CanonicalBlendShapeKey", helper_cs)
+        self.assertIn("public static bool OutfitSupportsShape", helper_cs)
+        self.assertIn("blendshape_size_unmatched", helper_cs)
+        self.assertIn("blendshape_size_mismatch", helper_cs)
+        self.assertIn("blendshape_sync_mismatch", helper_cs)
+        self.assertIn("KaihenBlendshape.NamesEquivalent(ov.name, shapeName)", batch_cs)
+
+        # The final pass materializes MA BlendshapeSync values and checks consistency
+        # deterministically before CAU registration, independent of 4-angle metrics.
+        self.assertIn("KaihenBlendshape.FinalizeOutfitBlendshapes(", batch_cs)
+        self.assertIn("KaihenBlendshape.EvaluateConsistency(", batch_cs)
+        self.assertIn("blendshape_ma_sync:", helper_cs)
+        self.assertIn("blendshape_match:", helper_cs)
+        self.assertIn("blendshape_outfit_reset_zero:", helper_cs)
 
     def test_sync_prefab_inspections_v2_to_v3_only_requeues_200_capped_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
