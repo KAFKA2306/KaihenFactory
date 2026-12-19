@@ -1968,6 +1968,15 @@ fn create_avatar_task_args(selection_id: Option<&str>) -> Vec<String> {
     }
 }
 
+fn create_avatar_unity_only_task_args(selection_id: &str) -> Vec<String> {
+    vec![
+        "--".into(),
+        "--selection-id".into(),
+        selection_id.into(),
+        "--unity-only".into(),
+    ]
+}
+
 struct RunningTask {
     rx: mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
     log: tempfile::NamedTempFile,
@@ -4923,6 +4932,18 @@ impl App {
                                         format!("処理の一部が停止しました：{reason}")
                                     }
                                 };
+                                if task == "create-avatar"
+                                    && args.iter().any(|a| a == "--unity-only")
+                                    && (status.success()
+                                        || output
+                                            .lines()
+                                            .any(|line| line.trim() == "KAIHEN_UNITY_RESUME_MUTATED"))
+                                {
+                                    let done_status = self.status.clone();
+                                    if self.refresh().is_ok() {
+                                        self.status = format!("{done_status} / 一覧を更新中…");
+                                    }
+                                }
                             }
                             Err(e) => {
                                 self.refresh_cached_flags();
@@ -7161,6 +7182,7 @@ impl App {
                         let mut approve_visual_requested: Option<String> = None;
                         let mut save_combo_rule_requested: Option<String> = None;
                         let mut rerun_selection_requested: Option<String> = None;
+                        let mut resume_unity_requested: Option<String> = None;
                         let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
                         let mut open_review_requested = false;
@@ -7366,6 +7388,24 @@ impl App {
                                                         if let Some(id) = sel_id {
                                                             rerun_selection_requested = Some(id.to_owned());
                                                         }
+                                                    }
+                                                    let can_resume_unity = row["can_resume_unity"].as_bool() == Some(true);
+                                                    if can_resume_unity {
+                                                        if ui.add_enabled(
+                                                            idle && has_catalog && sel_id.is_some() && found_req.is_some(),
+                                                            egui::Button::new("Unity Batchmodeのみ再開"),
+                                                        )
+                                                            .on_hover_text("インポート済み資産を再利用し、BOOTH資産の取り込みとDuckDB再取込をせずにUnity Batchmodeから再開します。")
+                                                            .on_disabled_hover_text("保存済みコーデの読込と他の処理の完了後に実行できます。")
+                                                            .clicked()
+                                                        {
+                                                            if let Some(id) = sel_id {
+                                                                resume_unity_requested = Some(id.to_owned());
+                                                            }
+                                                        }
+                                                    } else {
+                                                        ui.add_enabled(false, egui::Button::new("Unity Batchmodeのみ再開"))
+                                                            .on_disabled_hover_text("この予約はインポート完了前の停止、または生成結果があるため使えません。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。");
                                                     }
                                                 }
                                                 if can_cancel {
@@ -7731,6 +7771,14 @@ impl App {
                             let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                             match self.start_task("create-avatar", &args_ref) {
                                 Ok(()) => self.status = format!("選択 {id} のみ再実行中…"),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if let Some(id) = resume_unity_requested {
+                            let args = create_avatar_unity_only_task_args(&id);
+                            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                            match self.start_task("create-avatar", &args_ref) {
+                                Ok(()) => self.status = format!("選択 {id} のインポート済み資産を再利用してUnity Batchmodeを再開中…"),
                                 Err(e) => self.status = e,
                             }
                         }
@@ -9623,6 +9671,16 @@ mod tests {
             ]
         );
         assert!(!args_one.iter().any(|a| a == "--review"));
+        let resume_args = create_avatar_unity_only_task_args("bbbbbbbb-1111-4111-8111-111111111111");
+        assert_eq!(
+            resume_args,
+            vec![
+                "--".to_owned(),
+                "--selection-id".to_owned(),
+                "bbbbbbbb-1111-4111-8111-111111111111".to_owned(),
+                "--unity-only".to_owned(),
+            ]
+        );
 
         // Verify Gallery tab renders explicit "Unity (CAU) を開く" button when CAU-ready uploads exist.
         let root = tempfile::tempdir().unwrap();

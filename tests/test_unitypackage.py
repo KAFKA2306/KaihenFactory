@@ -153,7 +153,8 @@ AnimatorState:
 
 
 def _import_existing_material(existing_path, existing_importer="NativeFormatImporter",
-                              existing_asset=b"%YAML 1.1\nMaterial:\n  serializedVersion: 8\n"):
+                              existing_asset=b"%YAML 1.1\nMaterial:\n  serializedVersion: 8\n",
+                              resolved_paths=None):
     material_guid = "d" * 32
     prefab_guid = "e" * 32
     package_material = b"%YAML 1.1\nMaterial:\n  serializedVersion: 6\n"
@@ -188,7 +189,8 @@ def _import_existing_material(existing_path, existing_importer="NativeFormatImpo
         ])
         expected = hashlib.sha256(package.read_bytes()).hexdigest()
         warnings = import_prefabs(
-            booth, unity, data, [("b12345/reuse.unitypackage", prefab_guid, expected)]
+            booth, unity, data, [("b12345/reuse.unitypackage", prefab_guid, expected)],
+            resolved_paths=resolved_paths,
         )
         return warnings, existing.read_bytes(), (unity / "Assets/TestAvatar/Avatar.prefab").is_file()
 
@@ -227,6 +229,18 @@ class ExistingYamlAssetReuseTests(unittest.TestCase):
             _import_existing_material(
                 "Assets/TestAvatar/Materials/Body.mat", existing_asset=b"\x00binary"
             )
+
+    def test_resolved_paths_record_reused_and_new_assets_for_unity_resume(self):
+        resolved = []
+        warnings, _actual, prefab_created = _import_existing_material(
+            "Assets/TestAvatar/Materials/Body.mat", resolved_paths=resolved
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(prefab_created)
+        self.assertIn("Assets/TestAvatar/Materials/Body.mat", resolved)
+        self.assertIn("Assets/TestAvatar/Materials/Body.mat.meta", resolved)
+        self.assertIn("Assets/TestAvatar/Avatar.prefab", resolved)
+        self.assertIn("Assets/TestAvatar/Avatar.prefab.meta", resolved)
 
 
 if __name__ == "__main__":

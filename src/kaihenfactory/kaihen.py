@@ -5222,8 +5222,9 @@ def _unpack_issue_row(row):
     return issue_id, event_id, stage, error_code, missing_guids or (), target_guid, condition_hash, resume_condition
 
 
-def parse_create_avatar_args(args):
+def parse_create_avatar_request_args(args):
     review = False
+    unity_only = False
     selection_ids = []
     idx = 1
     while idx < len(args):
@@ -5231,17 +5232,108 @@ def parse_create_avatar_args(args):
         if token == "--review":
             review = True
             idx += 1
+        elif token == "--unity-only":
+            unity_only = True
+            idx += 1
         elif token == "--selection-id":
             if idx + 1 >= len(args):
-                raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]")
+                raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>] [--unity-only]")
             selection_ids.append(identity({"selection_id": args[idx + 1]}))
             idx += 2
         elif token.startswith("--selection-id="):
             selection_ids.append(identity({"selection_id": token.split("=", 1)[1]}))
             idx += 1
         else:
-            raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>]")
+            raise ValueError("Usage: kaihen.py create-avatar [--review] [--selection-id <id>] [--unity-only]")
+    if unity_only and len(selection_ids) != 1:
+        raise ValueError("Usage: kaihen.py create-avatar --selection-id <id> --unity-only")
+    return review, selection_ids, unity_only
+
+
+def parse_create_avatar_args(args):
+    review, selection_ids, _unity_only = parse_create_avatar_request_args(args)
     return review, selection_ids
+
+
+UNITY_RESUME_STAGES = ("Unity Batchmode", "生成結果の確定")
+
+
+def unity_resume_receipt_path(data, selection_id):
+    return safe(data, "unity-resume/" + selection_id + ".json")
+
+
+def save_unity_resume_receipt(data, attempt, imported_paths):
+    import datetime as dt
+    save(unity_resume_receipt_path(data, attempt["selection_id"]), {
+        "schema_version": 1,
+        "selection_id": attempt["selection_id"],
+        "request_hash": attempt["request_hash"],
+        "attempt_id": attempt["attempt_id"],
+        "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "imported_paths": sorted({str(path) for path in imported_paths if path}),
+    })
+
+
+def check_unity_resume_prerequisites(
+    unity, data, selection_id, request_hash_value, open_issues, verify_imported_assets=None
+):
+    if not open_issues:
+        return (
+            "停止中の失敗が記録されていないためUnity Batchmodeのみ再開できません。"
+            "「保存済みを実行」または「このコーデで再編集」を使ってください。"
+        )
+    _, _, stage, _, _, _, _, _ = _unpack_issue_row(open_issues[0])
+    if stage not in UNITY_RESUME_STAGES:
+        label = stage or "処理中"
+        return (
+            f"この予約は「{label}」で停止しているためUnity Batchmodeのみ再開できません。"
+            "「この予約だけ再実行」または「このコーデで再編集」でBOOTH資産の取り込みからやり直してください。"
+        )
+    path = unity_resume_receipt_path(data, selection_id)
+    if not path.is_file():
+        if verify_imported_assets is not None:
+            return verify_imported_assets()
+        return (
+            "インポート済み資産の再利用情報がありません。"
+            "「この予約だけ再実行」または「このコーデで再編集」でBOOTH資産の取り込みからやり直してください。"
+        )
+    try:
+        receipt = read_json(path)
+    except (OSError, ValueError):
+        receipt = None
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("schema_version") != 1
+        or receipt.get("selection_id") != selection_id
+        or receipt.get("request_hash") != request_hash_value
+    ):
+        return (
+            "保存済みコーデとインポート済み資産の記録が一致しません。"
+            "「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+        )
+    imported = receipt.get("imported_paths")
+    if not isinstance(imported, list) or any(not isinstance(p, str) or not p for p in imported):
+        return (
+            "インポート済み資産の記録が壊れています。"
+            "「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。"
+        )
+    missing = []
+    for relative in imported:
+        try:
+            exists = safe(unity, relative).exists()
+        except ValueError:
+            exists = False
+        if not exists:
+            missing.append(relative)
+    if missing:
+        sample = ", ".join(missing[:3])
+        if len(missing) > 3:
+            sample += f" ほか{len(missing) - 3}件"
+        return (
+            f"インポート済み資産が不足しています（{len(missing)}件: {sample}）。"
+            "再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。"
+        )
+    return None
 
 
 def run(
@@ -5259,9 +5351,13 @@ def run(
     lookup_combination_context=None,
     verify_mochifitter_routes=None,
     selection_ids=None,
+    unity_only=False,
+    verify_imported_assets=None,
     mutated_out=None,
 ):
     import datetime as dt
+    if unity_only and (not selection_ids or len(selection_ids) != 1):
+        raise ValueError("--unity-only requires exactly one --selection-id")
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
     def mark_mutated():
@@ -5441,6 +5537,14 @@ def run(
         unity_log = None
         try:
             output, cau = output_paths(id_)
+            if unity_only and result_path.exists():
+                failed = True
+                print(
+                    f"stopped: {id_} 既に生成結果があります。一覧を更新して確認してください。",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
             if result_path.exists():
                 result = read_json(result_path)
                 if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "cau_registered"
@@ -5455,38 +5559,52 @@ def run(
                 changed = resolve_previous(result_attempt, result_path) or changed
                 continue
             open_issues = lookup_issues(id_, attempt["request_hash"])
-            blocking = []
-            for row_issue in open_issues:
-                _, _, issue_stage, err_code, missing_g, tgt_guid, cond_hash, resume_cond = _unpack_issue_row(row_issue)
-                if cond_hash:
-                    current_cond = compute_condition_hash(
-                        unity,
-                        db_dir,
-                        lookup_dependencies,
-                        selection_id=id_,
-                        request_hash=attempt["request_hash"],
-                        stage=issue_stage,
-                        error_code=err_code,
-                        target_guid=tgt_guid,
-                        missing_guids=missing_g,
+            if unity_only:
+                legacy_checker = (
+                    (lambda: verify_imported_assets(row))
+                    if verify_imported_assets is not None
+                    else None
+                )
+                reason = check_unity_resume_prerequisites(
+                    unity, data, id_, attempt["request_hash"], open_issues, legacy_checker
+                )
+                if reason is not None:
+                    failed = True
+                    print(f"stopped: {id_} {reason}", file=sys.stderr, flush=True)
+                    continue
+            else:
+                blocking = []
+                for row_issue in open_issues:
+                    _, _, issue_stage, err_code, missing_g, tgt_guid, cond_hash, resume_cond = _unpack_issue_row(row_issue)
+                    if cond_hash:
+                        current_cond = compute_condition_hash(
+                            unity,
+                            db_dir,
+                            lookup_dependencies,
+                            selection_id=id_,
+                            request_hash=attempt["request_hash"],
+                            stage=issue_stage,
+                            error_code=err_code,
+                            target_guid=tgt_guid,
+                            missing_guids=missing_g,
+                        )
+                        if current_cond == cond_hash:
+                            blocking.append((err_code, cond_hash, resume_cond))
+                if blocking:
+                    failed = True
+                    err_code, cond_hash, resume_cond = blocking[0]
+                    print(
+                        f"blocked: {id_} unresolved prerequisite unchanged ({err_code or 'error'}, {cond_hash[:8]}): "
+                        f"{resume_cond or '前提条件を解消してから同じ選択を再実行してください'}",
+                        file=sys.stderr,
+                        flush=True,
                     )
-                    if current_cond == cond_hash:
-                        blocking.append((err_code, cond_hash, resume_cond))
-            if blocking:
-                failed = True
-                err_code, cond_hash, resume_cond = blocking[0]
-                print(
-                    f"blocked: {id_} unresolved prerequisite unchanged ({err_code or 'error'}, {cond_hash[:8]}): "
-                    f"{resume_cond or '前提条件を解消してから同じ選択を再実行してください'}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                continue
-            if open_issues:
-                print(
-                    f"retry: {id_} prerequisite state changed; retrying ({len(open_issues)} open issue(s))",
-                    flush=True,
-                )
+                    continue
+                if open_issues:
+                    print(
+                        f"retry: {id_} prerequisite state changed; retrying ({len(open_issues)} open issue(s))",
+                        flush=True,
+                    )
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
             mod_base_plan = lookup_mod_base(row) if lookup_mod_base is not None else None
             combo_ctx = lookup_combination_context(row) if lookup_combination_context is not None else None
@@ -5532,93 +5650,99 @@ def run(
                 deploy(unity, data, extra_vpm=combined_extra or None)
                 deployed = True
                 deployed_extra = set(combined_extra)
-            stage = "BOOTH資産の取り込み"
-            imports = []
-            refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
-            refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
-            for key, guid, package in refs:
-                if package is None:
-                    continue
-                source = package.get("source")
-                expected = package.get("sha256")
-                if (not isinstance(source, str) or not isinstance(expected, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", expected)
-                    or not re.fullmatch(r"local:b[0-9]+", key)
-                    or not source.startswith(key.removeprefix("local:") + "/")
-                    or Path(source).is_absolute() or ".." in Path(source).parts):
-                    raise ValueError("Selected package does not belong to its product")
-                imports.append((source, guid, expected))
+            resolved_paths = []
+            if not unity_only:
+                stage = "BOOTH資産の取り込み"
+                imports = []
+                refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
+                refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
+                for key, guid, package in refs:
+                    if package is None:
+                        continue
+                    source = package.get("source")
+                    expected = package.get("sha256")
+                    if (not isinstance(source, str) or not isinstance(expected, str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                        or not re.fullmatch(r"local:b[0-9]+", key)
+                        or not source.startswith(key.removeprefix("local:") + "/")
+                        or Path(source).is_absolute() or ".." in Path(source).parts):
+                        raise ValueError("Selected package does not belong to its product")
+                    imports.append((source, guid, expected))
 
-            def snapshot_import_plan(plan_items):
-                if not plan_items:
-                    return
-                targets = []
-                for dest, dest_meta, source, meta_bytes in plan_items:
-                    rel_dest = dest.relative_to(unity).as_posix()
-                    rel_meta = dest_meta.relative_to(unity).as_posix()
-                    targets.append({
-                        "relative_path": rel_dest,
-                        "is_dir": source is None,
-                        "expected_after_sha256": None if source is None else hash_file(source).hex(),
-                    })
-                    targets.append({
-                        "relative_path": rel_meta,
-                        "is_dir": False,
-                        "expected_after_sha256": digest(meta_bytes),
-                    })
-                create_checkpoint(unity, cp_dir, attempt, "import", targets)
+                def snapshot_import_plan(plan_items):
+                    if not plan_items:
+                        return
+                    targets = []
+                    for dest, dest_meta, source, meta_bytes in plan_items:
+                        rel_dest = dest.relative_to(unity).as_posix()
+                        rel_meta = dest_meta.relative_to(unity).as_posix()
+                        targets.append({
+                            "relative_path": rel_dest,
+                            "is_dir": source is None,
+                            "expected_after_sha256": None if source is None else hash_file(source).hex(),
+                        })
+                        targets.append({
+                            "relative_path": rel_meta,
+                            "is_dir": False,
+                            "expected_after_sha256": digest(meta_bytes),
+                        })
+                    create_checkpoint(unity, cp_dir, attempt, "import", targets)
 
-            if lookup_mochifitter is not None:
-                mf_queries = []
-                seen_queries = set()
-                for fit_entry in job.get("item_fits") or []:
-                    if fit_entry.get("fit_mode") == "mochifitter":
-                        q = (fit_entry.get("source_character", ""), fit_entry.get("target_character", ""), fit_entry.get("profile_id") or "")
-                        if q not in seen_queries:
-                            seen_queries.add(q)
-                            mf_queries.append(q)
-                if not mf_queries and job.get("fit_mode") == "mochifitter":
-                    mf_queries.append((job.get("source_character", ""), job.get("target_character", ""), job.get("profile_id") or ""))
-                mf_specs = []
-                seen_mf_sha = set()
-                for q_src, q_dst, q_prof in mf_queries:
-                    for spec_src, spec_sha in lookup_mochifitter(q_src, q_dst, q_prof or None):
-                        if spec_sha not in seen_mf_sha:
-                            seen_mf_sha.add(spec_sha)
-                            mf_specs.append((spec_src, spec_sha))
-                if mf_specs:
-                    print(
-                        "KAIHEN_PROGRESS: MochiFitter変換設定・本体を安全取り込み中: "
-                        + ", ".join(src for src, _ in mf_specs),
-                        flush=True,
-                    )
-                    mf_warnings = import_mochifitter_packages(
-                        booth,
-                        unity,
-                        data,
-                        mf_specs,
-                        lookup_dependencies,
-                        before_write=snapshot_import_plan,
-                        lookup_existing_provenance=lookup_existing_provenance,
-                    )
-                    for warning in mf_warnings:
-                        record_import_warning(attempt, warning)
+                if lookup_mochifitter is not None:
+                    mf_queries = []
+                    seen_queries = set()
+                    for fit_entry in job.get("item_fits") or []:
+                        if fit_entry.get("fit_mode") == "mochifitter":
+                            q = (fit_entry.get("source_character", ""), fit_entry.get("target_character", ""), fit_entry.get("profile_id") or "")
+                            if q not in seen_queries:
+                                seen_queries.add(q)
+                                mf_queries.append(q)
+                    if not mf_queries and job.get("fit_mode") == "mochifitter":
+                        mf_queries.append((job.get("source_character", ""), job.get("target_character", ""), job.get("profile_id") or ""))
+                    mf_specs = []
+                    seen_mf_sha = set()
+                    for q_src, q_dst, q_prof in mf_queries:
+                        for spec_src, spec_sha in lookup_mochifitter(q_src, q_dst, q_prof or None):
+                            if spec_sha not in seen_mf_sha:
+                                seen_mf_sha.add(spec_sha)
+                                mf_specs.append((spec_src, spec_sha))
+                    if mf_specs:
+                        print(
+                            "KAIHEN_PROGRESS: MochiFitter変換設定・本体を安全取り込み中: "
+                            + ", ".join(src for src, _ in mf_specs),
+                            flush=True,
+                        )
+                        mf_warnings = import_mochifitter_packages(
+                            booth,
+                            unity,
+                            data,
+                            mf_specs,
+                            lookup_dependencies,
+                            before_write=snapshot_import_plan,
+                            lookup_existing_provenance=lookup_existing_provenance,
+                            resolved_paths=resolved_paths,
+                        )
+                        for warning in mf_warnings:
+                            record_import_warning(attempt, warning)
 
-            import_warnings = import_prefabs(
-                booth,
-                unity,
-                data,
-                imports,
-                lookup_dependencies,
-                before_write=snapshot_import_plan,
-                lookup_existing_provenance=lookup_existing_provenance,
-            )
-            if cp_dir.exists():
-                mark_checkpoint_import_complete(cp_dir)
-            for warning in import_warnings:
-                record_import_warning(attempt, warning)
+                import_warnings = import_prefabs(
+                    booth,
+                    unity,
+                    data,
+                    imports,
+                    lookup_dependencies,
+                    before_write=snapshot_import_plan,
+                    lookup_existing_provenance=lookup_existing_provenance,
+                    resolved_paths=resolved_paths,
+                )
+                if cp_dir.exists():
+                    mark_checkpoint_import_complete(cp_dir)
+                for warning in import_warnings:
+                    record_import_warning(attempt, warning)
             if verify_mochifitter_routes is not None:
                 verify_mochifitter_routes(job, row)
+            if not unity_only:
+                save_unity_resume_receipt(data, attempt, resolved_paths)
             response.unlink(missing_ok=True)
             save(safe(data, "upload-request.json"), job)
             stage = "Unity Batchmode"
@@ -5700,6 +5824,7 @@ def run(
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             mark_mutated()
+            unity_resume_receipt_path(data, id_).unlink(missing_ok=True)
             active.unlink()
             cleanup_checkpoint(cp_dir)
             resolve_previous(attempt, result_path)
@@ -6194,7 +6319,7 @@ def main(argv=None):
                 "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
-                "  create-avatar [--review] [--selection-id <id>]  Create saved avatar modifications (all or selected IDs)\n"
+                "  create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n"
                 "  open-review                     Open Unity Editor to review and upload CAU-ready avatars\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n"
@@ -6248,9 +6373,10 @@ def main(argv=None):
             raise ValueError("Usage: kaihen.py propose")
         review = False
         selection_ids = []
+        unity_only = False
         raw_command = " ".join(args)
         if args[0] == "create-avatar":
-            review, selection_ids = parse_create_avatar_args(args)
+            review, selection_ids, unity_only = parse_create_avatar_request_args(args)
             args = ["create-avatar"]
         if args == ["refresh-catalog"]:
             print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
@@ -6284,10 +6410,15 @@ def main(argv=None):
             if is_propose:
                 written, public_inputs = run_propose(booth, unity, data, db_dir, target)
             elif args == ["create-avatar"]:
-                # Refresh the existing input catalog before planning, including the
-                # migration of older product records without the asset index.
-                public_inputs = refresh_locked(booth, unity, data, db_dir, target)
+                if not unity_only:
+                    # Refresh the existing input catalog before planning, including the
+                    # migration of older product records without the asset index.
+                    public_inputs = refresh_locked(booth, unity, data, db_dir, target)
                 import duckdb
+                if unity_only and not safe(db_dir, "kaihen.duckdb").is_file():
+                    raise ValueError(
+                        "既存カタログが未初期化のためUnity Batchmodeのみ再開できません。先に「再同期」を実行してください。"
+                    )
                 # Match the default connection configuration used during refresh; this scope runs SELECTs only.
                 with closing(duckdb.connect(str(safe(db_dir, "kaihen.duckdb")))) as db:
                     def lookup_dependencies(guid):
@@ -6299,6 +6430,7 @@ def main(argv=None):
                             from main.mart_issues i
                             where i.state = 'open' and i.event_type in ('error', 'crash')
                               and i.selection_id = ? and i.request_hash = ?
+                            order by i.last_seen desc nulls last, i.last_event_id desc
                         """, [selection_id, request_hash]).fetchall()
                     def lookup_existing_provenance(guid, existing_rel):
                         return _db_lookup_existing_provenance(db, guid, existing_rel)
@@ -6319,6 +6451,51 @@ def main(argv=None):
                         return resolve_mochifitter_package_specs(unity, db, src_char, dst_char, profile_id)
                     def verify_mf_routes(job_obj, req_row):
                         return verify_mochifitter_item_routes(unity, db, job_obj, req_row)
+                    def verify_imported_assets(req_row):
+                        guids = [req_row.get("avatar_prefab_guid")]
+                        guids.extend(
+                            item.get("prefab_guid")
+                            for item in (req_row.get("items") or [])
+                            if isinstance(item, dict)
+                        )
+                        missing = []
+                        for guid in guids:
+                            if not isinstance(guid, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", guid):
+                                missing.append(str(guid))
+                                continue
+                            try:
+                                rows = db.execute(
+                                    "select asset_path, missing_dependency_guids, missing_script_guids "
+                                    "from main.mart_assets where lower(asset_guid) = lower(?)",
+                                    [guid],
+                                ).fetchall()
+                            except Exception:
+                                return (
+                                    "インポート済み資産の取り込み記録を確認できません。"
+                                    "再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。"
+                                )
+                            found = False
+                            for asset_path, missing_deps, missing_scripts in rows:
+                                if not isinstance(asset_path, str) or not asset_path:
+                                    continue
+                                try:
+                                    present = safe(unity, asset_path).is_file()
+                                except ValueError:
+                                    present = False
+                                if present and not (missing_deps or missing_scripts):
+                                    found = True
+                                    break
+                            if not found:
+                                missing.append(guid)
+                        if missing:
+                            sample = ", ".join(missing[:3])
+                            if len(missing) > 3:
+                                sample += f" ほか{len(missing) - 3}件"
+                            return (
+                                f"インポート済み資産が不足しています（選択Prefabの取込記録: {sample}）。"
+                                "再同期するか、「この予約だけ再実行」または「このコーデで再編集」で取り込み直してください。"
+                            )
+                        return None
                     def lookup_mod_base(req_row):
                         items_list = req_row.get("items") or []
                         if not items_list:
@@ -6447,9 +6624,13 @@ def main(argv=None):
                         lookup_combination_context=lookup_combination_context,
                         verify_mochifitter_routes=verify_mf_routes,
                         selection_ids=selection_ids or None,
+                        unity_only=unity_only,
+                        verify_imported_assets=verify_imported_assets,
                         mutated_out=mutated_state,
                     )
-            if args != ["create-avatar"] or mutated_state["mutated"]:
+            if unity_only and mutated_state["mutated"]:
+                print("KAIHEN_UNITY_RESUME_MUTATED", flush=True)
+            if (args != ["create-avatar"] or mutated_state["mutated"]) and not unity_only:
                 refresh_locked(booth, unity, data, db_dir, target, public_inputs)
             if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
                 try:

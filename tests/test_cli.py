@@ -33,6 +33,7 @@ class CliHelpTests(unittest.TestCase):
         self.assertIn("save-combination-rule <id>", result.stdout)
         self.assertIn("archive-stopped-requests", result.stdout)
         self.assertIn("--selection-id", result.stdout)
+        self.assertIn("--unity-only", result.stdout)
         self.assertNotIn("Unknown command", result.stderr)
 
 
@@ -104,6 +105,76 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
             kaihen.parse_create_avatar_args(["create-avatar", "--selection-id", "not-a-uuid"])
         with self.assertRaises(ValueError):
             kaihen.parse_create_avatar_args(["create-avatar", "--selection-id"])
+        self.assertEqual(
+            kaihen.parse_create_avatar_request_args(
+                ["create-avatar", "--selection-id", id1, "--unity-only"]
+            ),
+            (False, [id1], True),
+        )
+        with self.assertRaises(ValueError):
+            kaihen.parse_create_avatar_request_args(["create-avatar", "--unity-only"])
+        with self.assertRaises(ValueError):
+            kaihen.parse_create_avatar_request_args([
+                "create-avatar", "--selection-id", id1, "--selection-id", id2, "--unity-only"
+            ])
+
+    def test_unity_only_resume_prerequisites_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            data.mkdir(parents=True)
+            sid = str(uuid.uuid4())
+            req_hash = "a" * 64
+            unity_stop = [
+                ("issue-1", "evt-1", "Unity Batchmode", "unity_batchmode_failed", (), None, None, None),
+            ]
+            reason = kaihen.check_unity_resume_prerequisites(unity, data, sid, req_hash, unity_stop)
+            self.assertIn("再利用情報がありません", reason)
+            self.assertEqual(
+                kaihen.check_unity_resume_prerequisites(
+                    unity, data, sid, req_hash, unity_stop, lambda: "missing legacy assets"
+                ),
+                "missing legacy assets",
+            )
+            self.assertIsNone(
+                kaihen.check_unity_resume_prerequisites(
+                    unity, data, sid, req_hash, unity_stop, lambda: None
+                )
+            )
+
+            attempt = {
+                "attempt_id": str(uuid.uuid4()),
+                "selection_id": sid,
+                "request_hash": req_hash,
+            }
+            kaihen.save_unity_resume_receipt(
+                data,
+                attempt,
+                ["Assets/Avatar/Avatar.prefab", "Assets/Avatar/Avatar.prefab.meta"],
+            )
+            reason = kaihen.check_unity_resume_prerequisites(unity, data, sid, req_hash, unity_stop)
+            self.assertIn("インポート済み資産が不足しています", reason)
+            self.assertIn("Assets/Avatar/Avatar.prefab", reason)
+
+            (unity / "Assets/Avatar").mkdir(parents=True)
+            for rel in ("Assets/Avatar/Avatar.prefab", "Assets/Avatar/Avatar.prefab.meta"):
+                (unity / rel).write_text("fixture", encoding="utf-8")
+            self.assertIsNone(
+                kaihen.check_unity_resume_prerequisites(unity, data, sid, req_hash, unity_stop)
+            )
+            stale = kaihen.check_unity_resume_prerequisites(unity, data, sid, "b" * 64, unity_stop)
+            self.assertIn("一致しません", stale)
+            early = kaihen.check_unity_resume_prerequisites(
+                unity,
+                data,
+                sid,
+                req_hash,
+                [("issue-2", "evt-2", "BOOTH資産の取り込み", "missing_script_dependency_guids", (), None, None, None)],
+            )
+            self.assertIn("BOOTH資産の取り込み", early)
+            none = kaihen.check_unity_resume_prerequisites(unity, data, sid, req_hash, [])
+            self.assertIn("停止中の失敗が記録されていない", none)
 
     def test_run_selection_id_ignores_unrelated_unconfirmed_requests_and_tracks_mutation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,6 +273,144 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 selection_ids=[str(uuid.uuid4())],
             )
             self.assertFalse(ok_missing)
+
+    def test_unity_only_run_skips_booth_import_and_completes_with_saved_receipt(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            reqs = unity / ".kaihenfactory/requests"
+            results = unity / ".kaihenfactory/results"
+            for directory in (booth, data, reqs, results, unity / ".kaihenfactory/events", unity / "Assets/Avatar"):
+                directory.mkdir(parents=True, exist_ok=True)
+            (unity / "Assets/Avatar/Avatar.prefab").write_text("prefab", encoding="utf-8")
+            sid = str(uuid.uuid4())
+            req = {
+                "selection_id": sid,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": "a" * 32,
+                "avatar_package": None,
+                "items": [],
+                "avatar_name": "Avatar A",
+                "platforms": ["windows"],
+                "upload_mode": "new",
+                "visibility": "private",
+                "public_confirmed": False,
+                "fit_mode": "native",
+                "compatibility_confirmed": False,
+                "compatibility_source": "avatar_only",
+            }
+            (reqs / f"{sid}.json").write_text(json.dumps(req), encoding="utf-8")
+            req_hash = kaihen.request_hash(req)
+            kaihen.save_unity_resume_receipt(
+                data,
+                {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": req_hash},
+                ["Assets/Avatar/Avatar.prefab"],
+            )
+            output_prefab, out_cau = kaihen.output_paths(sid)
+            output_guid = "c" * 32
+
+            def fake_subprocess_run(cmd, **kwargs):
+                active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
+                prefab = unity / output_prefab
+                prefab_meta = unity / (output_prefab + ".meta")
+                cau = unity / out_cau
+                cau_meta = unity / (out_cau + ".meta")
+                for path in (prefab, prefab_meta, cau, cau_meta):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                prefab.write_bytes(b"prefab-bytes")
+                prefab_meta.write_text(f"fileFormatVersion: 2\nguid: {output_guid}\n", encoding="utf-8")
+                cau.write_bytes(b"cau-bytes")
+                cau_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
+                response = {
+                    "attempt_id": active["attempt_id"],
+                    "selection_id": sid,
+                    "request_hash": active["request_hash"],
+                    "state": "cau_registered",
+                    "output_prefab_path": output_prefab,
+                    "upload_setting_id": out_cau,
+                    "output_prefab_guid": output_guid,
+                    "output_sha256": hashlib.sha256(prefab.read_bytes()).hexdigest(),
+                    "output_meta_sha256": hashlib.sha256(prefab_meta.read_bytes()).hexdigest(),
+                    "setting_sha256": hashlib.sha256(cau.read_bytes()).hexdigest(),
+                    "setting_meta_sha256": hashlib.sha256(cau_meta.read_bytes()).hexdigest(),
+                }
+                (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
+                return mock.Mock(returncode=0)
+
+            mutated = {"mutated": False}
+            def lookup_issues(_selection_id, _request_hash):
+                return [("issue-1", "evt-1", "Unity Batchmode", "unity_batchmode_failed", (), None, "hash", "再開")]
+            with mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True}), \
+                 mock.patch.object(kaihen, "deploy"), \
+                 mock.patch.object(kaihen, "import_prefabs") as mock_import, \
+                 mock.patch.object(kaihen.subprocess, "run", side_effect=fake_subprocess_run):
+                ok = kaihen.run(
+                    booth,
+                    unity,
+                    data,
+                    lambda _g: [],
+                    lookup_issues,
+                    lambda _r: None,
+                    db_dir=root / "db",
+                    selection_ids=[sid],
+                    unity_only=True,
+                    mutated_out=mutated,
+                )
+            self.assertTrue(ok)
+            self.assertTrue(mutated["mutated"])
+            mock_import.assert_not_called()
+            self.assertTrue((results / f"{sid}.json").is_file())
+            self.assertFalse(kaihen.unity_resume_receipt_path(data, sid).exists())
+
+    def test_unity_only_run_accepts_legacy_failed_reservation_via_imported_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            reqs = unity / ".kaihenfactory/requests"
+            results = unity / ".kaihenfactory/results"
+            for directory in (booth, data, reqs, results, unity / ".kaihenfactory/events"):
+                directory.mkdir(parents=True, exist_ok=True)
+            sid = str(uuid.uuid4())
+            req = {
+                "selection_id": sid, "decision": "accepted",
+                "avatar_product_key": "local:b1", "avatar_prefab_guid": "a" * 32,
+                "avatar_package": None, "items": [], "avatar_name": "Legacy A",
+                "platforms": ["windows"], "upload_mode": "new", "visibility": "private",
+                "public_confirmed": False, "fit_mode": "native",
+                "compatibility_confirmed": False, "compatibility_source": "avatar_only",
+            }
+            (reqs / f"{sid}.json").write_text(json.dumps(req), encoding="utf-8")
+            # No unity-resume receipt: the legacy catalog asset record must be verified instead.
+            seen_row = {}
+            def verify_legacy(row):
+                seen_row.update(row)
+                return "legacy assets missing"
+            mutated = {"mutated": False}
+            with mock.patch.object(kaihen, "editor") as mock_editor, \
+                 mock.patch.object(kaihen.subprocess, "run") as mock_run:
+                ok = kaihen.run(
+                    booth, unity, data, lambda _g: [],
+                    lambda _s, _h: [("issue-1", "evt-1", "Unity Batchmode", "unity_batchmode_failed", (), None, "hash", "再開")],
+                    lambda _r: None,
+                    db_dir=root / "db",
+                    selection_ids=[sid],
+                    unity_only=True,
+                    verify_imported_assets=verify_legacy,
+                    mutated_out=mutated,
+                )
+            self.assertFalse(ok)
+            self.assertFalse(mutated["mutated"])
+            self.assertEqual(seen_row.get("selection_id"), sid)
+            mock_editor.assert_not_called()
+            mock_run.assert_not_called()
 
     def test_archive_stopped_requests_cancels_only_unstarted_and_resolves_issues(self):
         import duckdb
@@ -319,6 +528,35 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                     rc_ok = kaihen.main(["create-avatar", "--review"])
                 self.assertEqual(rc_ok, 0)
                 mock_open.assert_called_once_with(unity, unity / "Library" / "KaihenFactory")
+
+    def test_create_avatar_unity_only_skips_catalog_refresh_and_forwards_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            booth, unity, db_dir, target, _data = self._make_workspace(Path(tmp))
+            (db_dir / "kaihen.duckdb").write_bytes(b"stub")
+            sid = str(uuid.uuid4())
+
+            class FakeDuckConn:
+                def close(self):
+                    pass
+
+            fake_duckdb = mock.MagicMock()
+            fake_duckdb.connect.return_value = FakeDuckConn()
+            seen = {}
+
+            def fake_run(*_args, **kwargs):
+                seen["unity_only"] = kwargs.get("unity_only")
+                seen["selection_ids"] = kwargs.get("selection_ids")
+                kwargs["mutated_out"]["mutated"] = True
+                return True
+
+            with mock.patch.dict(sys.modules, {"duckdb": fake_duckdb}), \
+                 mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "refresh_locked") as mock_refresh, \
+                 mock.patch.object(kaihen, "run", side_effect=fake_run):
+                rc = kaihen.main(["create-avatar", "--selection-id", sid, "--unity-only"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, {"unity_only": True, "selection_ids": [sid]})
+            mock_refresh.assert_not_called()
 
     def test_open_review_subcommand_checks_pending_lock_and_process(self):
         with tempfile.TemporaryDirectory() as tmp:

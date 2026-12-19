@@ -739,6 +739,10 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(uploads[sel_review], ("upload_review_required", True))
                 self.assertEqual(uploads[sel_pass], ("cau_registered", False))
                 self.assertEqual(uploads[sel_missing_preview], ("upload_review_required", False))
+                resume_flags = dict(con.execute(
+                    "select selection_id, (can_resume_unity, stopped_stage) from main.mart_uploads where state = 'stopped'"
+                ).fetchall())
+                self.assertEqual(resume_flags.get(sel_current_failed), (False, "入力確認"))
 
                 # Retired-candidate failures are history, not current actionable errors.
                 issue_states = dict(con.execute(
