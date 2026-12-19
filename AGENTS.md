@@ -24,3 +24,8 @@ Follow Kafstyler `0.10.0` (`4747652`): [AGENTS.md](https://github.com/KAFKA2306/
 - **Crash-Driven Development**: Fail closed on missing script dependencies, GUID/path collisions, unconfirmed outfits, or Unity errors. Missing non-script references may proceed only when recorded as a warning; never rewrite or guess their targets. Record structured causes and resume prerequisites in `.kaihenfactory/events/` and surface them in GUI/Vault without fabricating success or empty fallbacks.
 - **Single-source UI & Vault design contract**: Pin [KAFKA2306/design](https://github.com/KAFKA2306/design) in [design.config.json](design.config.json), sync tokens via `mise run sync-design-tokens`, and generate Rust GUI `paper` theme constants from [design/foundation.tokens.json](design/foundation.tokens.json) in [build.rs](build.rs) (never duplicate raw color/radius/shadow values here or invent consumer palettes). Follow [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md) + [Knowledge Compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler/blob/52e0f4bd2a01f2dec55c380d9ed4b42d38ace7fe/README.md) conventions for generated Vault Markdown (`mart_vault_files.sql`), preserving user `.obsidian/` and unmanaged Vault files.
 - **Tooling**: Run common tasks via `mise run <task>` and Python 3.12 via `uv`. Do not add verification-only CI workflows or duplicate status ledgers.
+
+<!-- entire-agent:begin -->
+Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
+@.entire/agent-guide.md
+<!-- entire-agent:end -->
