@@ -15,6 +15,7 @@ using Anatawa12.ContinuousAvatarUploader.Editor;
 using Suzuryg.FaceEmo.AppMain;
 using Suzuryg.FaceEmo.Components;
 using Suzuryg.FaceEmo.Components.Data;
+using Suzuryg.FaceEmo.Components.Settings;
 using Suzuryg.FaceEmo.Domain;
 using Suzuryg.FaceEmo.UseCase;
 using Zenject;
@@ -1102,17 +1103,158 @@ namespace KaihenFactory {
             AssetDatabase.AddObjectToAsset(asset, container);
         }
 
-        sealed class FaceEmoAutoSetup {
+        sealed class FaceEmoSetupResult {
             public FaceEmoLauncherComponent Launcher;
             public FaceEmoProject Project;
+            public AV3Setting Setting;
+            public bool Preserved;
+        }
+
+        static readonly string[] FaceEmoLauncherReferenceFields = {
+            "AV3Setting", "ThumbnailSetting", "ExpressionEditorSetting",
+            "HierarchyViewState", "MenuItemListViewState", "ViewSelection", "InspectorViewState",
+        };
+
+        static string FaceEmoProjectSourcePath(UnityEngine.Object obj) {
+            if (obj == null || !EditorUtility.IsPersistent(obj)) return null;
+            var path = AssetDatabase.GetAssetPath(obj);
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase)) return null;
+            path = path.Replace('\\', '/');
+            var assets = AssetDatabase.LoadAllAssetsAtPath(path);
+            if (assets == null || !assets.OfType<FaceEmoProject>().Any()) return null;
+            return path;
+        }
+
+        static int RemapFaceEmoComponentReference(Component component, string fieldName, Dictionary<int, UnityEngine.Object> objectMap) {
+            if (component == null) return 0;
+            var serialized = new SerializedObject(component);
+            var property = serialized.FindProperty(fieldName);
+            if (property == null || property.propertyType != SerializedPropertyType.ObjectReference) return 0;
+            var current = property.objectReferenceValue;
+            if (current == null) return 0;
+            if (!objectMap.TryGetValue(current.GetInstanceID(), out var replacement) || replacement == null) {
+                if (FaceEmoProjectSourcePath(current) != null)
+                    throw new InvalidOperationException("Unmapped existing FaceEmo project reference " + component.GetType().Name + "." + fieldName + ": " + AssetDatabase.GetAssetPath(current));
+                return 0;
+            }
+            if (replacement == current) return 0;
+            property.objectReferenceValue = replacement;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            if (PrefabUtility.IsPartOfPrefabInstance(component))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+            return 1;
+        }
+
+        // Existing Face Emo settings must stay intact while the saved Variant becomes
+        // self-contained: copy the referenced FaceEmoProject asset into the selection's
+        // owned folder, remap component references to the copy, and leave the user's
+        // source project asset untouched. The post-save sync then aligns the copy's
+        // AV3Setting.TargetAvatarPath with the saved Variant root name.
+        static FaceEmoSetupResult PreserveExistingFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+            var launchers = root.GetComponentsInChildren<FaceEmoLauncherComponent>(true).Where(c => c != null).ToList();
+            var repos = root.GetComponentsInChildren<MenuRepositoryComponent>(true).Where(c => c != null).ToList();
+            var checkpoints = root.GetComponentsInChildren<RestorationCheckpoint>(true).Where(c => c != null).ToList();
+            var referenced = new List<UnityEngine.Object>();
+            foreach (var launcher in launchers) {
+                referenced.Add(launcher.AV3Setting);
+                referenced.Add(launcher.ThumbnailSetting);
+                referenced.Add(launcher.ExpressionEditorSetting);
+                referenced.Add(launcher.HierarchyViewState);
+                referenced.Add(launcher.MenuItemListViewState);
+                referenced.Add(launcher.ViewSelection);
+                referenced.Add(launcher.InspectorViewState);
+            }
+            foreach (var repo in repos) referenced.Add(repo.SerializableMenu);
+            foreach (var checkpoint in checkpoints) referenced.Add(checkpoint.LatestBackup);
+            var sourcePaths = referenced.Where(o => o != null)
+                .Select(FaceEmoProjectSourcePath).Where(p => p != null)
+                .Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList();
+            if (sourcePaths.Count == 0) {
+                Debug.Log("KaihenFactory: Existing Face Emo setup has no persistent FaceEmoProject asset; leaving references unchanged for fail-closed precheck.");
+                return new FaceEmoSetupResult { Launcher = launchers.FirstOrDefault(), Preserved = true };
+            }
+            var sourceSetting = launchers.Select(l => l.AV3Setting).FirstOrDefault(s => s != null);
+            var objectMap = new Dictionary<int, UnityEngine.Object>();
+            Folder("Assets/KaihenFactory/FaceEmo");
+            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + selectionId;
+            Folder(projectFolder);
+            createdAssets.Add(projectFolder);
+            for (var i = 0; i < sourcePaths.Count; i++) {
+                var sourcePath = sourcePaths[i];
+                var destPath = projectFolder + "/" + (i == 0 ? "FaceEmoProject.asset" : "FaceEmoProject_" + (i + 1) + ".asset");
+                if (!string.Equals(sourcePath, destPath, StringComparison.OrdinalIgnoreCase)) {
+                    if (File.Exists(destPath) || AssetDatabase.LoadMainAssetAtPath(destPath) != null)
+                        throw new InvalidOperationException("FaceEmo project copy destination already exists: " + destPath);
+                    if (!AssetDatabase.CopyAsset(sourcePath, destPath))
+                        throw new InvalidOperationException("Failed to copy existing FaceEmo project: " + sourcePath + " -> " + destPath);
+                    AssetDatabase.ImportAsset(destPath, ImportAssetOptions.ForceSynchronousImport);
+                }
+                var sourceAssets = AssetDatabase.LoadAllAssetsAtPath(sourcePath) ?? Array.Empty<UnityEngine.Object>();
+                var copiedAssets = AssetDatabase.LoadAllAssetsAtPath(destPath) ?? Array.Empty<UnityEngine.Object>();
+                var copiedByLocalId = new Dictionary<long, UnityEngine.Object>();
+                foreach (var ca in copiedAssets) {
+                    if (ca == null) continue;
+                    if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(ca, out _, out long localId) &&
+                        !copiedByLocalId.ContainsKey(localId))
+                        copiedByLocalId[localId] = ca;
+                }
+                var usedCopyIds = new HashSet<int>();
+                foreach (var sa in sourceAssets) {
+                    if (sa == null) continue;
+                    UnityEngine.Object match = null;
+                    long sourceLocalId = 0;
+                    var hasSourceId = AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sa, out _, out sourceLocalId);
+                    if (hasSourceId && copiedByLocalId.TryGetValue(sourceLocalId, out var byId) &&
+                        byId != null && !usedCopyIds.Contains(byId.GetInstanceID())) {
+                        match = byId;
+                    }
+                    if (match == null) {
+                        match = copiedAssets.FirstOrDefault(ca => ca != null && !usedCopyIds.Contains(ca.GetInstanceID()) &&
+                            ca.GetType() == sa.GetType() && string.Equals(ca.name, sa.name, StringComparison.Ordinal));
+                    }
+                    if (match == null)
+                        throw new InvalidOperationException("Existing FaceEmo project copy lost object " + sa.GetType().Name + " '" + sa.name + "' (localFileID " + sourceLocalId + ") from " + sourcePath);
+                    usedCopyIds.Add(match.GetInstanceID());
+                    objectMap[sa.GetInstanceID()] = match;
+                }
+            }
+            var remapped = 0;
+            foreach (var launcher in launchers) {
+                foreach (var field in FaceEmoLauncherReferenceFields)
+                    remapped += RemapFaceEmoComponentReference(launcher, field, objectMap);
+            }
+            foreach (var repo in repos) remapped += RemapFaceEmoComponentReference(repo, "SerializableMenu", objectMap);
+            foreach (var checkpoint in checkpoints) remapped += RemapFaceEmoComponentReference(checkpoint, "LatestBackup", objectMap);
+            AV3Setting copiedSetting = null;
+            FaceEmoProject copiedProject = null;
+            if (sourceSetting != null && objectMap.TryGetValue(sourceSetting.GetInstanceID(), out var mappedSetting))
+                copiedSetting = mappedSetting as AV3Setting;
+            if (copiedSetting != null) {
+                var settingPath = AssetDatabase.GetAssetPath(copiedSetting);
+                copiedProject = AssetDatabase.LoadAllAssetsAtPath(settingPath).OfType<FaceEmoProject>().FirstOrDefault();
+            }
+            if (copiedSetting == null)
+                throw new InvalidOperationException("Copied existing FaceEmo project is missing its AV3Setting subasset");
+            if (copiedProject == null)
+                throw new InvalidOperationException("Copied existing FaceEmo project is missing its FaceEmoProject main asset");
+            EditorUtility.SetDirty(copiedProject);
+            EditorUtility.SetDirty(copiedSetting);
+            AssetDatabase.SaveAssets();
+            Debug.Log("KaihenFactory: Existing Face Emo setup preserved; copied FaceEmoProject to " + projectFolder + " (remapped " + remapped + " reference(s)).");
+            return new FaceEmoSetupResult {
+                Launcher = launchers.FirstOrDefault(),
+                Project = copiedProject,
+                Setting = copiedSetting,
+                Preserved = true,
+            };
         }
 
         // FaceEmo is part of the core contract. Install its launcher, menu repository,
         // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
-        static FaceEmoAutoSetup EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+        static FaceEmoSetupResult EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
             if (HasExistingFaceEmoSetup(root)) {
                 Debug.Log("KaihenFactory: Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.");
-                return null;
+                return PreserveExistingFaceEmoSetup(root, selectionId, createdAssets);
             }
             var descriptor = Components(root, DescriptorType)
                 .FirstOrDefault(c => c != null && c.gameObject == root) as MonoBehaviour;
@@ -1211,7 +1353,7 @@ namespace KaihenFactory {
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarParameters>() == null)
                 throw new InvalidOperationException("FaceEmo generated components are incomplete");
             AssetDatabase.SaveAssets();
-            return new FaceEmoAutoSetup { Launcher = launcher, Project = project };
+            return new FaceEmoSetupResult { Launcher = launcher, Project = project, Setting = launcher.AV3Setting };
         }
 
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
@@ -3211,7 +3353,7 @@ namespace KaihenFactory {
                     autoCombinationAdjustments, warnings);
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
                 ApplyStandardAdjustments(instance, job);
-                var faceEmoAutoSetup = EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
+                var faceEmoSetup = EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
                 PrepareQuestAndIosSettings(instance, job, warnings);
                 ValidateRigAndGimmicks(instance, job, attachedOutfits.ToArray(), warnings, validationErrors,
                     out var maxPosDelta, out var maxRotDelta);
@@ -3226,17 +3368,17 @@ namespace KaihenFactory {
                 // Track the saved Variant immediately so every failure below
                 // rolls it back before its generated Face Emo dependencies.
                 createdAssets.Add(output);
-                // Item 234 (BUG3): align the auto-created Face Emo project asset with
-                // the saved Variant root name used by FaceEmoBackupper.RestorePath.
-                // Existing/user Face Emo assets are never modified here.
-                if (faceEmoAutoSetup != null && faceEmoAutoSetup.Launcher != null &&
-                    faceEmoAutoSetup.Launcher.AV3Setting != null) {
+                // Item 234: align the selection-owned Face Emo project asset (auto-created
+                // or copied from an existing setup) with the saved Variant root name used
+                // by FaceEmoBackupper.RestorePath. User/source Face Emo assets are never
+                // modified here.
+                if (faceEmoSetup != null && faceEmoSetup.Setting != null) {
                     var savedRootName = string.IsNullOrEmpty(saved.name)
                         ? Path.GetFileNameWithoutExtension(output)
                         : saved.name;
-                    faceEmoAutoSetup.Launcher.AV3Setting.TargetAvatarPath = "/" + savedRootName;
-                    EditorUtility.SetDirty(faceEmoAutoSetup.Launcher.AV3Setting);
-                    if (faceEmoAutoSetup.Project != null) EditorUtility.SetDirty(faceEmoAutoSetup.Project);
+                    faceEmoSetup.Setting.TargetAvatarPath = "/" + savedRootName;
+                    EditorUtility.SetDirty(faceEmoSetup.Setting);
+                    if (faceEmoSetup.Project != null) EditorUtility.SetDirty(faceEmoSetup.Project);
                 }
                 AssetDatabase.SaveAssets();
 

@@ -74,17 +74,23 @@ namespace KaihenFactory {
             var descriptor = FindAvatarDescriptor(launcher);
             if (descriptor == null) return;
 
-            launcher.AV3Setting = CloneIfPersistent(launcher.AV3Setting);
-            launcher.ThumbnailSetting = CloneIfPersistent(launcher.ThumbnailSetting);
-            launcher.ExpressionEditorSetting = CloneIfPersistent(launcher.ExpressionEditorSetting);
-            launcher.HierarchyViewState = CloneIfPersistent(launcher.HierarchyViewState);
-            launcher.MenuItemListViewState = CloneIfPersistent(launcher.MenuItemListViewState);
-            launcher.ViewSelection = CloneIfPersistent(launcher.ViewSelection);
-            launcher.InspectorViewState = CloneIfPersistent(launcher.InspectorViewState);
+            // A Prefab Stage must keep references to the selection-owned project
+            // assets: saving a stage that points at transient clones serializes
+            // null object references into the Variant. Bind the stage's descriptor
+            // and path in memory while leaving persistent references attached.
+            if (!inPrefabStage) {
+                launcher.AV3Setting = CloneIfPersistent(launcher.AV3Setting);
+                launcher.ThumbnailSetting = CloneIfPersistent(launcher.ThumbnailSetting);
+                launcher.ExpressionEditorSetting = CloneIfPersistent(launcher.ExpressionEditorSetting);
+                launcher.HierarchyViewState = CloneIfPersistent(launcher.HierarchyViewState);
+                launcher.MenuItemListViewState = CloneIfPersistent(launcher.MenuItemListViewState);
+                launcher.ViewSelection = CloneIfPersistent(launcher.ViewSelection);
+                launcher.InspectorViewState = CloneIfPersistent(launcher.InspectorViewState);
+            }
             if (launcher.AV3Setting == null) return;
 
             var repo = launcher.GetComponent<MenuRepositoryComponent>();
-            if (repo != null && repo.SerializableMenu != null && EditorUtility.IsPersistent(repo.SerializableMenu)) {
+            if (!inPrefabStage && repo != null && repo.SerializableMenu != null && EditorUtility.IsPersistent(repo.SerializableMenu)) {
                 var sourceMenu = repo.SerializableMenu;
                 var menuCopy = Clone(sourceMenu);
                 menuCopy.Registered = Clone(sourceMenu.Registered);
