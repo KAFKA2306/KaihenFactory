@@ -3,6 +3,7 @@ pub mod catalog_sync;
 pub mod fs_guard;
 pub mod public_sources;
 pub mod setup;
+pub mod unity_lock;
 pub mod unitypackage;
 
 use actions::{
@@ -19,6 +20,7 @@ use setup::{
 };
 use std::fs;
 use std::path::Path;
+use unity_lock::unity_project_is_open;
 
 fn print_help() {
     println!(
@@ -313,7 +315,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             .map_err(Err)?;
         }
 
-        if is_refresh && !paths.unity.join("Temp/UnityLockfile").exists() {
+        if is_refresh && !unity_project_is_open(&paths.unity) {
             println!("KAIHEN_PROGRESS: (5/5) Unityと改変ツールを準備中...");
             if let Err(exc) = deploy(root, &paths.unity, &data, &[]) {
                 eprintln!("stopped: Unity・VPMの準備: {exc}");
@@ -818,7 +820,18 @@ mod tests {
         fs::create_dir_all(unity.join("Packages")).unwrap();
         fs::create_dir_all(unity.join("ProjectSettings")).unwrap();
         fs::create_dir_all(unity.join("Temp")).unwrap();
-        fs::write(unity.join("Temp/UnityLockfile"), b"").unwrap();
+        let held_unity_lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(unity.join("Temp/UnityLockfile"))
+            .unwrap_or_else(|_| {
+                fs::write(unity.join("Temp/UnityLockfile"), b"").unwrap();
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(unity.join("Temp/UnityLockfile"))
+                    .unwrap()
+            });
         fs::write(unity.join("Packages/vpm-manifest.json"), "{\"locked\":{}}\n").unwrap();
         fs::write(unity.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n").unwrap();
         save_json(
@@ -889,7 +902,11 @@ mod tests {
         assert_eq!(products.len(), 1);
         assert_eq!(products[0]["product_key"], json!("local:b1001"));
 
-        // Verify recover_active_attempt removes active-attempt.json and records interrupted_attempt cleanly when Unity is closed.
+        // The held handle simulated an active Editor during refresh; after releasing it the
+        // leftover lockfile is stale and recover-attempt must reconcile it automatically.
+        drop(held_unity_lock);
+        assert!(unity.join("Temp/UnityLockfile").exists());
+        #[cfg(not(windows))]
         fs::remove_file(unity.join("Temp/UnityLockfile")).unwrap();
         let db = duckdb::Connection::open(db_dir.join("kaihen.duckdb")).unwrap();
         let aid = uuid::Uuid::new_v4().to_string();
@@ -907,6 +924,8 @@ mod tests {
         let rec = recover_active_attempt(root, &unity, &data, &db_dir, &db).unwrap();
         assert!(rec.clean_ok);
         assert!(!rec.blocked_by_unity);
+        #[cfg(windows)]
+        assert!(!unity.join("Temp/UnityLockfile").exists());
         assert!(!data.join("active-attempt.json").exists());
         assert!(unity.join(format!(".kaihenfactory/events/{aid}.json")).is_file());
     }

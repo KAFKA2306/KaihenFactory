@@ -1,7 +1,8 @@
 use super::fs_guard::{
-    no_links, read_json, safe_rel, save_json, sha256_hex, strip_win_verbatim, validate_uuid_str,
+    no_links, read_json, safe_rel, save_json, sha256_hex, validate_uuid_str,
     write_atomic,
 };
+use super::unity_lock::{ensure_unity_project_closed, unity_project_is_open};
 use chrono::{Duration as ChronoDuration, Local};
 use regex::Regex;
 use semver::Version;
@@ -511,9 +512,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
     if missing.is_empty() {
         return Ok(());
     }
-    if unity.join("Temp/UnityLockfile").exists() {
-        return Err("Close Unity Editor first".into());
-    }
+    ensure_unity_project_closed(unity)?;
     let marker = safe_rel(unity, ".kaihenfactory/project.json")?;
     let is_managed = marker.is_file()
         && read_json(&marker)
@@ -1217,48 +1216,6 @@ pub fn has_complete_previews(unity: &Path, result: &Value) -> bool {
     }
     seen.into_iter()
         .all(|p| safe_rel(unity, &p).is_ok_and(|path| path.is_file()))
-}
-
-pub fn unity_project_is_open(unity: &Path) -> bool {
-    if unity.join("Temp/UnityLockfile").exists() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        let Ok(probe) = hidden_command("tasklist")
-            .args(["/FI", "IMAGENAME eq Unity.exe", "/FO", "CSV", "/NH"])
-            .stdin(Stdio::null())
-            .output()
-        else {
-            return false;
-        };
-        let stdout = String::from_utf8_lossy(&probe.stdout);
-        if !stdout.contains("Unity.exe") {
-            return false;
-        }
-        let norm_unity = fs::canonicalize(unity)
-            .map(|p| strip_win_verbatim(&p))
-            .unwrap_or_else(|_| unity.to_path_buf())
-            .to_string_lossy()
-            .to_lowercase();
-        let Ok(ps) = hidden_command("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine",
-            ])
-            .stdin(Stdio::null())
-            .output()
-        else {
-            return false;
-        };
-        for line in String::from_utf8_lossy(&ps.stdout).lines() {
-            if line.to_lowercase().contains(&norm_unity) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub fn open_review(

@@ -10,6 +10,7 @@ import stat
 import tarfile
 import tempfile
 import uuid
+import unity_lock
 from contextlib import ExitStack, closing, contextmanager
 from heapq import merge
 from itertools import chain
@@ -923,7 +924,7 @@ def import_prefabs(
 ):
     if not selections:
         return []
-    if (unity / "Temp/UnityLockfile").exists():
+    if unity_lock.unity_project_is_open(unity):
         raise ImportDependencyError(
             "Close Unity Editor first",
             error_code="unity_editor_open",
@@ -974,7 +975,7 @@ def import_mochifitter_packages(
     """Safely import verified MochiFitter core and profile assets under Assets/OutfitRetargetingSystem."""
     if not package_specs:
         return []
-    if (unity / "Temp/UnityLockfile").exists():
+    if unity_lock.unity_project_is_open(unity):
         raise ImportDependencyError(
             "Close Unity Editor first",
             error_code="unity_editor_open",
@@ -1335,7 +1336,7 @@ def import_archives(
                 resume_condition="既存アセットと取り込み対象のGUID配置パスが衝突しています。重複するアセット・パッケージの整理後に再実行してください。",
                 details={"collisions": guid_path_collisions},
             )
-        if (unity / "Temp/UnityLockfile").exists():
+        if unity_lock.unity_project_is_open(unity):
             raise ImportDependencyError(
                 "Close Unity Editor first",
                 error_code="unity_editor_open",

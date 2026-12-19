@@ -15,6 +15,7 @@ from pathlib import Path
 
 from semver import Version
 
+import unity_lock
 from unitypackage import (
     ImportDependencyError,
     MissingDependencies,
@@ -1989,7 +1990,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                     if _try_unipeek_thumbnail(unipeek_bin, pkg_file, item["prefab_path"], item["preview_output_path"]):
                         item["need_preview"] = False
                         item["unipeek_rendered"] = True
-        if (unity / "Temp/UnityLockfile").exists():
+        if _unity_project_is_open(unity):
             print("KAIHEN_PROGRESS: Unity起動中のため未検査PrefabのUnity解析をスキップします", flush=True)
         else:
             deploy(unity, data)
@@ -2324,9 +2325,9 @@ def _running_blocking_processes():
 
 
 def _background_busy_reason(unity):
-    """Read-only check whether Unity or the GUI is currently active."""
-    if (unity / "Temp/UnityLockfile").exists():
-        return "Temp/UnityLockfile"
+    """Check whether Unity or the GUI is currently active (reconciling stale locks)."""
+    if _unity_project_is_open(unity):
+        return "Temp/UnityLockfile" if (unity / "Temp/UnityLockfile").exists() else "Unity.exe"
     procs = _running_blocking_processes()
     if procs:
         return ",".join(procs)
@@ -2924,7 +2925,7 @@ def resolve_vpm(unity, extra_packages=None):
     missing = vpm_missing(unity, expected, manifest)
     if not missing:
         return
-    if (unity / "Temp/UnityLockfile").exists():
+    if _unity_project_is_open(unity):
         raise ValueError("Close Unity Editor first")
     marker = safe(unity, ".kaihenfactory/project.json")
     if not marker.is_file() or not read_json(marker).get("template"):
@@ -3068,40 +3069,7 @@ def check_platform_support_for_unity(unity):
 
 
 def _unity_project_is_open(unity):
-    if (unity / "Temp/UnityLockfile").exists():
-        return True
-    if os.name == "nt":
-        try:
-            probe = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq Unity.exe", "/FO", "CSV", "/NH"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5,
-            )
-            if "Unity.exe" not in (probe.stdout or ""):
-                return False
-            norm_unity = os.path.normcase(str(unity.resolve()))
-            ps = subprocess.run(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-Command",
-                    "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5,
-            )
-            for line in (ps.stdout or "").splitlines():
-                if norm_unity in os.path.normcase(line):
-                    return True
-        except (OSError, subprocess.SubprocessError):
-            return False
-    return False
+    return unity_lock.unity_project_is_open(unity)
 
 
 def should_open_review_after_create(review, ok, mutated):
@@ -5136,7 +5104,7 @@ def classify_runtime_error(stage, exc, message):
             "missing_prerequisites": [{
                 "kind": "unity_lock",
                 "target": "Temp/UnityLockfile",
-                "summary": "Unity Editor が起動中です（Temp/UnityLockfile が存在）",
+                "summary": "Unity Editor がこのプロジェクトを開いています",
                 "referrers": [],
             }],
             "resume_condition": "Unity Editor を閉じてから再実行してください。",
@@ -5449,7 +5417,7 @@ def run(
         return resolved
     changed = False
     if active.exists():
-        if (unity / "Temp/UnityLockfile").exists():
+        if _unity_project_is_open(unity):
             print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
             return False
         old = read_json(active)
@@ -5552,6 +5520,9 @@ def run(
                 }
                 changed = resolve_previous(result_attempt, result_path) or changed
                 continue
+            # Reconcile stale locks before checking stored prerequisite hashes so an old
+            # unity_editor_open issue resumes once the stale lock is gone.
+            _unity_project_is_open(unity)
             open_issues = lookup_issues(id_, attempt["request_hash"])
             if unity_only:
                 legacy_checker = (
@@ -5613,7 +5584,7 @@ def run(
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
                     raise ValueError("Existing partial output; reconcile manually, never overwrite")
-            if (unity / "Temp/UnityLockfile").exists():
+            if _unity_project_is_open(unity):
                 raise ValueError("Close Unity Editor first")
             stage = "Unityの起動条件"
             executable = editor(unity)
@@ -6626,7 +6597,7 @@ def main(argv=None):
                 print("KAIHEN_UNITY_RESUME_MUTATED", flush=True)
             if (args != ["create-avatar"] or mutated_state["mutated"]) and not unity_only:
                 refresh_locked(booth, unity, data, db_dir, target, public_inputs)
-            if args == ["refresh-catalog"] and not (unity / "Temp/UnityLockfile").exists():
+            if args == ["refresh-catalog"] and not _unity_project_is_open(unity):
                 try:
                     deploy(unity, data)
                 except (OSError, ValueError, RuntimeError) as exc:

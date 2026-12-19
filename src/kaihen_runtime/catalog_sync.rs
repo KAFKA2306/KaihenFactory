@@ -11,6 +11,7 @@ use super::setup::{
     check_platform_support_for_unity, current_cau_present, deploy, editor, find_unipeek_bin,
     has_complete_previews, hidden_command, output_paths,
 };
+use super::unity_lock::unity_project_is_open;
 use super::unitypackage::{list_prefabs, scan_unity_assets, InspectStagingGuard};
 use crate::dbt_pipeline;
 use chrono::{SecondsFormat, Utc};
@@ -861,7 +862,7 @@ pub fn sync_prefab_inspections(
                 }
             }
         }
-        if unity.join("Temp/UnityLockfile").exists() {
+        if unity_project_is_open(unity) {
             println!("KAIHEN_PROGRESS: Unity起動中のため未検査PrefabのUnity解析をスキップします");
         } else {
             deploy(root, unity, data, &[])?;
@@ -1774,8 +1775,15 @@ fn running_blocking_processes() -> Vec<String> {
 }
 
 fn background_busy_reason(unity: &Path) -> Option<String> {
-    if unity.join("Temp/UnityLockfile").exists() {
-        return Some("Temp/UnityLockfile".into());
+    if unity_project_is_open(unity) {
+        return Some(
+            if unity.join("Temp/UnityLockfile").exists() {
+                "Temp/UnityLockfile"
+            } else {
+                "Unity.exe"
+            }
+            .into(),
+        );
     }
     let procs = running_blocking_processes();
     if !procs.is_empty() {

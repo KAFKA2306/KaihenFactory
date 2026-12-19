@@ -600,14 +600,35 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                     self.assertIn("再同期", message.call_args.args[0])
                 (unity / previews[-1]).write_bytes(b"fixture")
 
-                # With all four views restored, the existing open-editor guard is preserved.
+                # With all four views restored, an actually held editor lock stays guarded.
                 lockfile = unity / "Temp" / "UnityLockfile"
                 lockfile.parent.mkdir(parents=True, exist_ok=True)
                 lockfile.write_text("", encoding="utf-8")
-                rc_lockfile = kaihen.main(["open-review"])
-                self.assertEqual(rc_lockfile, 0)
-                mock_popen.assert_not_called()
+                with lockfile.open("r+b") as held_lock:
+                    rc_lockfile = kaihen.main(["open-review"])
+                    self.assertEqual(rc_lockfile, 0)
+                    mock_popen.assert_not_called()
+                    self.assertTrue(lockfile.exists())
+                    self.assertIsNotNone(held_lock)
                 lockfile.unlink()
+
+                # A stale lock with no Unity process is recovered, then review launches.
+                if sys.platform == "win32":
+                    lockfile.write_bytes(b"")
+                    with (
+                        mock.patch.object(
+                            kaihen.unity_lock,
+                            "_windows_unity_process_state",
+                            return_value="not_running",
+                        ),
+                        mock.patch("builtins.print"),
+                    ):
+                        rc_stale = kaihen.main(["open-review"])
+                    self.assertEqual(rc_stale, 0)
+                    mock_popen.assert_called_once()
+                    self.assertFalse(lockfile.exists())
+                    mock_popen.reset_mock()
+                    lockfile.unlink(missing_ok=True)
 
                 # Active Unity process detected -> exit 0, no duplicate launch.
                 with mock.patch.object(kaihen, "_unity_project_is_open", return_value=True):
@@ -958,7 +979,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                     "priority": 0,
                 },
             }
-            ndjson_both, _ = kaihen.sync_prefab_inspections(booth, unity, data, db_dir, sources, targets_both)
+            with mock.patch.object(kaihen, "_unity_project_is_open", return_value=True):
+                ndjson_both, _ = kaihen.sync_prefab_inspections(booth, unity, data, db_dir, sources, targets_both)
             rows_both = [json.loads(line) for line in Path(ndjson_both).read_text(encoding="utf-8").splitlines() if line.strip()]
             self.assertEqual(len(rows_both), 2)
             still_v2 = kaihen.read_json(cache_path)
@@ -1088,6 +1110,7 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
             buf = StringIO()
             with (
                 mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "_unity_project_is_open", return_value=True),
                 mock.patch.object(kaihen, "_running_blocking_processes", return_value=[]),
                 mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
                 mock.patch.object(sys, "stdout", buf),
@@ -1097,6 +1120,41 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
             self.assertIn("noop: busy", buf.getvalue())
             mock_refresh.assert_not_called()
             self.assertFalse((unity / "Library" / "KaihenFactory" / "writer.lock").exists())
+
+    def test_background_sync_recovers_stale_unity_lockfile_without_process(self):
+        from io import StringIO
+
+        if sys.platform != "win32":
+            self.skipTest("Windows lockfile handle probe")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            (unity / "Temp").mkdir(parents=True)
+            lockfile = unity / "Temp" / "UnityLockfile"
+            lockfile.write_bytes(b"")
+
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(
+                    kaihen.unity_lock,
+                    "_windows_unity_process_state",
+                    return_value="not_running",
+                ),
+                mock.patch.object(kaihen, "_running_blocking_processes", return_value=[]),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["background-sync"])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("noop: busy", buf.getvalue())
+            self.assertIn("KAIHEN_SYNC_COMPLETE", buf.getvalue())
+            mock_refresh.assert_called_once()
+            self.assertFalse(lockfile.exists())
 
     def test_background_sync_busy_noop_on_running_process(self):
         from io import StringIO

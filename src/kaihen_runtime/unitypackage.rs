@@ -2,6 +2,7 @@ use super::fs_guard::{
     hash_file, hash_reader, mtime_ns, no_links, posix_rel, read_json, safe_join, safe_rel,
     sha256_bytes, write_atomic,
 };
+use super::unity_lock::unity_project_is_open;
 use flate2::read::GzDecoder;
 use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
@@ -1303,7 +1304,7 @@ pub fn import_prefabs(
     if selections.is_empty() {
         return Ok(Vec::new());
     }
-    if unity.join("Temp/UnityLockfile").exists() {
+    if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
             ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
@@ -1372,7 +1373,7 @@ pub fn import_mochifitter_packages(
     if package_specs.is_empty() {
         return Ok(Vec::new());
     }
-    if unity.join("Temp/UnityLockfile").exists() {
+    if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
             ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
@@ -2246,7 +2247,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
         }));
     }
 
-    if unity.join("Temp/UnityLockfile").exists() {
+    if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
             ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
