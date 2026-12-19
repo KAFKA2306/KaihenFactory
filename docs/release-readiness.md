@@ -28,7 +28,7 @@
 | 3 | **初回導入・環境診断・自動修復** | 自律・技術 | **達成・検証済** | GUI 内「環境・詳細」から BOOTH 保存先候補検出、`vrc-get を自動導入`（winget 経由）、`足りない準備を自動修復`、Reload Domain 無効化修復、Windows/Quest バッジ表示を実装・テスト済 |
 | 4 | **中断・失敗時の GUI 内安全復旧** | 自律・技術 | **達成・検証済** | 「安全に中断を取り消して再開 (`recover-attempt`)」「再診断して修復」「前回のエラーログ」「状態テキストをコピー」「通信設定を確認して再試行」を GUI 実装（`addb549`） |
 | 5 | **購入資産＋無料 BOOTH 候補探索** | 自律・技術 | **達成・検証済** | ローカル `.unitypackage` スキャン、VRCatalogue・boothitemmanager・MochiFitter 公開候補の 0 トークン取得と Vault 連携を純 Rust + DuckDB で実行（等価性テスト通過） |
-| 6 | **通常適用（MA）＆ ModBase 素体制御** | 自律・技術 | **達成・検証済** | `_kisekae` / `_sotai` 素体優先、既定衣装の自動除去＆個別保持、Prefab Variant 非破壊生成（`unity/Editor/Batch.cs` & `dbt/models/marts/mart_avatar_mod_bases.sql`） |
+| 6 | **通常適用（MA/Setup Outfit）・FaceEmo初期設定＆ ModBase 素体制御** | 自律・技術 | **達成・検証済** | `_kisekae` / `_sotai` 素体優先、既定衣装の自動除去＆個別保持、Modular Avatar Setup Outfit/Merge Armature の常時自動適用（著者設定保持）、FaceEmo 1.7.0 の常時導入とランチャー・コンポーネント・メニュー/FX初期設定（既存設定保持）、Prefab Variant 非破壊生成（`unity/Editor/Batch.cs` & `dbt/models/marts/mart_avatar_mod_bases.sql`） |
 | 7 | **MochiFitter 変換＆混在コーデ** | 自律・技術 | **達成・検証済** | 衣装単位で「通常適用 / MochiFitter 変換」・順/逆 Profile 選択・混在コーデ保存と実行に対応（Issue #12 完了、`test_modbase_visual_qa_dbt.py` 通過） |
 | 8 | **通常操作 0 トークン・追加費用 0** | 自律・技術 | **達成・検証済** | dbt 管理 30 モデル（SQL 32 ファイル）のうち 17 モデルをビルド時に [pipeline.json](../dbt/compiled/pipeline.json) へコンパイルし組込 DuckDB で実行。0 トークン提案・OKF v0.3 Vault 生成を LLM なしで実行 |
 | 9 | **4 アングル外観・フィット QA** | 自律・技術 | **達成・検証済** | 正面・斜め・背面・足元の 4 方向プレビュー描画、ボーン未結合・Error Shader・接地・被覆漏れ検査、`外観OK（CAU準備完了へ）` 承認ゲートを実装・表示確認済 |

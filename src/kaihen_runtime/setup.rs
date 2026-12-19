@@ -21,23 +21,22 @@ pub const BACKGROUND_SYNC_TASK_NAME: &str = "KaihenFactory-ZeroToken-Sync";
 const EMBEDDED_UNITY_PACKAGE_JSON: &str = include_str!("../../unity/package.json");
 include!(concat!(env!("OUT_DIR"), "/embedded_unity_editor.rs"));
 
-pub const CORE_VPM_REPOSITORIES: [&str; 5] = [
+pub const CORE_VPM_REPOSITORIES: [&str; 6] = [
     "https://vpm.nadena.dev/vpm.json",
     "https://vpm.anatawa12.com/vpm.json",
     "https://vpm.limitex.dev/index.json",
     "https://azukimochi.github.io/vpm-repos/index.json",
     "https://vpm.narazaka.net/index.json",
+    "https://suzuryg.github.io/vpm-repos/vpm.json",
 ];
 
-pub const CONDITIONAL_VPM_REPOSITORIES: [(&str, &str); 3] = [
+pub const CONDITIONAL_VPM_REPOSITORIES: [(&str, &str); 2] = [
     ("com.vrcfury.vrcfury", "https://vcc.vrcfury.com/"),
-    ("jp.suzuryg.face-emo", "https://suzuryg.github.io/vpm-repos/vpm.json"),
     ("com.github.kurotu.vrc-quest-tools", "https://kurotu.github.io/vpm-repos/vpm.json"),
 ];
 
-pub const CONDITIONAL_VPM_CONDITIONS: [(&str, &str); 3] = [
+pub const CONDITIONAL_VPM_CONDITIONS: [(&str, &str); 2] = [
     ("com.vrcfury.vrcfury", "VRCFuryコンポーネント/資産を含むアバター・衣装の改変時"),
-    ("jp.suzuryg.face-emo", "FaceEmoコンポーネント/資産を含むアバター・衣装の改変時"),
     ("com.github.kurotu.vrc-quest-tools", "Quest / iOS 向けビルド対象を含む改変時"),
 ];
 
@@ -1492,4 +1491,34 @@ pub fn install_background_sync_task(root: &Path, interval_minutes: u32) -> Resul
         "Registered Windows Task Scheduler task: {BACKGROUND_SYNC_TASK_NAME} (at logon + every {interval_minutes}m, Hidden)"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod faceemo_vpm_spec_tests {
+    use super::*;
+
+    #[test]
+    fn faceemo_1_7_0_is_a_core_vpm_dependency_with_official_repository() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (core, conditional) = vpm_package_specs(root).unwrap();
+        assert_eq!(
+            core.get("jp.suzuryg.face-emo").map(String::as_str),
+            Some("1.7.0")
+        );
+        assert!(!conditional.contains_key("jp.suzuryg.face-emo"));
+        assert_eq!(
+            conditional
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["com.github.kurotu.vrc-quest-tools", "com.vrcfury.vrcfury"]
+        );
+        assert!(CORE_VPM_REPOSITORIES.contains(&"https://suzuryg.github.io/vpm-repos/vpm.json"));
+        assert!(!CONDITIONAL_VPM_REPOSITORIES
+            .iter()
+            .any(|(name, _)| *name == "jp.suzuryg.face-emo"));
+        assert!(!CONDITIONAL_VPM_CONDITIONS
+            .iter()
+            .any(|(name, _)| *name == "jp.suzuryg.face-emo"));
+    }
 }

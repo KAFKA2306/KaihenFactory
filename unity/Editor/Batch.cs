@@ -12,6 +12,12 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Anatawa12.ContinuousAvatarUploader.Editor;
+using Suzuryg.FaceEmo.AppMain;
+using Suzuryg.FaceEmo.Components;
+using Suzuryg.FaceEmo.Components.Data;
+using Suzuryg.FaceEmo.Domain;
+using Suzuryg.FaceEmo.UseCase;
+using Zenject;
 
 namespace KaihenFactory {
     internal sealed class KaihenInspectModelPostprocessor : AssetPostprocessor {
@@ -995,36 +1001,186 @@ namespace KaihenFactory {
             if (createdAssets.Count > 0) AssetDatabase.SaveAssets();
         }
 
-        // Preserve supplied MA/VRCFury configuration. For explicitly compatible
-        // humanoid outfits with no author-supplied setup, invoke MA's official tool.
-        static void ApplyOutfit(GameObject root, GameObject outfit) {
-            var mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true);
-            var configured = outfit.GetComponentsInChildren<Component>(true).Any(c => c != null &&
-                (c.GetType().Namespace?.StartsWith("nadena.dev.modular_avatar", StringComparison.Ordinal) == true ||
-                 c.GetType().Namespace?.StartsWith("VF.", StringComparison.Ordinal) == true ||
-                 c.GetType().FullName == "VRCFury"));
-            var animator = outfit.GetComponent<Animator>();
-            var baseAnimator = root.GetComponent<Animator>();
-            if (!configured && animator != null && animator.isHuman &&
-                outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0) {
-                var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
-                if (hips == null || hips.parent == outfit.transform || !hips.IsChildOf(outfit.transform) ||
-                    baseAnimator == null || !baseAnimator.isHuman || baseAnimator.GetBoneTransform(HumanBodyBones.Hips) == null)
-                    throw new InvalidOperationException("Unsupported humanoid outfit hierarchy");
-                nadena.dev.modular_avatar.core.editor.SetupOutfit.SetupOutfitUI(outfit);
-                mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true);
-                if (mergers.Length == 0)
-                    throw new InvalidOperationException("Modular Avatar did not configure the outfit");
-            }
+        // Preserve valid author-supplied MA configuration. When MA/Merge Armature is
+        // absent or incomplete (for example an outfit with only BlendshapeSync),
+        // invoke MA's official Setup Outfit so NDMF can merge the armature reliably.
+        static bool HasValidMergeArmature(GameObject root, GameObject outfit, out List<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature> mergers) {
+            mergers = outfit.GetComponentsInChildren<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>(true)
+                .Where(m => m != null).ToList();
+            if (mergers.Count == 0) return false;
             foreach (var merger in mergers) {
                 var target = merger.mergeTargetObject;
                 if (target == null || !target.transform.IsChildOf(root.transform) ||
                     target.transform.IsChildOf(outfit.transform))
-                    throw new InvalidOperationException("Outfit armature merge target cannot be resolved");
+                    return false;
                 var mapping = merger.GetBonesMapping();
                 if (mapping == null || mapping.Count == 0)
-                    throw new InvalidOperationException("Outfit armature mapping is empty");
+                    return false;
             }
+            return true;
+        }
+
+        static void ApplyOutfit(GameObject root, GameObject outfit) {
+            if (HasValidMergeArmature(root, outfit, out _)) return;
+
+            var hasVrcFury = outfit.GetComponentsInChildren<Component>(true).Any(c => c != null &&
+                (c.GetType().Namespace?.StartsWith("VF.", StringComparison.Ordinal) == true ||
+                 c.GetType().FullName == "VRCFury"));
+            if (hasVrcFury) return;
+
+            var baseAnimator = root.GetComponent<Animator>();
+            var avatarHips = baseAnimator != null && baseAnimator.isHuman
+                ? baseAnimator.GetBoneTransform(HumanBodyBones.Hips) : null;
+            var hasDescriptor = Components(root, DescriptorType).Any(c => c != null && c.gameObject == root);
+            if (avatarHips == null || !hasDescriptor)
+                throw new InvalidOperationException("Modular Avatar Setup Outfit requires a humanoid avatar with root descriptor");
+
+            var hasSkinnedMesh = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0;
+            var outfitAnimator = outfit.GetComponent<Animator>();
+            if (!hasSkinnedMesh && outfitAnimator == null) return;
+
+            if (outfitAnimator != null && outfitAnimator.isHuman) {
+                var hips = outfitAnimator.GetBoneTransform(HumanBodyBones.Hips);
+                if (hips == null || hips.parent == outfit.transform || !hips.IsChildOf(outfit.transform))
+                    throw new InvalidOperationException("Unsupported humanoid outfit hierarchy");
+            } else {
+                var hipsName = avatarHips.name;
+                var hasCandidate = outfit.GetComponentsInChildren<Transform>(true).Any(t =>
+                    t != null && t != outfit.transform && t.parent != outfit.transform &&
+                    !string.IsNullOrEmpty(t.name) && t.name.IndexOf(hipsName, StringComparison.Ordinal) >= 0);
+                if (!hasCandidate)
+                    throw new InvalidOperationException("Unsupported humanoid outfit hierarchy");
+            }
+
+            nadena.dev.modular_avatar.core.editor.SetupOutfit.SetupOutfitUI(outfit);
+            if (!HasValidMergeArmature(root, outfit, out var mergers) || mergers.Count == 0)
+                throw new InvalidOperationException("Modular Avatar did not configure the outfit");
+        }
+
+        static bool HasExistingFaceEmoSetup(GameObject root) {
+            const string faceEmoNamespace = "Suzuryg.FaceEmo";
+            return root.GetComponentsInChildren<Component>(true).Any(c => c != null &&
+                       (c.GetType().Namespace?.StartsWith(faceEmoNamespace, StringComparison.Ordinal) == true ||
+                        c.GetType().FullName?.StartsWith(faceEmoNamespace + ".", StringComparison.Ordinal) == true)) ||
+                   root.GetComponentsInChildren<Transform>(true).Any(t => t != null && t != root.transform &&
+                       string.Equals(t.name, "FaceEmoPrefab", StringComparison.Ordinal));
+        }
+
+        static void WaitForUniqueFaceEmoGeneratedSlot() {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (true) {
+                var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                var dir = "Assets/Suzuryg/FaceEmo/Generated/" + stamp;
+                if (!AssetDatabase.IsValidFolder(dir) && !Directory.Exists(dir)) return;
+                if (DateTime.UtcNow >= deadline)
+                    throw new InvalidOperationException("FaceEmo generated asset directory is busy: " + dir);
+                System.Threading.Thread.Sleep(50);
+            }
+        }
+
+        static void AddFaceEmoSubAsset(UnityEngine.Object asset, UnityEngine.Object container, string name) {
+            if (asset == null) return;
+            asset.name = name;
+            AssetDatabase.AddObjectToAsset(asset, container);
+        }
+
+        // FaceEmo is part of the core contract. Install its launcher, menu repository,
+        // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
+        static void EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+            if (HasExistingFaceEmoSetup(root)) {
+                Debug.Log("KaihenFactory: Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.");
+                return;
+            }
+            var descriptor = Components(root, DescriptorType)
+                .FirstOrDefault(c => c != null && c.gameObject == root) as MonoBehaviour;
+            if (descriptor == null)
+                throw new InvalidOperationException("FaceEmo setup requires VRCAvatarDescriptor on avatar root");
+
+            var objectName = "FaceEmo";
+            for (var suffix = 1; root.transform.Find(objectName) != null; suffix++)
+                objectName = "FaceEmo_" + suffix;
+            var launcherObject = new GameObject(objectName);
+            launcherObject.transform.SetParent(root.transform, false);
+            launcherObject.transform.localPosition = Vector3.zero;
+            launcherObject.transform.localRotation = Quaternion.identity;
+            launcherObject.transform.localScale = Vector3.one;
+
+            var installer = new FaceEmoInstaller(launcherObject);
+            var launcher = launcherObject.GetComponent<FaceEmoLauncherComponent>();
+            if (launcher == null || launcher.AV3Setting == null)
+                throw new InvalidOperationException("FaceEmo launcher initialization failed");
+            launcher.AV3Setting.TargetAvatar = descriptor;
+            launcher.AV3Setting.TargetAvatarPath = "/" + root.name;
+
+            var menuRepository = installer.Container.Resolve<IMenuRepository>();
+            var menu = menuRepository.Load(string.Empty);
+            var menuComponent = launcherObject.GetComponent<MenuRepositoryComponent>();
+            var menuAsset = menuComponent == null ? null : menuComponent.SerializableMenu;
+            if (menuAsset == null)
+                throw new InvalidOperationException("FaceEmo menu repository initialization failed");
+
+            // Unity drops non-asset ScriptableObjects when a prefab/variant is saved,
+            // so persist FaceEmo launcher/menu state as sub-assets before generation.
+            Folder("Assets/KaihenFactory/FaceEmo");
+            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + selectionId;
+            Folder(projectFolder);
+            createdAssets.Add(projectFolder);
+            var project = ScriptableObject.CreateInstance<FaceEmoProject>();
+            project.name = "FaceEmoProject";
+            AssetDatabase.CreateAsset(project, projectFolder + "/FaceEmoProject.asset");
+            AddFaceEmoSubAsset(launcher.AV3Setting, project, "AV3Setting");
+            AddFaceEmoSubAsset(launcher.ExpressionEditorSetting, project, "ExpressionEditorSetting");
+            AddFaceEmoSubAsset(launcher.ThumbnailSetting, project, "ThumbnailSetting");
+            AddFaceEmoSubAsset(launcher.HierarchyViewState, project, "HierarchyViewState");
+            AddFaceEmoSubAsset(launcher.MenuItemListViewState, project, "MenuItemListViewState");
+            AddFaceEmoSubAsset(launcher.ViewSelection, project, "ViewSelection");
+            AddFaceEmoSubAsset(launcher.InspectorViewState, project, "InspectorViewState");
+            AddFaceEmoSubAsset(menuAsset, project, "SerializableMenu");
+            AddFaceEmoSubAsset(menuAsset.Registered, project, "Registered");
+            AddFaceEmoSubAsset(menuAsset.Unregistered, project, "UnRegistered");
+            project.SerializableMenu = menuAsset;
+            project.AV3Setting = launcher.AV3Setting;
+            project.ExpressionEditorSetting = launcher.ExpressionEditorSetting;
+            project.ThumbnailSetting = launcher.ThumbnailSetting;
+            var checkpoint = launcherObject.GetComponent<RestorationCheckpoint>();
+            if (checkpoint != null) {
+                checkpoint.TargetAvatar = descriptor;
+                checkpoint.LatestBackup = project;
+                EditorUtility.SetDirty(checkpoint);
+            }
+
+            WaitForUniqueFaceEmoGeneratedSlot();
+            var generatedDir = "Assets/Suzuryg/FaceEmo/Generated/" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            createdAssets.Add(generatedDir);
+            try {
+                installer.Container.Resolve<IFxGenerator>().Generate(menu, new HashSet<string>());
+            } catch (Exception ex) {
+                throw new InvalidOperationException("FaceEmo setup failed: " + ex.Message, ex);
+            }
+            EditorUtility.SetDirty(launcher);
+            EditorUtility.SetDirty(menuComponent);
+            EditorUtility.SetDirty(launcher.AV3Setting);
+            EditorUtility.SetDirty(project);
+
+            var generatedPrefab = launcher.AV3Setting.MARootObjectPrefab;
+            if (generatedPrefab == null)
+                throw new InvalidOperationException("FaceEmo did not generate FaceEmoPrefab");
+            var generatedPrefabPath = AssetDatabase.GetAssetPath(generatedPrefab).Replace('\\', '/');
+            if (string.IsNullOrEmpty(generatedPrefabPath))
+                throw new InvalidOperationException("FaceEmo generated prefab path is empty");
+            var prefabFolder = Path.GetDirectoryName(generatedPrefabPath).Replace('\\', '/');
+            if (!string.IsNullOrEmpty(prefabFolder) &&
+                prefabFolder.StartsWith("Assets/Suzuryg/FaceEmo/Prefabs/", StringComparison.Ordinal) &&
+                !createdAssets.Contains(prefabFolder))
+                createdAssets.Add(prefabFolder);
+
+            var rootObject = root.transform.Find("FaceEmoPrefab")?.gameObject;
+            if (rootObject == null ||
+                rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMergeAnimator>() == null ||
+                rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMenuInstaller>() == null ||
+                rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarParameters>() == null)
+                throw new InvalidOperationException("FaceEmo generated components are incomplete");
+            AssetDatabase.SaveAssets();
         }
 
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
@@ -3001,6 +3157,7 @@ namespace KaihenFactory {
                     autoCombinationAdjustments, warnings);
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
                 ApplyStandardAdjustments(instance, job);
+                EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
                 PrepareQuestAndIosSettings(instance, job, warnings);
                 ValidateRigAndGimmicks(instance, job, attachedOutfits.ToArray(), warnings, validationErrors,
                     out var maxPosDelta, out var maxRotDelta);

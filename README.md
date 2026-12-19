@@ -20,7 +20,8 @@ KaihenFactory本体はまだ販売していません。上のリンクは検証�
 
 ## これ 1 つでできること
 
-- **通常対応衣装（Modular Avatar）**: アバターに対応した衣装・髪型・小物をそのまままとめて適用します。
+- **通常対応衣装（Modular Avatar）**: アバターに対応した衣装・髪型・小物をそのまままとめて適用します。衣装にModular Avatar設定が無い・Merge Armatureが未適用の場合は、Modular AvatarのSetup OutfitとMerge Armatureを自動適用します（著者設定がある衣装は保持）。
+- **FaceEmo の常時セットアップ**: FaceEmo設定が無いアバターでも `jp.suzuryg.face-emo` 1.7.0 を導入し、ランチャー・コンポーネント・表情メニュー/FXを自動で初期設定します（既存のFaceEmo設定は保持）。
 - **非対応衣装（MochiFitter 変換）**: 手持ちのアバターと衣装の変換プロファイルを使って、別アバター向けの衣装も組み合わせられます。
 - **混在コーデ（アイテムごとに個別指定）**: 1 つのコーデの中で「この衣装は通常適用」「このジャケットは MochiFitter 変換」を衣装ごとに切り替えられます。
 - **0 トークンおすすめ提案＆無料候補**: 手持ちの未使用アイテムからの自動提案や、公開カタログに基づく ¥0 の対応候補を画面内で探せます（AI 課金やトークンは使いません）。
@@ -118,7 +119,7 @@ KaihenFactory本体はまだ販売していません。上のリンクは検証�
 
 ## 現在の対応範囲
 
-- **対応機能**: 通常適用（Modular Avatar）、ModBase の既定衣装除去・個別保持、MochiFitter による衣装別 2 段階変換、混在コーデのアイテム別経路指定、手持ち衣装の 0 トークン提案、4 アングル外観・フィット QA、Windows / Quest / iOS 向け CAU 設定生成、Obsidian Vault（OKF v0.3）生成。
+- **対応機能**: 通常適用（Modular Avatar・Setup Outfit/Merge Armature自動適用）、FaceEmo常時初期設定（ランチャー・コンポーネント・メニュー/FX、既存設定保持）、ModBase の既定衣装除去・個別保持、MochiFitter による衣装別 2 段階変換、混在コーデのアイテム別経路指定、手持ち衣装の 0 トークン提案、4 アングル外観・フィット QA、Windows / Quest / iOS 向け CAU 設定生成、Obsidian Vault（OKF v0.3）生成。
 - **本人操作が必須な工程**: BOOTH の購入・認証・DL（BOOTH Library Manager）、Unity ライセンス認証（Unity Hub）、VRChat へのログイン・試着・Upload 実行・公開設定変更（VRChat SDK 公式画面）。
 - **外部公開前の最終確認**: 販売前の検証状況・実測値・オーナーによる VRChat 実機着用テスト項目の整理は [販売可否・最終合格判定 (docs/release-readiness.md)](docs/release-readiness.md) にまとめています。
 

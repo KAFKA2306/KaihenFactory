@@ -4019,7 +4019,6 @@ fn required_conditional_vpm(job: &Value, combo_ctx: Option<&Value>) -> Vec<Strin
         }
     }
     let mut has_vrcfury = false;
-    let mut has_face_emo = false;
     for meta_row in metas {
         if meta_row.get("has_vrcfury").and_then(Value::as_bool) == Some(true) {
             has_vrcfury = true;
@@ -4045,15 +4044,9 @@ fn required_conditional_vpm(job: &Value, combo_ctx: Option<&Value>) -> Vec<Strin
         if joined.contains("vrcfury") {
             has_vrcfury = true;
         }
-        if joined.contains("faceemo") || joined.contains("face-emo") || joined.contains("face_emo") {
-            has_face_emo = true;
-        }
     }
     if has_vrcfury {
         needed.push("com.vrcfury.vrcfury".into());
-    }
-    if has_face_emo {
-        needed.push("jp.suzuryg.face-emo".into());
     }
     needed
 }
@@ -6211,5 +6204,37 @@ mod duckdb_asset_alias_tests {
         let none = check_unity_resume_prerequisites(&unity, &data, sid, &req_hash, &[], None)
             .unwrap_err();
         assert!(none.contains("停止中の失敗が記録されていない"), "{none}");
+    }
+}
+
+#[cfg(test)]
+mod faceemo_vpm_contract_tests {
+    use super::*;
+
+    #[test]
+    fn faceemo_is_core_and_not_requested_as_conditional() {
+        let faceemo_meta = json!({
+            "avatar_meta": {"has_vrcfury": false, "renderer_nodes": [], "asset_paths": []},
+            "items_meta": [{
+                "has_vrcfury": false,
+                "renderer_nodes": ["FaceEmoLauncherComponent"],
+                "asset_paths": ["Assets/Foo/FaceEmoPrefab.prefab"]
+            }]
+        });
+        assert!(required_conditional_vpm(&json!({"platforms": ["windows"]}), Some(&faceemo_meta))
+            .is_empty());
+        assert_eq!(
+            required_conditional_vpm(
+                &json!({"platforms": ["windows", "quest"]}),
+                Some(&json!({
+                    "avatar_meta": {"has_vrcfury": true, "renderer_nodes": [], "asset_paths": []},
+                    "items_meta": [{"renderer_nodes": ["FaceEmoLauncherComponent"]}]
+                }))
+            ),
+            vec![
+                "com.github.kurotu.vrc-quest-tools".to_string(),
+                "com.vrcfury.vrcfury".to_string()
+            ]
+        );
     }
 }

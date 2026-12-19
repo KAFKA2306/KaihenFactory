@@ -64,25 +64,25 @@ Unity・DB・Vaultは同じworkspaceに属する兄弟ディレクトリとし�
 
 ## Unityでの改変
 
-[vrc-get](https://github.com/vrc-get/vrc-get)と公式SDK対応Unity版を使う。管理対象のVPM依存は[導入契約](unity/package.json)に合わせ、通常時に必須なコアパッケージと、利用条件（Quest/iOS出力・VRCFury利用・FaceEmo利用）を満たす時だけ追加する条件付きパッケージを分離し、推移依存はVPMに任せる。開発PlayMode確認専用の `vrchat.blackstartx.gesture-manager` は販売・実行時VPM依存から除外する。Unity拡張は[unity/](unity/)からEmbedded packageへ一方向反映し、配布用metaは決定的に生成する。管理外の環境・利用者の変更を上書きしない。
+[vrc-get](https://github.com/vrc-get/vrc-get)と公式SDK対応Unity版を使う。管理対象のVPM依存は[導入契約](unity/package.json)に合わせ、通常時に必須なコアパッケージ（Modular Avatar・FaceEmo等）と、利用条件（Quest/iOS出力・VRCFury利用）を満たす時だけ追加する条件付きパッケージを分離し、推移依存はVPMに任せる。開発PlayMode確認専用の `vrchat.blackstartx.gesture-manager` は販売・実行時VPM依存から除外する。Unity拡張は[unity/](unity/)からEmbedded packageへ一方向反映し、配布用metaは決定的に生成する。管理外の環境・利用者の変更を上書きしない。
 
 ### 既存機能の利用
 
 | 工程 | 委譲先 | 導入区分 |
 | --- | --- | --- |
-| 基盤・対応衣装 | [VRChat SDK](https://creators.vrchat.com/avatars/)・[NDMF](https://github.com/bdunderscore/ndmf)・[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)・[lilToon](https://github.com/lilxyzw/lilToon) | 必須コア |
+| 基盤・対応衣装・表情 | [VRChat SDK](https://creators.vrchat.com/avatars/)・[NDMF](https://github.com/bdunderscore/ndmf)・[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)・[FaceEmo](https://suzuryg.github.io/face-emo/)・[lilToon](https://github.com/lilxyzw/lilToon) | 必須コア |
 | 標準4ツール | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster)・[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/) | 必須コア |
 | Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader) | 必須コア |
 | 非対応衣装 | [MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・適用条件を満たすRetargetOutfit | 利用者所持時 |
-| 条件付き拡張 | [VRCFury](https://vrcfury.com/components/)・[FaceEmo](https://suzuryg.github.io/face-emo/)・[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) | 必要時のみ追加 |
+| 条件付き拡張 | [VRCFury](https://vrcfury.com/components/)・[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) | 必要時のみ追加 |
 
-標準4ツール（LLC・Floor Adjuster・AAO・LAC）は既存設定を優先して適用する。条件付き拡張は該当コンポーネントまたはQuest/iOSビルド指定がある場合にのみ追加し、重複処理や上流実装の再発明を避ける。
+標準4ツール（LLC・Floor Adjuster・AAO・LAC）は既存設定を優先して適用する。Modular Avatarは必須コアとして常に導入し、衣装には著者提供のMA設定を保持しつつ、設定が無い・不十分な場合もSetup OutfitとMerge Armatureを自動適用する（VRCFury設定済みの衣装はその設定を保持する）。FaceEmoは`jp.suzuryg.face-emo` 1.7.0を必須コアとして常に導入し、既存のFaceEmo設定を壊さずに、未設定のアバターにもランチャー・コンポーネント・メニュー（表情メニューとFX）を初期設定する。条件付き拡張は該当コンポーネントまたはQuest/iOSビルド指定がある場合にのみ追加し、重複処理や上流実装の再発明を避ける。
 
 ### 資産特定と衣装適用
 
 必要な依存閉包だけを取り込み、GUID・fileID・Importer・パスと内容の整合を保つ。導入済みVPM資産を優先し、同一資産は再利用する。GUID/パス衝突・未解決の必須スクリプト・対象Objectの曖昧さは停止する。非必須参照・既知の上流Controller由来の例外は根拠付き警告とし、参照先を捏造しない。配布元資産と利用者の編集を上書きせず、不足資産・参照元・候補・再開条件を表示する。
 
-対応衣装には配布元設定と[Setup Outfit・Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を使う。異なるキャラクター向けの衣装だけ、元→Template→先の方向別Profile、実際のconfig/deformation、導入版に基づき一意の変換経路を決める。曖昧一致・先頭候補・Profileの存在だけで成功としない。変換できない場合は不足条件または手動経路を案内する。各アイテムの変換結果と出力Prefabを保存する。
+対応衣装には配布元設定と[Setup Outfit・Merge Armature](https://modular-avatar.nadena.dev/docs/reference/merge-armature)を使い、著者提供のMA設定が無い・Merge Armatureが未適用または不十分な衣装にもSetup OutfitとMerge Armatureを自動適用する。異なるキャラクター向けの衣装だけ、元→Template→先の方向別Profile、実際のconfig/deformation、導入版に基づき一意の変換経路を決める。曖昧一致・先頭候補・Profileの存在だけで成功としない。変換できない場合は不足条件または手動経路を案内する。各アイテムの変換結果と出力Prefabを保存する。
 
 [Prefab Variant](https://docs.unity3d.com/2022.3/Documentation/Manual/PrefabVariants.html)で元資産を保全し、色は共有Materialを直接書き換えずCopy-on-Writeする。骨格・スケール・足元・BlendShapeは最適化前に調整する。旧衣装の残存、左右骨の誤対応、表情・FX・Menu・Parametersの重複、PhysBones・Contacts・Constraints・Visemes・Eye Lookの破損、意図的な空参照と欠損の混同を避ける。外観は実物の正面・斜め・背面・足元、干渉・表情・切替を確認する。
 
