@@ -66,6 +66,18 @@ def python_naming_vectors():
         "sanitize_control": kaihen.naming_sanitize_segment(
             "A\u0001B\u007fC\u00a0D\u3000E", "Avatar"
         ),
+        "valid_segment": "true"
+        if kaihen.naming_is_valid_display_segment("星宮_ドレス")
+        else "false",
+        "invalid_segment_empty": "true"
+        if kaihen.naming_is_valid_display_segment("   ")
+        else "false",
+        "invalid_segment_uuid": "true"
+        if kaihen.naming_is_valid_display_segment(UUID_A)
+        else "false",
+        "invalid_segment_punct": "true"
+        if kaihen.naming_is_valid_display_segment("___")
+        else "false",
     }
 
 
@@ -235,6 +247,60 @@ class NamingContractTests(unittest.TestCase):
             "compatibility_source": "avatar_only",
         }
         self.assertEqual(kaihen.job_for(avatar_only, attempt)["output_name"], "Aster")
+
+    def test_job_for_schema2_requires_explicit_display_names_and_visibility(self):
+        sid = str(uuid.uuid4())
+        attempt = {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": "e" * 64}
+        base = {
+            "selection_id": sid,
+            "decision": "accepted",
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "a" * 32,
+            "avatar_name": "Aster + Dress A",
+            "avatar_display_name": "Aster",
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "b" * 32,
+                "display_name": "Dress A",
+            }],
+            "display_name_schema": 2,
+            "platforms": ["windows"],
+            "upload_mode": "new",
+            "visibility": "private",
+            "compatibility_confirmed": True,
+            "compatibility_source": "manual",
+        }
+        job = kaihen.job_for(base, attempt)
+        self.assertEqual(job["display_name_schema"], 2)
+        self.assertEqual(job["output_name"], "Aster_Dress_A")
+
+        def rejected(row, needle):
+            with self.assertRaises(ValueError) as ctx:
+                kaihen.job_for(row, attempt)
+            message = str(ctx.exception)
+            self.assertIn(needle, message)
+            self.assertRegex(message, r"[\u3040-\u30ff\u4e00-\u9fff]")
+            self.assertNotIn("Invalid request fields", message)
+            return message
+
+        rejected({**base, "avatar_display_name": ""}, "表示名")
+        rejected({**base, "avatar_display_name": "   "}, "表示名")
+        rejected({**base, "avatar_display_name": UUID_A}, "表示名")
+        rejected({**base, "avatar_display_name": "___"}, "表示名")
+        rejected(
+            {**base, "items": [{**base["items"][0], "display_name": ""}]},
+            "表示名",
+        )
+        rejected(
+            {**base, "items": [{**base["items"][0], "display_name": "___"}]},
+            "表示名",
+        )
+        rejected({**base, "display_name_schema": 3}, "表示名スキーマ")
+        rejected({**base, "display_name_schema": "2"}, "表示名スキーマ")
+        missing_visibility = {
+            key: value for key, value in base.items() if key != "visibility"
+        }
+        rejected(missing_visibility, "公開範囲")
 
     def test_completed_batch_reads_new_prefab_path_and_legacy_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -454,6 +520,11 @@ class NamingContractTests(unittest.TestCase):
     def test_batch_csharp_uses_systematic_output_and_faceemo_folder_contract(self):
         batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
         for expected in (
+            "public int display_name_schema;",
+            "if (job.display_name_schema < 0 || job.display_name_schema > 2)",
+            "if (!KaihenNaming.IsValidDisplaySegment(job.avatar_display_name))",
+            "if (job.item_guids == null || strictItems.Length != job.item_guids.Length)",
+            'throw new InvalidOperationException("新方式の予約には出力名が必要です。再同期して選び直してください。");',
             "var outputName = OutputName(job);",
             "var output = KaihenNaming.PrefabPathForOutputName(outputName);",
             "instance.name = outputName;",
@@ -472,6 +543,8 @@ class NamingContractTests(unittest.TestCase):
             self.assertIn(expected, batch)
         self.assertNotIn("instance.name = job.selection_id", batch)
         self.assertNotIn('PrefabDirectory + "/" + job.selection_id + ".prefab"', batch)
+        self.assertNotIn("名称未設定アバター", batch)
+        self.assertNotIn('string.IsNullOrEmpty(r.platform) ? "windows" : r.platform.ToUpperInvariant()', batch)
 
 
 CSHARP_PROGRAM = r"""
@@ -516,6 +589,11 @@ public static class Program {
             "Assets/KaihenFactory/Prefabs/../Aster.prefab") ? "true" : "false");
         Add("sanitize_control", KaihenNaming.SanitizeSegment(
             "A\u0001B\u007fC\u00a0D\u3000E", "Avatar"));
+        Add("valid_segment", KaihenNaming.IsValidDisplaySegment("星宮_ドレス") ? "true" : "false");
+        Add("invalid_segment_empty", KaihenNaming.IsValidDisplaySegment("   ") ? "true" : "false");
+        Add("invalid_segment_uuid", KaihenNaming.IsValidDisplaySegment(
+            "11111111-1111-4111-8111-111111111111") ? "true" : "false");
+        Add("invalid_segment_punct", KaihenNaming.IsValidDisplaySegment("___") ? "true" : "false");
         return 0;
     }
 }

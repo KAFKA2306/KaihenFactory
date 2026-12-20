@@ -338,7 +338,7 @@ req_page_docs as (
         '| 項目 | 値 |' || chr(10) ||
         '| --- | --- |' || chr(10) ||
         '| Selection ID | `' || rp.selection_id || '` |' || chr(10) ||
-        '| Decision / Mode | `' || coalesce(nullif(rp.decision, ''), '-') || '` / `' || coalesce(nullif(rp.upload_mode, ''), 'new') || '`' ||
+        '| Decision / Mode | `' || coalesce(nullif(rp.decision, ''), '-') || '` / `' || coalesce(nullif(rp.upload_mode, ''), '未確認') || '`' ||
         case when nullif(trim(coalesce(rp.update_from_selection_id, '')), '') is not null
             then ' (元Selection: `' || rp.update_from_selection_id || '`)'
             else '' end || ' |' || chr(10) ||
@@ -350,15 +350,15 @@ req_page_docs as (
             when rp.compatibility_confirmed and rp.compatibility_source = 'mochifitter' then 'MochiFitter自動変換'
             else '未確認'
         end || ' |' || chr(10) ||
-        '| 適用方式 (`fit_mode`) | `' || coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else 'native' end) || '`' ||
-        case when coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else 'native' end) = 'mochifitter'
+        '| 適用方式 (`fit_mode`) | `' || coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else '未確認' end) || '`' ||
+        case when coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else '未確認' end) = 'mochifitter'
             then ' (' || coalesce(nullif(trim(coalesce(res.source_character, '')), ''), nullif(trim(coalesce(rp.source_character, '')), ''), rp.items_mf_source_character, '?') || ' → ' || coalesce(nullif(trim(coalesce(res.target_character, '')), ''), nullif(trim(coalesce(rp.target_character, '')), ''), rp.items_mf_target_character, '?') ||
                  case when coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) is not null
                      then ', Profile `' || coalesce(nullif(trim(coalesce(res.profile_id, '')), ''), nullif(trim(coalesce(rp.profile_id, '')), ''), rp.items_mf_profile_id) || '`'
                      else '' end || ')'
             else '' end || ' |' || chr(10) ||
         '| 対象プラットフォーム | `' || coalesce(array_to_string(rp.platforms, ', '), '-') || '` |' || chr(10) ||
-        '| 公開設定 (Visibility) | `' || coalesce(nullif(res.requested_visibility, ''), nullif(rp.visibility, ''), 'private') || '` |' || chr(10) ||
+        '| 公開設定 (Visibility) | `' || coalesce(nullif(res.requested_visibility, ''), nullif(rp.visibility, ''), '未確認') || '` |' || chr(10) ||
         case when coalesce(len(rp.remove_objects), 0) > 0
             then '| 非表示オブジェクト | `' || array_to_string(rp.remove_objects, '`, `') || '` |' || chr(10)
             else '' end ||

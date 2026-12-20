@@ -1212,10 +1212,51 @@ mod tests {
         let partial = json!({"uploads": [
             upload_row(&new_id, "cau_registered", &"a".repeat(32)),
             {"selection_id": new_id.clone(), "state": "upload_confirmed_cau", "platform": "quest",
+             "avatar_name": format!("Avatar {new_id}"), "visibility": "private",
              "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{new_id}.asset"),
              "output_prefab_guid": "a".repeat(32)},
         ]});
         assert!(setup::resolve_review_selection(&partial, &[new_id.clone()]).is_err());
+
+        // Missing, invalid, or inconsistent review metadata fails closed in Japanese.
+        let base_row = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        for (field, value, needle) in [
+            ("platform", json!(""), "プラットフォーム"),
+            ("platform", json!("android"), "プラットフォーム"),
+            ("visibility", json!(""), "公開範囲"),
+            ("visibility", json!("friends"), "公開範囲"),
+            ("avatar_name", json!(""), "アバター名"),
+            ("avatar_name", json!(new_id.as_str()), "アバター名"),
+            ("avatar_name", json!("___"), "アバター名"),
+        ] {
+            let mut bad = base_row.clone();
+            bad[field] = value;
+            let err = setup::resolve_review_selection(
+                &json!({"uploads": [bad]}),
+                &[new_id.clone()],
+            )
+            .unwrap_err();
+            assert!(err.contains(needle), "{field} error was: {err}");
+            assert!(!err.contains("Invalid"), "{field} error leaked English: {err}");
+        }
+        let mut quest_public = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        quest_public["platform"] = json!("quest");
+        quest_public["visibility"] = json!("public");
+        let err = setup::resolve_review_selection(
+            &json!({"uploads": [base_row.clone(), quest_public]}),
+            &[new_id.clone()],
+        )
+        .unwrap_err();
+        assert!(err.contains("公開範囲") && err.contains("一致しません"), "visibility mismatch: {err}");
+        let mut quest_other = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        quest_other["platform"] = json!("quest");
+        quest_other["avatar_name"] = json!("Other Avatar");
+        let err = setup::resolve_review_selection(
+            &json!({"uploads": [base_row, quest_other]}),
+            &[new_id.clone()],
+        )
+        .unwrap_err();
+        assert!(err.contains("アバター名") && err.contains("一致しません"), "avatar mismatch: {err}");
 
         // CLI args: repeated --selection-id is explicit; absent means empty selection (fail closed).
         assert_eq!(

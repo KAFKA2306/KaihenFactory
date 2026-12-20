@@ -1359,6 +1359,123 @@ class UploadResultReconciliationTests(unittest.TestCase):
             cols = [c[0] for c in cur.description]
             return {row[0]: dict(zip(cols, row)) for row in cur.fetchall()}
 
+    def test_dbt_uses_explicit_display_names_and_marks_missing_metadata_unconfirmed(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            db_dir = root / "db"
+            sources = db_dir / "sources"
+            public = db_dir / "public"
+            sources.mkdir(parents=True)
+            public.mkdir(parents=True)
+            explicit_id = "11111111-1111-4111-8111-111111111111"
+            missing_id = "22222222-2222-4222-8222-222222222222"
+            proposal_id = "33333333-3333-4333-8333-333333333333"
+
+            def req(sid, decision, **overrides):
+                value = {
+                    "selection_id": sid, "origin": "manual", "decision": decision,
+                    "request_hash": "a" * 64, "saved_at_ns": 1, "avatar_name": "legacy",
+                    "display_name_schema": 2, "avatar_display_name": "",
+                    "compatibility_confirmed": True, "compatibility_source": "manual",
+                    "platforms": ["windows"], "supersedes_selection_id": None,
+                    "update_from_selection_id": None, "upload_mode": "new", "visibility": "private",
+                    "public_confirmed": False, "fit_mode": "native", "source_character": None,
+                    "target_character": None, "profile_id": None, "strip_base_clothing": False,
+                    "mod_base_remove_objects": [], "mod_base_keep_objects": [], "remove_objects": [],
+                    "floor_adjust_offset": None, "overrides": [], "avatar_product_key": "local:av",
+                    "avatar_prefab_guid": "a" * 32,
+                    "avatar_package": {"source": "av.unitypackage", "sha256": "a" * 64},
+                    "items": [{
+                        "product_key": "local:item", "prefab_guid": "b" * 32,
+                        "display_name": "Dress Custom", "fit_mode": "native",
+                        "source_character": None, "target_character": None, "profile_id": None,
+                        "remove_objects": [],
+                    }],
+                    "proposal_key": None, "proposal_score": None, "proposal_budget_jpy": None,
+                    "extra_cost_jpy": None, "conversion_required": False, "actionable_now": True,
+                    "external_product_id": None, "external_booth_url": None,
+                    "external_thumbnail_url": None, "caveats": [], "proposal_reason": None,
+                    "condition_hash": None,
+                }
+                value.update(overrides)
+                return value
+
+            requests = [
+                req(explicit_id, "accepted", avatar_display_name="Aster Custom"),
+                req(
+                    missing_id,
+                    "accepted",
+                    avatar_name="",
+                    avatar_display_name="",
+                    avatar_product_key="",
+                    platforms=[""],
+                    visibility=None,
+                    items=[{
+                        "product_key": "local:unknown", "prefab_guid": "c" * 32,
+                        "display_name": "", "fit_mode": "native",
+                        "source_character": None, "target_character": None, "profile_id": None,
+                        "remove_objects": [],
+                    }],
+                ),
+                req(
+                    proposal_id,
+                    "proposed",
+                    avatar_display_name="Proposal Avatar",
+                    items=[{
+                        "product_key": "local:item", "prefab_guid": "b" * 32,
+                        "display_name": "Proposal Outfit", "fit_mode": "native",
+                        "source_character": None, "target_character": None, "profile_id": None,
+                        "remove_objects": [],
+                    }],
+                    proposal_key="local:av::local:item::native",
+                    proposal_score=10.0,
+                ),
+            ]
+            for name, rows in {
+                "products": [], "requests": requests, "results": [], "events": [], "assets": [],
+                "combination_rules": [], "free_candidates": [], "local_mochifitter_configs": [],
+                "mod_base_overrides": [], "mochifitter_profiles": [], "prefab_inspections": [],
+                "public_knowledge": [],
+            }.items():
+                (sources / f"{name}.ndjson").write_text(
+                    "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + ("\n" if rows else ""),
+                    encoding="utf-8",
+                )
+            self._run_dbt(db_dir, public)
+
+            import duckdb
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                uploads = {
+                    row[0]: {"display_name": row[1], "visibility": row[2]}
+                    for row in con.execute(
+                        "select selection_id, display_name, visibility from main.mart_uploads"
+                    ).fetchall()
+                }
+                proposal = con.execute(
+                    "select avatar_display_name, item_display_name from main.mart_proposals "
+                    "where selection_id = ?", [proposal_id]
+                ).fetchone()
+                vault_rows = con.execute(
+                    "select content from main.mart_vault_files "
+                    "where path like 'wiki/requests/%'"
+                ).fetchall()
+            self.assertEqual(
+                uploads[explicit_id]["display_name"],
+                "Aster Custom / Dress Custom (WINDOWS)",
+            )
+            self.assertEqual(uploads[explicit_id]["visibility"], "private")
+            self.assertEqual(
+                uploads[missing_id]["display_name"],
+                "アバター名未確認 / 衣装名未確認 (未確認)",
+            )
+            self.assertEqual(uploads[missing_id]["visibility"], "未確認")
+            self.assertEqual(proposal, ("Proposal Avatar", "Proposal Outfit"))
+            missing_pages = [content for (content,) in vault_rows if missing_id in content]
+            self.assertTrue(missing_pages)
+            self.assertTrue(any(
+                "| 公開設定 (Visibility) | `未確認` |" in content for content in missing_pages
+            ))
+
     def test_writer_lock_busy_event_marks_stopped_while_winner_completes(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)

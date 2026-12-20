@@ -1,5 +1,8 @@
+import contextlib
 import hashlib
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -1090,6 +1093,226 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 self.assertTrue(path.is_file(), path)
                 self.assertEqual(path.read_bytes(), data_bytes)
             self.assertEqual(len(json.loads(catalog_path.read_text(encoding="utf-8"))["uploads"]), 3)
+
+    def test_review_selection_requires_explicit_metadata_and_japanese_errors(self):
+        sid = str(uuid.uuid4())
+        setting = f"Assets/Uploader/KaihenFactory/{sid}.asset"
+
+        def row(**overrides):
+            value = {
+                "selection_id": sid,
+                "state": "cau_registered",
+                "platform": "windows",
+                "avatar_name": "Aster",
+                "visibility": "private",
+                "upload_setting_id": setting,
+                "output_prefab_guid": "a" * 32,
+            }
+            value.update(overrides)
+            return value
+
+        target = kaihen.resolve_review_selection([row()], [sid])
+        self.assertEqual(target[0]["avatar_name"], "Aster")
+        self.assertEqual(target[0]["visibility"], "private")
+        self.assertEqual(target[0]["platforms"], ["windows"])
+
+        cases = [
+            ("missing platform", row(platform=""), "プラットフォーム"),
+            ("invalid platform", row(platform="android"), "プラットフォーム"),
+            ("missing visibility", row(visibility=""), "公開範囲"),
+            ("invalid visibility", row(visibility="friends"), "公開範囲"),
+            ("missing avatar", row(avatar_name="   "), "アバター名"),
+            ("uuid avatar", row(avatar_name=str(uuid.uuid4())), "アバター名"),
+            ("punctuation avatar", row(avatar_name="___"), "アバター名"),
+        ]
+        for label, bad_row, needle in cases:
+            with self.subTest(label):
+                with self.assertRaises(ValueError) as ctx:
+                    kaihen.resolve_review_selection([bad_row], [sid])
+                message = str(ctx.exception)
+                self.assertIn(needle, message)
+                self.assertRegex(message, r"[\u3040-\u30ff\u4e00-\u9fff]")
+                self.assertNotIn("Invalid", message)
+
+        with self.subTest("inconsistent visibility"):
+            rows = [
+                row(platform="windows"),
+                row(platform="quest", visibility="public"),
+            ]
+            with self.assertRaises(ValueError) as ctx:
+                kaihen.resolve_review_selection(rows, [sid])
+            self.assertIn("公開範囲", str(ctx.exception))
+            self.assertIn("一致しません", str(ctx.exception))
+
+        with self.subTest("inconsistent avatar name"):
+            rows = [
+                row(platform="windows", avatar_name="Aster"),
+                row(platform="quest", avatar_name="Other Avatar"),
+            ]
+            with self.assertRaises(ValueError) as ctx:
+                kaihen.resolve_review_selection(rows, [sid])
+            self.assertIn("アバター名", str(ctx.exception))
+            self.assertIn("一致しません", str(ctx.exception))
+
+    def test_propose_edit_emits_schema2_display_names_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            requests = unity / ".kaihenfactory/requests"
+            for directory in (data, requests):
+                directory.mkdir(parents=True, exist_ok=True)
+            sid = str(uuid.uuid4())
+            base = {
+                "selection_id": sid,
+                "decision": "accepted",
+                "avatar_product_key": "local:av",
+                "avatar_prefab_guid": "a" * 32,
+                "avatar_package": {"source": "booth/av.zip", "sha256": "a" * 64},
+                "avatar_name": "Aster + Dress A",
+                "avatar_display_name": "Aster",
+                "items": [{
+                    "product_key": "local:item",
+                    "prefab_guid": "b" * 32,
+                    "display_name": "Dress A",
+                }],
+                "platforms": ["windows"],
+                "fit_mode": "native",
+            }
+            (requests / f"{sid}.json").write_text(json.dumps(base), encoding="utf-8")
+            catalog = {
+                "products": [{
+                    "product_key": "local:av",
+                    "packages": [{
+                        "source": "booth/av.zip",
+                        "sha256": "a" * 64,
+                        "prefabs": [{
+                            "guid": "a" * 32,
+                            "inspected": True,
+                            "blendshapes": ["Smile"],
+                            "attachable_paths": [],
+                            "renderer_nodes": [],
+                        }],
+                    }],
+                }],
+            }
+            (data / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+
+            response_payload = json.dumps({
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({"edits": [{"id": 0, "value": 40}]})
+                    }
+                }]
+            }).encode("utf-8")
+
+            class FakeResponse:
+                status = 200
+
+                def read(self, _limit):
+                    return response_payload
+
+            class FakeConnection:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                def request(self, *_args, **_kwargs):
+                    pass
+
+                def getresponse(self):
+                    return FakeResponse()
+
+                def close(self):
+                    pass
+
+            with mock.patch.dict(os.environ, {
+                "KAIHEN_LOCAL_LLM_URL": "http://127.0.0.1:9/v1",
+                "KAIHEN_LOCAL_LLM_MODEL": "local-model",
+            }), mock.patch("http.client.HTTPConnection", FakeConnection):
+                kaihen.propose_edit(unity, data, sid, "笑顔を40にしてください")
+
+                saved = [
+                    json.loads(path.read_text(encoding="utf-8"))
+                    for path in requests.glob("*.json")
+                    if path.stem != sid
+                ]
+                self.assertEqual(len(saved), 1)
+                proposal = saved[0]
+                self.assertEqual(proposal["display_name_schema"], 2)
+                self.assertEqual(proposal["avatar_display_name"], "Aster")
+                self.assertEqual([item["display_name"] for item in proposal["items"]], ["Dress A"])
+                self.assertEqual(proposal["overrides"][0]["kind"], "blendshape")
+                self.assertEqual(proposal["overrides"][0]["value"], 40)
+
+                # A legacy base without explicit display names stops in Japanese.
+                legacy_sid = str(uuid.uuid4())
+                legacy = {
+                    **base,
+                    "selection_id": legacy_sid,
+                    "avatar_name": legacy_sid,
+                }
+                legacy.pop("avatar_display_name")
+                legacy["items"] = [{
+                    "product_key": "local:item",
+                    "prefab_guid": "b" * 32,
+                }]
+                (requests / f"{legacy_sid}.json").write_text(
+                    json.dumps(legacy), encoding="utf-8"
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    kaihen.propose_edit(unity, data, legacy_sid, "笑顔を40にしてください")
+                message = str(ctx.exception)
+                self.assertIn("表示名", message)
+                self.assertIn("再同期", message)
+
+    def test_missing_unity_build_support_error_is_japanese(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            reqs = unity / ".kaihenfactory/requests"
+            results = unity / ".kaihenfactory/results"
+            for directory in (booth, data, reqs, results, unity / ".kaihenfactory/events"):
+                directory.mkdir(parents=True, exist_ok=True)
+            sid = str(uuid.uuid4())
+            req = {
+                "selection_id": sid,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": "a" * 32,
+                "avatar_package": None,
+                "items": [],
+                "avatar_name": "Avatar A",
+                "platforms": ["windows"],
+                "upload_mode": "new",
+                "visibility": "private",
+                "public_confirmed": False,
+                "fit_mode": "native",
+                "compatibility_confirmed": False,
+                "compatibility_source": "avatar_only",
+            }
+            (reqs / f"{sid}.json").write_text(json.dumps(req), encoding="utf-8")
+            stderr = io.StringIO()
+            with mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen, "check_platform_support", return_value={"windows": False}), \
+                 mock.patch.object(kaihen, "_unity_project_is_open", return_value=False), \
+                 contextlib.redirect_stderr(stderr):
+                ok = kaihen.run(
+                    booth,
+                    unity,
+                    data,
+                    lambda _g: [],
+                    lambda _s, _h: [],
+                    lambda _r: None,
+                    db_dir=root / "db",
+                    selection_ids=[sid],
+                )
+            self.assertFalse(ok)
+            error = stderr.getvalue()
+            self.assertIn("Unity Build Supportが未導入のプラットフォームがあります", error)
+            self.assertIn("windows", error)
+            self.assertNotIn("Missing Unity Build Support", error)
 
     def test_save_combination_rule_cli_persists_rules_and_refreshes_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:

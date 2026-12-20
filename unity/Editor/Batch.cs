@@ -92,6 +92,7 @@ namespace KaihenFactory {
         }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_display_name, output_name, display_name, avatar_prefab_guid, attempt_id, blueprint_id;
+            public int display_name_schema;
             public string[] item_display_names;
             public string fit_mode, source_character, target_character, profile_id;
             public string visibility;
@@ -260,16 +261,33 @@ namespace KaihenFactory {
 
         // Item 203: resolve the deterministic user-facing output name from the job.
         // Python validates collisions before launching Unity; here we re-validate
-        // the base/collision shape and fall back to the systematic base name for
-        // legacy jobs that predate output_name.
+        // the base/collision shape. Legacy jobs (schema 0/1) keep the older
+        // fallback for already-saved requests; schema >= 2 fails closed instead
+        // of substituting Avatar/Outfit or an empty output name.
         static string OutputName(Job job) {
             if (job == null) throw new InvalidOperationException("Incomplete request");
+            if (job.display_name_schema < 0 || job.display_name_schema > 2)
+                throw new InvalidOperationException("表示名スキーマが未対応です。再同期して保存し直してください。");
+            var strict = job.display_name_schema >= 2;
+            if (strict) {
+                if (!KaihenNaming.IsValidDisplaySegment(job.avatar_display_name))
+                    throw new InvalidOperationException("新方式の予約にはアバターの表示名が必要です。再同期して選び直してください。");
+                var strictItems = job.item_display_names ?? Array.Empty<string>();
+                if (job.item_guids == null || strictItems.Length != job.item_guids.Length)
+                    throw new InvalidOperationException("新方式の予約には衣装の表示名が必要です。再同期して選び直してください。");
+                foreach (var itemName in strictItems)
+                    if (!KaihenNaming.IsValidDisplaySegment(itemName))
+                        throw new InvalidOperationException("新方式の予約には衣装の表示名が必要です。再同期して選び直してください。");
+            }
             var avatar = !string.IsNullOrWhiteSpace(job.avatar_display_name)
                 ? job.avatar_display_name
-                : (job.avatar_name ?? "");
+                : (strict ? "" : (job.avatar_name ?? ""));
             var itemNames = job.item_display_names ?? Array.Empty<string>();
             var baseName = KaihenNaming.SystematicName(avatar, itemNames);
-            if (string.IsNullOrWhiteSpace(job.output_name)) return baseName;
+            if (string.IsNullOrWhiteSpace(job.output_name)) {
+                if (strict) throw new InvalidOperationException("新方式の予約には出力名が必要です。再同期して選び直してください。");
+                return baseName;
+            }
             var candidate = job.output_name.Trim();
             if (!KaihenNaming.IsValidResolvedName(candidate, baseName))
                 throw new InvalidOperationException("Invalid output name");
@@ -654,10 +672,12 @@ namespace KaihenFactory {
                     if (loadedPaths.Add(row.upload_setting_id)) {
                         loadedSettings.Add(setting);
                         var displayName = !string.IsNullOrWhiteSpace(setting.avatarName)
-                            ? setting.avatarName
-                            : (!string.IsNullOrWhiteSpace(row.avatar_name) ? row.avatar_name : "名称未設定アバター");
+                            ? setting.avatarName.Trim()
+                            : (row.avatar_name ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(displayName))
+                            throw new InvalidOperationException("選択したコーデのアバター名が未設定です。再同期して選び直してください。");
                         var platformLabel = string.Join("/", group
-                            .Select(r => string.IsNullOrEmpty(r.platform) ? "windows" : r.platform.ToUpperInvariant())
+                            .Select(r => (r.platform ?? "").Trim().ToUpperInvariant())
                             .Distinct().OrderBy(p => p, StringComparer.Ordinal));
                         readyLabels.Add($"{displayName} [{platformLabel}]");
                     }

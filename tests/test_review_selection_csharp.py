@@ -128,6 +128,60 @@ public static class Program {
         ExpectThrow(() => KaihenReviewSelection.Validate(
             new ReviewSelectionManifest { schema_version = 1, catalog_sha256 = Sha, selection_ids = new[] { NewId }, targets = new ReviewSelectionTarget[0] }, rows, Sha), "missing target metadata");
 
+        // Strict display metadata: missing, placeholder, or inconsistent values fail closed.
+        var uuidAvatar = Row(NewId, "cau_registered", GuidNew);
+        uuidAvatar.avatar_name = NewId;
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { uuidAvatar }, Sha), "uuid avatar name");
+        var blankAvatar = Row(NewId, "cau_registered", GuidNew);
+        blankAvatar.avatar_name = "   ";
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { blankAvatar }, Sha), "blank avatar name");
+        var missingPlatform = Row(NewId, "cau_registered", GuidNew);
+        missingPlatform.platform = "";
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { missingPlatform }, Sha), "missing catalog platform");
+        var invalidVisibility = Row(NewId, "cau_registered", GuidNew);
+        invalidVisibility.visibility = "";
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { invalidVisibility }, Sha), "missing catalog visibility");
+        var invalidVisibilityValue = Row(NewId, "cau_registered", GuidNew);
+        invalidVisibilityValue.visibility = "friends";
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { invalidVisibilityValue }, Sha), "invalid catalog visibility");
+        var noTargetPlatforms = Target(NewId, GuidNew);
+        noTargetPlatforms.platforms = new string[0];
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { noTargetPlatforms }), rows, Sha), "target missing platforms");
+        var badTargetPlatform = Target(NewId, GuidNew);
+        badTargetPlatform.platforms = new[] { "android" };
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { badTargetPlatform }), rows, Sha), "target invalid platform");
+        var noTargetVisibility = Target(NewId, GuidNew);
+        noTargetVisibility.visibility = "";
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { noTargetVisibility }), rows, Sha), "target missing visibility");
+        var badTargetAvatar = Target(NewId, GuidNew);
+        badTargetAvatar.avatar_name = NewId;
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { badTargetAvatar }), rows, Sha), "target uuid avatar");
+        var mismatchedPlatforms = Target(NewId, GuidNew);
+        mismatchedPlatforms.platforms = new[] { "windows", "quest" };
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { mismatchedPlatforms }), rows, Sha), "target platform set mismatch");
+        var publicQuest = Row(NewId, "cau_registered", GuidNew, "quest");
+        publicQuest.visibility = "public";
+        var inconsistentVisibility = new List<ReviewCatalogRow> { Row(NewId, "cau_registered", GuidNew, "windows"), publicQuest };
+        var bothPlatforms = Target(NewId, GuidNew);
+        bothPlatforms.platforms = new[] { "windows", "quest" };
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { bothPlatforms }), inconsistentVisibility, Sha), "cross-platform visibility mismatch");
+        var otherAvatar = Row(NewId, "cau_registered", GuidNew, "quest");
+        otherAvatar.avatar_name = "Another Avatar";
+        var inconsistentAvatar = new List<ReviewCatalogRow> { Row(NewId, "cau_registered", GuidNew, "windows"), otherAvatar };
+        ExpectThrow(() => KaihenReviewSelection.Validate(
+            Manifest(Sha, new[] { bothPlatforms }), inconsistentAvatar, Sha), "cross-platform avatar mismatch");
+
         // Validation is pure and leaves existing pending rows / saved outputs unchanged.
         var after = rows.Select(r => r.selection_id + "|" + r.state + "|" + r.output_prefab_guid).ToArray();
         if (!snapshot.SequenceEqual(after)) throw new Exception("validation mutated source rows");
