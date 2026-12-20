@@ -3076,33 +3076,143 @@ def should_open_review_after_create(review, ok, mutated):
     return bool(review and ok and mutated)
 
 
-def open_review(unity, data, explicit=False):
-    # The catalog is published before launching; Unity revalidates the pending settings.
+REVIEW_SELECTION_MANIFEST = "review-selection.json"
+REVIEW_SETTING_DIRECTORY = "Assets/Uploader/KaihenFactory"
+
+
+def parse_open_review_selection_args(args):
+    if not args or args[0] != "open-review":
+        raise ValueError("Usage: kaihen.py open-review --selection-id <id> [--selection-id <id> ...]")
+    selection_ids = []
+    idx = 1
+    while idx < len(args):
+        token = args[idx]
+        if token == "--selection-id":
+            if idx + 1 >= len(args):
+                raise ValueError("Usage: kaihen.py open-review --selection-id <id> [--selection-id <id> ...]")
+            selection_ids.append(identity({"selection_id": args[idx + 1]}))
+            idx += 2
+        elif token.startswith("--selection-id="):
+            selection_ids.append(identity({"selection_id": token.split("=", 1)[1]}))
+            idx += 1
+        else:
+            raise ValueError("Usage: kaihen.py open-review --selection-id <id> [--selection-id <id> ...]")
+    return selection_ids
+
+
+def resolve_review_selection(uploads, selection_ids):
+    # Fail closed: empty, duplicate, missing, or non-CAU-ready selections never
+    # fall back to every pending upload.
+    if not selection_ids:
+        raise ValueError("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでください。")
+    requested = []
+    seen = set()
+    for raw in selection_ids:
+        selection_id = identity({"selection_id": raw})
+        if selection_id in seen:
+            raise ValueError("送信対象に同じコーデが重複しています。GUIで選び直してください。")
+        seen.add(selection_id)
+        requested.append(selection_id)
+    groups = {}
+    for row in uploads or ():
+        if not isinstance(row, dict):
+            continue
+        selection_id = row.get("selection_id")
+        if isinstance(selection_id, str) and selection_id:
+            groups.setdefault(selection_id, []).append(row)
+    targets = []
+    for selection_id in requested:
+        rows = groups.get(selection_id)
+        if not rows:
+            raise ValueError("選択したコーデがカタログに見つかりません。再同期して選び直してください。")
+        if any(row.get("state") != "cau_registered" for row in rows):
+            raise ValueError("選択したコーデは送信対象ではなくなりました（取消・除外・上書き済み）。再同期して選び直してください。")
+        setting_path = f"{REVIEW_SETTING_DIRECTORY}/{selection_id}.asset"
+        output_guids = set()
+        platforms = set()
+        visibility = "private"
+        avatar_name = ""
+        for row in rows:
+            if row.get("upload_setting_id") != setting_path:
+                raise ValueError("選択したコーデのCAU設定が一致しません。再同期して選び直してください。")
+            guid = row.get("output_prefab_guid")
+            if not isinstance(guid, str) or not guid.strip():
+                raise ValueError("選択したコーデの出力Prefabがありません。再作成してから選び直してください。")
+            output_guids.add(guid.strip())
+            platform = row.get("platform")
+            if isinstance(platform, str) and platform.strip():
+                platforms.add(platform.strip())
+            vis = row.get("visibility")
+            if isinstance(vis, str) and vis.strip():
+                visibility = vis.strip()
+            name = row.get("avatar_name")
+            if isinstance(name, str) and name.strip():
+                avatar_name = name.strip()
+        if len(output_guids) != 1:
+            raise ValueError("選択したコーデの出力が複数あります。再同期して選び直してください。")
+        targets.append({
+            "selection_id": selection_id,
+            "upload_setting_id": setting_path,
+            "output_prefab_guid": next(iter(output_guids)),
+            "avatar_name": avatar_name or "名称未設定アバター",
+            "visibility": visibility,
+            "platforms": sorted(platforms),
+        })
+    return targets
+
+
+def review_selection_manifest(catalog_bytes, targets):
+    if not targets:
+        raise ValueError("送信対象が選択されていません。")
+    return json.dumps({
+        "schema_version": 1,
+        "catalog_sha256": hashlib.sha256(catalog_bytes).hexdigest(),
+        "selection_ids": [target["selection_id"] for target in targets],
+        "targets": targets,
+    }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def open_review(unity, data, explicit=False, selection_ids=None):
+    # The catalog is published before launching; Unity revalidates both the
+    # manifest hash and the selected pending settings.
     catalog_path = safe(data, "catalog.json")
     if not catalog_path.is_file():
         if explicit:
             print("KAIHEN_REVIEW_NOTICE: カタログがまだ同期されていません。先に「再同期」を実行してください。", flush=True)
         return "no_pending"
-    catalog = read_json(catalog_path)
-    pending = {identity(row) for row in catalog.get("uploads") or () if row.get("state") == "cau_registered"}
-    if not pending:
+    catalog_bytes = catalog_path.read_bytes()
+    catalog = json.loads(catalog_bytes.decode("utf-8-sig"))
+    selection_ids = list(selection_ids or ())
+    try:
+        targets = resolve_review_selection(catalog.get("uploads") or (), selection_ids)
+    except ValueError as exc:
         if explicit:
-            print("KAIHEN_REVIEW_NOTICE: CAU準備完了のアバターがありません。先に「4アングル試着を作成」と「外観OK（CAU準備完了へ）」を完了してください。", flush=True)
-        return "no_pending"
+            print(f"KAIHEN_REVIEW_NOTICE: {exc}", flush=True)
+        return "no_selection" if not selection_ids else "stale_selection"
     # The catalog can outlive its preview files. Use the same gate as visual approval.
-    for selection_id in sorted(pending):
+    for target in targets:
+        selection_id = target["selection_id"]
         path = safe(unity, f".kaihenfactory/results/{selection_id}.json")
         result = read_json(path) if path.is_file() else {}
-        if result.get("selection_id") != selection_id or not has_complete_previews(unity, result):
-            print("KAIHEN_REVIEW_NOTICE: 試着画像がそろっていないアバターがあります。「再同期」でCAU準備完了一覧を更新してください。", flush=True)
-            return "no_pending"
+        if (result.get("selection_id") != selection_id
+                or (isinstance(result.get("state"), str) and result.get("state") != "cau_registered")
+                or (isinstance(result.get("output_prefab_guid"), str) and result.get("output_prefab_guid")
+                    and result.get("output_prefab_guid") != target["output_prefab_guid"])
+                or (isinstance(result.get("upload_setting_id"), str) and result.get("upload_setting_id")
+                    and result.get("upload_setting_id") != target["upload_setting_id"])
+                or not has_complete_previews(unity, result)):
+            print("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」でCAU準備完了一覧を更新してから選び直してください。", flush=True)
+            return "stale_selection"
     if _unity_project_is_open(unity):
-        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.", flush=True)
+        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Close it and retry from the GUI so only the selected outfit is confirmed.", flush=True)
         return "already_open"
+    manifest_path = safe(data, REVIEW_SELECTION_MANIFEST)
+    write_atomic(manifest_path, review_selection_manifest(catalog_bytes, targets))
     options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
     subprocess.Popen([str(editor(unity)), "-projectPath", str(unity),
-                      "-executeMethod", "KaihenFactory.Batch.OpenReview"],
+                      "-executeMethod", "KaihenFactory.Batch.OpenReview",
+                      "-kaihenReviewSelection", str(manifest_path)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, **options)
     print("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.", flush=True)
@@ -5927,7 +6037,7 @@ def run(
                 print("共通のVPM依存を復元できないため、残りの予約は未処理のまま保持します。", flush=True)
                 break
     if changed:
-        print("Unity: Tools > KaihenFactory > Select pending CAU settings")
+        print("Unity: GUIで送信するコーデを選択し「Unity (CAU) を開く」から確認してください")
     if not changed and not failed:
         print("noop")
     return not failed
@@ -6328,7 +6438,7 @@ def main(argv=None):
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
                 "  create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n"
-                "  open-review                     Open Unity Editor to review and upload CAU-ready avatars\n"
+                "  open-review --selection-id <id> [--selection-id <id> ...]  Open Unity Editor for the explicitly selected CAU-ready avatar(s)\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
@@ -6352,13 +6462,12 @@ def main(argv=None):
                 ok = run_check_setup(unity, data, fix=("--fix" in args))
             return 0 if ok else 2
         if args[0] == "open-review":
-            if args != ["open-review"]:
-                raise ValueError("Usage: kaihen.py open-review")
+            selection_ids = parse_open_review_selection_args(args)
             _, unity, _, _ = paths(create=False)
             data = safe(unity, "Library/KaihenFactory")
             data.mkdir(parents=True, exist_ok=True)
             with writer_lock(safe(data, "writer.lock"), command="open-review"):
-                outcome = open_review(unity, data, explicit=True)
+                outcome = open_review(unity, data, explicit=True, selection_ids=selection_ids)
             return 0 if outcome in ("launched", "already_open") else 2
         if args[0] == "propose-edit":
             if len(args) != 3:
@@ -6649,7 +6758,7 @@ def main(argv=None):
                     ok = False
         if should_open_review_after_create(review, ok, mutated_state["mutated"]):
             try:
-                open_review(unity, data)
+                open_review(unity, data, selection_ids=selection_ids)
             except (OSError, ValueError, RuntimeError) as exc:
                 print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
         # Only the CLI can attest that both publications completed.

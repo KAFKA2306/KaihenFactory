@@ -1264,6 +1264,128 @@ fn partition_gallery_uploads<'a>(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewTargetView {
+    selection_id: String,
+    display_name: String,
+    visibility: String,
+    platforms: String,
+}
+
+fn cau_review_visibility_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "private" => "非公開 (private)".to_owned(),
+        "public" => "公開 (public)".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn review_costume_label(request: Option<&Value>, products: &[Product]) -> String {
+    let names: Vec<String> = request
+        .and_then(|r| r["items"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let key = item["product_key"].as_str().unwrap_or("");
+                    products
+                        .iter()
+                        .find(|p| p.product_key == key)
+                        .map(|p| p.name.trim())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            item["name"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .map(str::to_owned)
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() {
+        "アバター単体".to_owned()
+    } else {
+        names.join("＋")
+    }
+}
+
+fn build_review_confirmation(
+    catalog: &Catalog,
+    selected_ids: &[String],
+) -> Result<Vec<ReviewTargetView>, String> {
+    let targets =
+        kaihen_runtime::setup::resolve_review_selection_from_uploads(&catalog.uploads, selected_ids)?;
+    let mut bases = Vec::with_capacity(targets.len());
+    for target in &targets {
+        let request = catalog
+            .requests
+            .iter()
+            .find(|row| row["selection_id"].as_str() == Some(target.selection_id.as_str()));
+        let avatar = {
+            let trimmed = target.avatar_name.trim();
+            if trimmed.is_empty() { "名称未設定アバター" } else { trimmed }
+        };
+        let costume = review_costume_label(request, &catalog.products);
+        let platforms = if target.platforms.is_empty() {
+            "WINDOWS".to_owned()
+        } else {
+            target
+                .platforms
+                .iter()
+                .map(|p| p.to_uppercase())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        bases.push(format!("{avatar} / {costume} ({platforms})"));
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for base in &bases {
+        *counts.entry(base.clone()).or_insert(0) += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    Ok(targets
+        .into_iter()
+        .zip(bases)
+        .map(|(target, base)| {
+            let display_name = if counts.get(&base).copied().unwrap_or(0) > 1 {
+                let index = seen.entry(base.clone()).or_insert(0);
+                *index += 1;
+                format!("{base} #{index}")
+            } else {
+                base
+            };
+            let platforms = if target.platforms.is_empty() {
+                "WINDOWS".to_owned()
+            } else {
+                target
+                    .platforms
+                    .iter()
+                    .map(|p| p.to_uppercase())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            };
+            ReviewTargetView {
+                selection_id: target.selection_id,
+                display_name,
+                visibility: cau_review_visibility_label(&target.visibility),
+                platforms,
+            }
+        })
+        .collect())
+}
+
+fn open_review_task_args(selection_ids: &[String]) -> Vec<String> {
+    let mut args = vec!["--".to_owned()];
+    for id in selection_ids {
+        args.push("--selection-id".to_owned());
+        args.push(id.clone());
+    }
+    args
+}
+
 fn format_upload_guidance(row: &Value, prefer_stop_reason: bool) -> Option<String> {
     let raw = if prefer_stop_reason {
         row["stop_reason"]
@@ -2652,6 +2774,8 @@ struct App {
     center_tab: CenterTab,
     show_env_drawer: bool,
     setup_diag: SetupDiagnostics,
+    review_selected_ids: Vec<String>,
+    review_confirm_open: bool,
 }
 
 impl App {
@@ -2757,6 +2881,8 @@ impl App {
             center_tab: CenterTab::Gallery,
             show_env_drawer: false,
             setup_diag,
+            review_selected_ids: Vec::new(),
+            review_confirm_open: false,
         };
         if app.paths.iter().any(|p| p.is_empty()) || app.config_error {
             app.show_env_drawer = true;
@@ -7186,6 +7312,7 @@ impl App {
                         let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
                         let mut open_review_requested = false;
+                        let mut review_selection_toggle: Option<String> = None;
                         let llm_ready = local_llm_configured();
 
                         // Warm milestone banner for 4-angle fitting + CAU readiness (even when VRChat upload permission is pending)
@@ -7518,6 +7645,25 @@ impl App {
                                         });
                                     }
 
+                                    if row["state"].as_str() == Some("cau_registered") {
+                                        if let Some(id) = row["selection_id"].as_str() {
+                                            let selected = self.review_selected_ids.iter().any(|x| x == id);
+                                            ui.add_space(theme::SPACE_1);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let label = if selected { "送信対象から外す" } else { "送信対象に選択" };
+                                                if ui.add_enabled(idle, egui::Button::new(label))
+                                                    .on_hover_text("このコーデだけをVRChat送信対象としてUnity (CAU) へ渡す準備をします。")
+                                                    .clicked()
+                                                {
+                                                    review_selection_toggle = Some(id.to_owned());
+                                                }
+                                                if selected {
+                                                    theme::badge(ui, theme::Tone::Accent, "送信対象に選択中");
+                                                }
+                                            });
+                                        }
+                                    }
+
                                     if let Some(text) = format_upload_guidance(row, false) {
                                         ui.label(
                                             egui::RichText::new(text)
@@ -7748,11 +7894,16 @@ impl App {
                                 });
                         }
 
-                        if open_review_requested {
-                            match self.start_task("open-review", &[]) {
-                                Ok(()) => self.status = "Unity (CAU) を起動中…".into(),
-                                Err(e) => self.status = e,
+                        if let Some(id) = review_selection_toggle {
+                            if let Some(pos) = self.review_selected_ids.iter().position(|x| x == &id) {
+                                self.review_selected_ids.remove(pos);
+                            } else {
+                                self.review_selected_ids.push(id);
                             }
+                        }
+                        if open_review_requested {
+                            self.review_confirm_open = true;
+                            ctx.request_repaint();
                         }
                         if let Some(id) = approve_visual_requested {
                             match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
@@ -8143,6 +8294,189 @@ impl App {
                 }
             });
         });
+        self.show_review_confirmation(ctx);
+    }
+
+    fn show_review_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.review_confirm_open {
+            return;
+        }
+        let selected = self.review_selected_ids.clone();
+        let validation = build_review_confirmation(&self.catalog, &selected);
+        let busy = self.child.is_some() || self.retry_at.is_some();
+        let can_launch = self.ready && !busy;
+        let mut close = false;
+        let mut confirm = false;
+        let mut remove_id: Option<String> = None;
+        let mut clear_selection = false;
+        let preview_loader = &mut self.preview_loader;
+        egui::Window::new("VRChat送信対象の確認")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                match &validation {
+                    Ok(targets) => {
+                        ui.label(
+                            egui::RichText::new(format!("送信対象: {}件", targets.len())).strong(),
+                        );
+                        if targets.len() > 1 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "複数件 ({}件) を明示的に選択しています。UnityのCAUで開始する前に、対象件数を確認してください。",
+                                    targets.len()
+                                ))
+                                .color(theme::WARNING_FG),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("選択した1件だけをUnity (CAU) へ渡します。")
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                            );
+                        }
+                        ui.add_space(theme::SPACE_1);
+                        for target in targets {
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    match preview_loader.get_or_request_variant_angle(
+                                        &target.selection_id,
+                                        "front",
+                                        true,
+                                    ) {
+                                        PreviewLookup::Ready(texture) => {
+                                            ui.add(egui::Image::new((
+                                                texture,
+                                                egui::vec2(96.0, 96.0),
+                                            )));
+                                        }
+                                        _ => {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(96.0, 96.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                egui::CornerRadius::same(theme::RADIUS),
+                                                theme::SURFACE_ALT,
+                                            );
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "画像なし",
+                                                egui::FontId::proportional(11.0),
+                                                theme::MUTED_FOREGROUND,
+                                            );
+                                        }
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&target.display_name).strong(),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "公開範囲: {}",
+                                                target.visibility
+                                            ))
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "対象Platform: {}",
+                                                target.platforms
+                                            ))
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                        );
+                                        if ui.button("送信対象から外す").clicked() {
+                                            remove_id = Some(target.selection_id.clone());
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(theme::SPACE_1);
+                        }
+                        ui.label(
+                            egui::RichText::new("Unityで4アングル画像・設定・公開範囲を確認し、CAUのStart Uploadはご本人が操作してください。")
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                        );
+                        ui.add_space(theme::SPACE_2);
+                        let label = if targets.len() == 1 {
+                            "この1件を確認してUnity (CAU) を開く".to_owned()
+                        } else {
+                            format!("この{}件を確認してUnity (CAU) を開く", targets.len())
+                        };
+                        if ui
+                            .add_enabled(can_launch, theme::primary_button(&label))
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                    }
+                    Err(message) => {
+                        ui.label(
+                            egui::RichText::new("送信対象を確認できません")
+                                .strong()
+                                .color(theme::DANGER_FG),
+                        );
+                        ui.label(egui::RichText::new(message).color(theme::DANGER_FG));
+                        if !selected.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("現在の選択: {}件", selected.len()))
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                            );
+                            if ui.button("選択をクリア").clicked() {
+                                clear_selection = true;
+                            }
+                        }
+                    }
+                }
+                ui.add_space(theme::SPACE_1);
+                if ui.button("キャンセル").clicked() {
+                    close = true;
+                }
+            });
+        if let Some(id) = remove_id {
+            self.review_selected_ids.retain(|x| x != &id);
+            self.status = "送信対象から外しました。".into();
+        }
+        if clear_selection {
+            self.review_selected_ids.clear();
+            self.status = "送信対象の選択をクリアしました。".into();
+        }
+        if close {
+            self.review_confirm_open = false;
+        }
+        if confirm {
+            // Revalidate against the latest loaded catalog immediately before launch.
+            match build_review_confirmation(&self.catalog, &self.review_selected_ids) {
+                Ok(targets) => {
+                    let ids: Vec<String> =
+                        targets.iter().map(|t| t.selection_id.clone()).collect();
+                    let args = open_review_task_args(&ids);
+                    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                    match self.start_task("open-review", &args_ref) {
+                        Ok(()) => {
+                            self.review_confirm_open = false;
+                            self.status = if ids.len() == 1 {
+                                "選択した1件を確認してUnity (CAU) を起動中…".into()
+                            } else {
+                                format!(
+                                    "選択した{}件を確認してUnity (CAU) を起動中…",
+                                    ids.len()
+                                )
+                            };
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                Err(e) => self.status = e,
+            }
+        }
     }
 }
 
@@ -9751,6 +10085,168 @@ mod tests {
         assert!(app.child.is_none());
         assert!(app.ready);
         assert_eq!(app.status, "Unity launched for review.");
+    }
+
+    #[test]
+    fn review_confirmation_limits_selection_fails_closed_and_shows_preview_name_count_visibility() {
+        let new_id = "11111111-1111-4111-8111-111111111111".to_owned();
+        let old1 = "22222222-2222-4222-8222-222222222222".to_owned();
+        let old2 = "33333333-3333-4333-8333-333333333333".to_owned();
+        let upload_row = |id: &str, name: &str, guid: &str| {
+            json!({
+                "selection_id": id,
+                "state": "cau_registered",
+                "platform": "windows",
+                "avatar_name": name,
+                "visibility": "private",
+                "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{id}.asset"),
+                "output_prefab_guid": guid,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+            })
+        };
+        let build_catalog = || {
+            let mut catalog = Catalog::default();
+            catalog.products = vec![
+                sample_product("local:b2", "Dress A", "clothing", Some("2001"), vec![]),
+                sample_product("local:b3", "Dress B", "clothing", Some("2002"), vec![]),
+            ];
+            catalog.requests = vec![
+                json!({"selection_id": new_id, "items": [{"product_key": "local:b2"}]}),
+                json!({"selection_id": old1, "items": [{"product_key": "local:b2"}]}),
+                json!({"selection_id": old2, "items": [{"product_key": "local:b3"}]}),
+            ];
+            catalog.uploads = vec![
+                upload_row(&new_id, "Avatar New", &"a".repeat(32)),
+                upload_row(&old1, "Avatar Old1", &"b".repeat(32)),
+                upload_row(&old2, "Avatar Old2", &"c".repeat(32)),
+            ];
+            catalog
+        };
+        let catalog = build_catalog();
+
+        // Single selection -> exactly the chosen one.
+        let one = build_review_confirmation(&catalog, std::slice::from_ref(&new_id)).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].selection_id, new_id);
+        assert_eq!(one[0].display_name, "Avatar New / Dress A (WINDOWS)");
+        assert!(!one[0].display_name.contains(&new_id));
+        assert_eq!(one[0].visibility, "非公開 (private)");
+        assert_eq!(
+            one[0].platforms,
+            "WINDOWS"
+        );
+        assert_eq!(
+            open_review_task_args(&[new_id.clone()]),
+            vec!["--".to_owned(), "--selection-id".to_owned(), new_id.clone()]
+        );
+
+        // Explicit two selection -> exactly those two; deterministic disambiguator for duplicates.
+        let two = build_review_confirmation(&catalog, &[new_id.clone(), old1.clone()]).unwrap();
+        assert_eq!(two.len(), 2);
+        assert_eq!(two.iter().map(|t| t.selection_id.as_str()).collect::<Vec<_>>(), vec![new_id.as_str(), old1.as_str()]);
+        assert_eq!(two[0].display_name, "Avatar New / Dress A (WINDOWS)");
+        assert_eq!(two[1].display_name, "Avatar Old1 / Dress A (WINDOWS)");
+        assert_eq!(
+            open_review_task_args(&[new_id.clone(), old1.clone()]),
+            vec![
+                "--".to_owned(),
+                "--selection-id".to_owned(),
+                new_id.clone(),
+                "--selection-id".to_owned(),
+                old1.clone(),
+            ]
+        );
+
+        // Empty / missing / invalid / non-ready selections fail closed.
+        assert!(build_review_confirmation(&catalog, &[]).is_err());
+        assert!(build_review_confirmation(&catalog, &["not-a-uuid".into()]).is_err());
+        assert!(build_review_confirmation(&catalog, &["44444444-4444-4444-8444-444444444444".into()]).is_err());
+        let mut stale = build_catalog();
+        stale.uploads[1]["state"] = json!("dismissed");
+        assert!(build_review_confirmation(&stale, std::slice::from_ref(&old1)).is_err());
+        stale.uploads[1]["state"] = json!("cau_registered");
+        stale.uploads[1]["upload_setting_id"] = json!("Assets/Uploader/KaihenFactory/wrong.asset");
+        assert!(build_review_confirmation(&stale, std::slice::from_ref(&old1)).is_err());
+
+        // Confirmation modal shows preview image slot, rule-based name (not UUID primary),
+        // count and visibility, and keeps the final launch action explicit.
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.ready = true;
+        app.center_tab = CenterTab::Gallery;
+        app.catalog = build_catalog();
+        app.refresh_cached_flags();
+
+        app.review_selected_ids = vec![new_id.clone()];
+        app.review_confirm_open = true;
+        let frame = |app: &mut App, ctx: &egui::Context| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ctx| app.draw_ui(ctx),
+            )
+        };
+        fn collect_shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_shape_texts(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let visible_texts = |output: &egui::FullOutput| {
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_shape_texts(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+
+        let _ = frame(&mut app, &ctx);
+        let output = frame(&mut app, &ctx);
+        let texts = visible_texts(&output);
+        assert!(texts.iter().any(|l| l == "VRChat送信対象の確認"), "{texts:?}");
+        assert!(texts.iter().any(|l| l == "送信対象: 1件"), "{texts:?}");
+        assert!(texts.iter().any(|l| l == "Avatar New / Dress A (WINDOWS)"), "{texts:?}");
+        assert!(texts.iter().any(|l| l == "公開範囲: 非公開 (private)"), "{texts:?}");
+        assert!(texts.iter().any(|l| l == "画像なし"), "preview image slot must be shown");
+        assert!(texts.iter().any(|l| l == "この1件を確認してUnity (CAU) を開く"));
+        assert!(!texts.iter().any(|l| l.contains(&new_id)));
+
+        app.review_selected_ids = vec![new_id.clone(), old1.clone()];
+        let output = frame(&mut app, &ctx);
+        let texts = visible_texts(&output);
+        assert!(texts.iter().any(|l| l == "送信対象: 2件"), "{texts:?}");
+        assert!(texts.iter().any(|l| l.contains("複数件 (2件) を明示的に選択しています")), "{texts:?}");
+        assert!(texts.iter().any(|l| l == "この2件を確認してUnity (CAU) を開く"));
+        assert!(!texts.iter().any(|l| l.contains("Avatar Old2")));
+
+        app.review_selected_ids.clear();
+        let output = frame(&mut app, &ctx);
+        let texts = visible_texts(&output);
+        assert!(texts.iter().any(|l| l == "送信対象を確認できません"), "{texts:?}");
+        assert!(texts.iter().any(|l| l.contains("送信対象が選択されていません")), "{texts:?}");
+        assert!(!texts.iter().any(|l| l.contains("確認してUnity (CAU) を開く")));
     }
 
     #[test]

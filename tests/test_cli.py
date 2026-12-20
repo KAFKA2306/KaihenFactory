@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -527,7 +528,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 with mock.patch.object(kaihen, "run", side_effect=fake_run_ok):
                     rc_ok = kaihen.main(["create-avatar", "--review"])
                 self.assertEqual(rc_ok, 0)
-                mock_open.assert_called_once_with(unity, unity / "Library" / "KaihenFactory")
+                mock_open.assert_called_once_with(unity, unity / "Library" / "KaihenFactory", selection_ids=[])
 
     def test_create_avatar_unity_only_skips_catalog_refresh_and_forwards_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -562,42 +563,58 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             booth, unity, db_dir, target, data = self._make_workspace(Path(tmp))
             catalog_path = data / "catalog.json"
+            selection = str(uuid.uuid4())
+            guid = "a" * 32
+            catalog_row = {
+                "state": "cau_registered",
+                "selection_id": selection,
+                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{selection}.asset",
+                "output_prefab_guid": guid,
+                "platform": "windows",
+                "avatar_name": "Fixture Avatar",
+                "visibility": "private",
+            }
+            previews = [f".kaihenfactory/previews/{selection}/{angle}.png"
+                        for angle in ("front", "diagonal", "back", "feet")]
+            (unity / previews[0]).parent.mkdir(parents=True)
+            for preview in previews:
+                (unity / preview).write_bytes(b"fixture")
+            result = unity / ".kaihenfactory/results" / f"{selection}.json"
+            result.parent.mkdir(parents=True, exist_ok=True)
+            result.write_text(json.dumps({
+                "selection_id": selection, "preview_status": "rendered", "preview_paths": previews,
+                "state": "cau_registered", "output_prefab_guid": guid,
+                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{selection}.asset",
+            }), encoding="utf-8")
 
             with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
                  mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
                  mock.patch.object(kaihen.subprocess, "Popen") as mock_popen:
                 # No catalog yet -> exit 2, never spawns Unity.
-                rc_missing = kaihen.main(["open-review"])
+                rc_missing = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_missing, 2)
                 mock_popen.assert_not_called()
 
                 # Catalog with no cau_registered uploads -> exit 2, never spawns Unity.
                 catalog_path.write_text(json.dumps({"uploads": [{"state": "stopped"}]}), encoding="utf-8")
-                rc_empty = kaihen.main(["open-review"])
+                rc_empty = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_empty, 2)
                 mock_popen.assert_not_called()
 
+                # Empty selection -> fail closed even when a CAU-ready upload exists.
+                catalog_path.write_text(json.dumps({"uploads": [catalog_row]}), encoding="utf-8")
+                rc_no_selection = kaihen.main(["open-review"])
+                self.assertEqual(rc_no_selection, 2)
+                mock_popen.assert_not_called()
+                self.assertFalse((data / "review-selection.json").exists())
+
                 # A stale catalog can still say CAU-ready after a preview is removed.
-                selection = str(uuid.uuid4())
-                catalog_path.write_text(json.dumps({
-                    "uploads": [{"state": "cau_registered", "selection_id": selection}],
-                }), encoding="utf-8")
-                previews = [f".kaihenfactory/previews/{selection}/{angle}.png"
-                            for angle in ("front", "diagonal", "back", "feet")]
-                (unity / previews[0]).parent.mkdir(parents=True)
-                for preview in previews:
-                    (unity / preview).write_bytes(b"fixture")
-                result = unity / ".kaihenfactory/results" / f"{selection}.json"
-                result.parent.mkdir(parents=True, exist_ok=True)
-                result.write_text(json.dumps({
-                    "selection_id": selection, "preview_status": "rendered", "preview_paths": previews,
-                }), encoding="utf-8")
                 (unity / previews[-1]).unlink()
                 with mock.patch.object(kaihen, "_unity_project_is_open", return_value=False), \
                      mock.patch("builtins.print") as message:
-                    self.assertEqual(kaihen.main(["open-review"]), 2)
+                    self.assertEqual(kaihen.main(["open-review", "--selection-id", selection]), 2)
                     mock_popen.assert_not_called()
-                    self.assertIn("再同期", message.call_args.args[0])
+                    self.assertTrue(any("再同期" in str(call) for call in message.call_args_list))
                 (unity / previews[-1]).write_bytes(b"fixture")
 
                 # With all four views restored, an actually held editor lock stays guarded.
@@ -605,7 +622,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 lockfile.parent.mkdir(parents=True, exist_ok=True)
                 lockfile.write_text("", encoding="utf-8")
                 with lockfile.open("r+b") as held_lock:
-                    rc_lockfile = kaihen.main(["open-review"])
+                    rc_lockfile = kaihen.main(["open-review", "--selection-id", selection])
                     self.assertEqual(rc_lockfile, 0)
                     mock_popen.assert_not_called()
                     self.assertTrue(lockfile.exists())
@@ -623,7 +640,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                         ),
                         mock.patch("builtins.print"),
                     ):
-                        rc_stale = kaihen.main(["open-review"])
+                        rc_stale = kaihen.main(["open-review", "--selection-id", selection])
                     self.assertEqual(rc_stale, 0)
                     mock_popen.assert_called_once()
                     self.assertFalse(lockfile.exists())
@@ -632,23 +649,170 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
 
                 # Active Unity process detected -> exit 0, no duplicate launch.
                 with mock.patch.object(kaihen, "_unity_project_is_open", return_value=True):
-                    rc_running = kaihen.main(["open-review"])
+                    rc_running = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_running, 0)
                 mock_popen.assert_not_called()
 
-                # Clean state -> launches Unity with OpenReview method.
+                # Clean state -> launches Unity with OpenReview method and the selection manifest.
                 with mock.patch.object(kaihen, "_unity_project_is_open", return_value=False):
-                    rc_launch = kaihen.main(["open-review"])
+                    rc_launch = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_launch, 0)
                 mock_popen.assert_called_once()
                 launched_cmd = mock_popen.call_args[0][0]
                 self.assertIn("-executeMethod", launched_cmd)
                 self.assertIn("KaihenFactory.Batch.OpenReview", launched_cmd)
+                self.assertIn("-kaihenReviewSelection", launched_cmd)
+                manifest_path = Path(launched_cmd[launched_cmd.index("-kaihenReviewSelection") + 1])
+                self.assertEqual(manifest_path.resolve(), (data / "review-selection.json").resolve())
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["schema_version"], 1)
+                self.assertEqual(manifest["selection_ids"], [selection])
+                self.assertEqual(manifest["catalog_sha256"], hashlib.sha256(catalog_path.read_bytes()).hexdigest())
+                self.assertEqual([t["selection_id"] for t in manifest["targets"]], [selection])
 
                 # Writer lock busy -> returns exit 75 cleanly.
                 with mock.patch.object(kaihen, "writer_lock", side_effect=kaihen.WriterBusy("busy")):
-                    rc_busy = kaihen.main(["open-review"])
+                    rc_busy = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_busy, 75)
+
+    def test_open_review_limits_to_explicit_selection_and_fails_closed_preserving_old_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            booth, unity, db_dir, target, data = self._make_workspace(Path(tmp))
+            catalog_path = data / "catalog.json"
+            manifest_path = data / "review-selection.json"
+            new_id = str(uuid.uuid4())
+            old1 = str(uuid.uuid4())
+            old2 = str(uuid.uuid4())
+            ids = [new_id, old1, old2]
+            guids = {sid: str(i) * 32 for i, sid in enumerate(ids, start=1)}
+
+            def row(sid, state="cau_registered", name=None, guid=None, platform="windows"):
+                return {
+                    "selection_id": sid,
+                    "state": state,
+                    "platform": platform,
+                    "avatar_name": name or f"Avatar {sid[:4]}",
+                    "visibility": "private",
+                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
+                    "output_prefab_guid": guid or guids[sid],
+                }
+
+            def write_catalog(rows):
+                payload = json.dumps({"schema_version": 1, "uploads": rows}, ensure_ascii=False).encode("utf-8")
+                catalog_path.write_bytes(payload)
+                return hashlib.sha256(payload).hexdigest()
+
+            # Existing old reservations, saved prefabs and CAU settings must stay intact.
+            preserved = {}
+            for sid in ids:
+                previews = [f".kaihenfactory/previews/{sid}/{angle}.png"
+                            for angle in ("front", "diagonal", "back", "feet")]
+                (unity / previews[0]).parent.mkdir(parents=True)
+                for preview in previews:
+                    (unity / preview).write_bytes(b"preview-" + sid.encode())
+                result = unity / ".kaihenfactory/results" / f"{sid}.json"
+                result.parent.mkdir(parents=True, exist_ok=True)
+                result.write_text(json.dumps({
+                    "selection_id": sid,
+                    "state": "cau_registered",
+                    "preview_status": "rendered",
+                    "preview_paths": previews,
+                    "output_prefab_guid": guids[sid],
+                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
+                }), encoding="utf-8")
+                prefab = unity / "Assets/KaihenFactory/Prefabs" / f"{sid}.prefab"
+                setting = unity / "Assets/Uploader/KaihenFactory" / f"{sid}.asset"
+                prefab.parent.mkdir(parents=True, exist_ok=True)
+                setting.parent.mkdir(parents=True, exist_ok=True)
+                prefab.write_bytes(f"prefab-{sid}".encode())
+                setting.write_bytes(f"setting-{sid}".encode())
+                preserved[prefab] = prefab.read_bytes()
+                preserved[setting] = setting.read_bytes()
+
+            rows = [
+                row(new_id, name="New Outfit"),
+                row(old1, name="Old Outfit 1"),
+                row(old2, name="Old Outfit 2"),
+            ]
+            with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen.subprocess, "Popen") as mock_popen, \
+                 mock.patch.object(kaihen, "_unity_project_is_open", return_value=False):
+                # Single selection among 3 pending -> only the chosen one is handed to CAU.
+                digest = write_catalog(rows)
+                rc = kaihen.main(["open-review", "--selection-id", new_id])
+                self.assertEqual(rc, 0)
+                mock_popen.assert_called_once()
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["selection_ids"], [new_id])
+                self.assertEqual([t["selection_id"] for t in manifest["targets"]], [new_id])
+                self.assertEqual(manifest["targets"][0]["avatar_name"], "New Outfit")
+                self.assertEqual(manifest["catalog_sha256"], digest)
+                self.assertNotIn(old1, manifest["selection_ids"])
+                self.assertNotIn(old2, manifest["selection_ids"])
+                mock_popen.reset_mock()
+
+                # Explicit two selection -> exactly those two are handed to CAU.
+                digest = write_catalog(rows)
+                rc = kaihen.main(["open-review", "--selection-id", old1, "--selection-id", new_id])
+                self.assertEqual(rc, 0)
+                mock_popen.assert_called_once()
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["selection_ids"], [old1, new_id])
+                self.assertEqual([t["selection_id"] for t in manifest["targets"]], [old1, new_id])
+                self.assertNotIn(old2, manifest["selection_ids"])
+                mock_popen.reset_mock()
+                good_manifest = manifest_path.read_bytes()
+
+                # Empty selection fails closed and does not overwrite the manifest.
+                rc = kaihen.main(["open-review"])
+                self.assertEqual(rc, 2)
+                mock_popen.assert_not_called()
+                self.assertEqual(manifest_path.read_bytes(), good_manifest)
+
+                # Invalid / non-existent ID fails closed.
+                missing_id = str(uuid.uuid4())
+                rc = kaihen.main(["open-review", "--selection-id", missing_id])
+                self.assertEqual(rc, 2)
+                mock_popen.assert_not_called()
+                rc_invalid = kaihen.main(["open-review", "--selection-id", "not-a-uuid"])
+                self.assertEqual(rc_invalid, 1)
+                mock_popen.assert_not_called()
+                rc = kaihen.main(["open-review", "--selection-id", new_id, "--selection-id", new_id])
+                self.assertEqual(rc, 2)
+                mock_popen.assert_not_called()
+                self.assertEqual(manifest_path.read_bytes(), good_manifest)
+
+                # Selected reservation was dismissed/cancelled -> stale selection stops.
+                stale_rows = [row(new_id, state="dismissed", name="New Outfit"), rows[1], rows[2]]
+                write_catalog(stale_rows)
+                rc = kaihen.main(["open-review", "--selection-id", new_id])
+                self.assertEqual(rc, 2)
+                mock_popen.assert_not_called()
+                self.assertEqual(manifest_path.read_bytes(), good_manifest)
+
+                # Selected output changed under the same ID -> stale selection stops.
+                changed_rows = [row(new_id, name="New Outfit", guid="f" * 32), rows[1], rows[2]]
+                write_catalog(changed_rows)
+                rc = kaihen.main(["open-review", "--selection-id", new_id])
+                self.assertEqual(rc, 2)
+                mock_popen.assert_not_called()
+                self.assertEqual(manifest_path.read_bytes(), good_manifest)
+
+                # Target set changes before launch (manifest catalog hash no longer matches current catalog).
+                stale_catalog_digest = json.loads(good_manifest)["catalog_sha256"]
+                write_catalog(changed_rows)
+                self.assertNotEqual(
+                    stale_catalog_digest,
+                    hashlib.sha256(catalog_path.read_bytes()).hexdigest(),
+                )
+                write_catalog(rows)
+
+            # Old reservations/prefabs/settings remained byte-for-byte intact.
+            for path, data_bytes in preserved.items():
+                self.assertTrue(path.is_file(), path)
+                self.assertEqual(path.read_bytes(), data_bytes)
+            self.assertEqual(len(json.loads(catalog_path.read_text(encoding="utf-8"))["uploads"]), 3)
 
     def test_save_combination_rule_cli_persists_rules_and_refreshes_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -804,6 +968,22 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("cauWindow.Focus()", batch_cs)
         self.assertNotIn("StartUpload(", batch_cs)
         self.assertNotIn("DoStartUpload(", batch_cs)
+        # Item 201: fail-closed explicit selection is validated before touching the CAU window.
+        self.assertIn("review-selection.json", batch_cs)
+        self.assertIn("-kaihenReviewSelection", batch_cs)
+        self.assertIn("KaihenReviewSelection.Validate", batch_cs)
+        self.assertIn("var selectedGroups = readyGroups.Where(group => selectedSet.Contains(group.Key))", batch_cs)
+        self.assertNotIn("foreach (var group in readyGroups)", batch_cs)
+        self.assertNotIn("Selection.objects = Array.Empty", batch_cs)
+        self.assertLess(
+            batch_cs.index("var selectedIds = KaihenReviewSelection.Validate"),
+            batch_cs.index("PopulateCauWindow(loadedSettings.ToArray())"),
+        )
+        selection_cs = (Path(__file__).resolve().parents[1] / "unity" / "Editor" / "KaihenReviewSelection.cs").read_text(encoding="utf-8")
+        self.assertIn("public static List<string> Validate(", selection_cs)
+        self.assertIn("送信対象が選択されていません", selection_cs)
+        self.assertIn("manifest.catalog_sha256", selection_cs)
+        self.assertIn("row.state != \"cau_registered\"", selection_cs)
         # 2. Non-destructive Scene inspection helper and Prefab Mode warning.
         self.assertIn('[MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder")]', batch_cs)
         self.assertIn("HideFlags.DontSaveInEditor", batch_cs)

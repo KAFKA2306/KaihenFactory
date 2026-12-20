@@ -409,12 +409,9 @@ namespace KaihenFactory {
                 Debug.LogWarning("KaihenFactory: CAU result not recorded. Manual confirmation required. " + ex.GetType().Name);
             }
         }
-        [Serializable] sealed class CatalogUpload {
-            public string selection_id, state, platform, avatar_name, upload_setting_id, output_prefab_guid;
-        }
         [Serializable] sealed class UploadCatalog {
             public int schema_version;
-            public CatalogUpload[] uploads;
+            public ReviewCatalogRow[] uploads;
         }
         [Serializable] sealed class HistoryRef {
             public string selection_id, supersedes_selection_id, event_type, decision;
@@ -503,6 +500,21 @@ namespace KaihenFactory {
             return removed;
         }
 
+        static string ReviewSelectionManifestPath(string root) {
+            var expected = Path.GetFullPath(Path.Combine(root, "Library/KaihenFactory/review-selection.json"));
+            var args = Environment.GetCommandLineArgs();
+            for (var i = 0; i < args.Length - 1; i++) {
+                if (args[i] != "-kaihenReviewSelection") continue;
+                var supplied = Path.GetFullPath(args[i + 1]);
+                var comparison = Application.platform == RuntimePlatform.WindowsEditor
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!string.Equals(supplied, expected, comparison))
+                    throw new InvalidOperationException("送信対象の確認情報のパスが不正です。GUIから選び直してください。");
+                return expected;
+            }
+            throw new InvalidOperationException("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでから「Unity (CAU) を開く」を押してください。");
+        }
+
         // Explicit launch from the selector, never an automatic upload or a startup hook.
         public static void OpenReview() {
             if (Application.isBatchMode) return;
@@ -513,13 +525,22 @@ namespace KaihenFactory {
         static void SelectPendingUploads() {
             try {
                 var root = Directory.GetParent(Application.dataPath).FullName;
+                var manifestPath = ReviewSelectionManifestPath(root);
+                if (!File.Exists(manifestPath))
+                    throw new InvalidOperationException("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでください。");
                 var path = Path.Combine(root, "Library/KaihenFactory/catalog.json");
                 if (!File.Exists(path))
                     throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
                 var catalogTime = File.GetLastWriteTimeUtc(path);
-                var catalog = JsonUtility.FromJson<UploadCatalog>(File.ReadAllText(path));
+                var catalogBytes = File.ReadAllBytes(path);
+                var catalogText = Encoding.UTF8.GetString(catalogBytes);
+                if (catalogText.Length > 0 && catalogText[0] == '\uFEFF') catalogText = catalogText.Substring(1);
+                var catalog = JsonUtility.FromJson<UploadCatalog>(catalogText);
                 if (catalog == null || catalog.schema_version != 1 || catalog.uploads == null)
                     throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+                var manifest = JsonUtility.FromJson<ReviewSelectionManifest>(File.ReadAllText(manifestPath));
+                var selectedIds = KaihenReviewSelection.Validate(manifest, catalog.uploads, BytesSha256(catalogBytes));
+                var selectedSet = new HashSet<string>(selectedIds, StringComparer.Ordinal);
 
                 // A CAU setting may enable several platforms. Do not auto-select
                 // a partially uploaded setting, because CAU could upload an
@@ -530,11 +551,15 @@ namespace KaihenFactory {
                     .ToList();
                 var readyGroups = groups.Where(group => group.All(row => row.state == "cau_registered")).ToList();
                 var readyIds = new HashSet<string>(readyGroups.Select(g => g.Key), StringComparer.Ordinal);
+                var selectedGroups = readyGroups.Where(group => selectedSet.Contains(group.Key)).ToList();
+                if (selectedGroups.Count != selectedIds.Count)
+                    throw new InvalidOperationException("選択したコーデは送信対象ではなくなりました。再同期して選び直してください。");
                 var reviewRequiredCount = groups.Count(g => !readyIds.Contains(g.Key) && g.Any(r => r.state == "upload_review_required"));
                 var dismissedCount = groups.Count(g => !readyIds.Contains(g.Key) && g.Any(r => r.state == "dismissed"));
                 var otherSkippedCount = groups.Count - readyGroups.Count - reviewRequiredCount - dismissedCount;
+                var notSelectedCount = readyGroups.Count - selectedGroups.Count;
 
-                // Only block when newer .kaihenfactory history invalidates a loaded cau_registered row;
+                // Only block when newer .kaihenfactory history invalidates a selected cau_registered row;
                 // unrelated draft requests or events trigger direct asset invariant validation + Console warning.
                 var historyChanged = false;
                 foreach (var name in new[] { "requests", "results", "events" }) {
@@ -553,20 +578,20 @@ namespace KaihenFactory {
                         }
                         if (hr == null)
                             throw new InvalidOperationException("History has changed. Refresh the KaihenFactory catalog first.");
-                        var affectsReady =
-                            (name == "results" && (readyIds.Contains(fileId) || (!string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id)))) ||
-                            (name == "requests" && ((!string.IsNullOrEmpty(hr.supersedes_selection_id) && readyIds.Contains(hr.supersedes_selection_id)) ||
-                                                    (!string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id)))) ||
-                            (name == "events" && !string.IsNullOrEmpty(hr.selection_id) && readyIds.Contains(hr.selection_id));
-                        if (affectsReady)
-                            throw new InvalidOperationException("History changed for a pending CAU avatar. Refresh the KaihenFactory catalog first.");
+                        var affectsSelected =
+                            (name == "results" && (selectedSet.Contains(fileId) || (!string.IsNullOrEmpty(hr.selection_id) && selectedSet.Contains(hr.selection_id)))) ||
+                            (name == "requests" && ((!string.IsNullOrEmpty(hr.supersedes_selection_id) && selectedSet.Contains(hr.supersedes_selection_id)) ||
+                                                    (!string.IsNullOrEmpty(hr.selection_id) && selectedSet.Contains(hr.selection_id)))) ||
+                            (name == "events" && !string.IsNullOrEmpty(hr.selection_id) && selectedSet.Contains(hr.selection_id));
+                        if (affectsSelected)
+                            throw new InvalidOperationException("History changed for a selected pending CAU avatar. Refresh the KaihenFactory catalog first.");
                     }
                 }
 
                 var loadedSettings = new List<AvatarUploadSetting>();
                 var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var readyLabels = new List<string>();
-                foreach (var group in readyGroups) {
+                foreach (var group in selectedGroups) {
                     var row = group.First();
                     if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
                         row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
@@ -585,20 +610,19 @@ namespace KaihenFactory {
                         loadedSettings.Add(setting);
                         var displayName = !string.IsNullOrWhiteSpace(setting.avatarName)
                             ? setting.avatarName
-                            : (!string.IsNullOrWhiteSpace(row.avatar_name) ? row.avatar_name : row.selection_id);
-                        readyLabels.Add($"{displayName} ({row.selection_id.Substring(0, 8)})");
+                            : (!string.IsNullOrWhiteSpace(row.avatar_name) ? row.avatar_name : "名称未設定アバター");
+                        var platformLabel = string.Join("/", group
+                            .Select(r => string.IsNullOrEmpty(r.platform) ? "windows" : r.platform.ToUpperInvariant())
+                            .Distinct().OrderBy(p => p, StringComparer.Ordinal));
+                        readyLabels.Add($"{displayName} [{platformLabel}]");
                     }
                 }
 
-                if (loadedSettings.Count == 0) {
-                    Selection.objects = Array.Empty<UnityEngine.Object>();
-                    var extraHint = historyChanged ? " History has changed since the last sync; refresh the KaihenFactory catalog first." : "";
-                    EditorUtility.DisplayDialog("KaihenFactory", "No pending CAU settings in the last synchronized catalog." + extraHint, "OK");
-                    return;
-                }
+                if (loadedSettings.Count == 0 || loadedSettings.Count != selectedIds.Count)
+                    throw new InvalidOperationException("選択した送信対象がCAU準備完了ではありません。再同期して選び直してください。");
 
                 if (historyChanged) {
-                    Debug.LogWarning("KaihenFactory: .kaihenfactory history changed after catalog sync (unrelated drafts/events). Verified all loaded cau_registered asset GUID/SHA invariants; refresh catalog when convenient.");
+                    Debug.LogWarning("KaihenFactory: .kaihenfactory history changed after catalog sync (unrelated drafts/events). Verified all selected cau_registered asset GUID/SHA invariants; refresh catalog when convenient.");
                 }
 
                 var settingDiskDir = Path.Combine(root, SettingDirectory);
@@ -612,8 +636,8 @@ namespace KaihenFactory {
                 Selection.objects = loadedSettings.Cast<UnityEngine.Object>().ToArray();
 
                 Debug.Log(
-                    $"KaihenFactory: Loaded {loadedSettings.Count} cau_registered setting(s) into Continuous Avatar Uploader: " +
-                    $"{string.Join(", ", readyLabels)}. Skipped from CAU: upload_review_required={reviewRequiredCount}, " +
+                    $"KaihenFactory: Loaded {loadedSettings.Count} selected cau_registered setting(s) into Continuous Avatar Uploader: " +
+                    $"{string.Join(", ", readyLabels)}. Skipped from CAU: not_selected={notSelectedCount}, upload_review_required={reviewRequiredCount}, " +
                     $"dismissed={dismissedCount}, other={otherSkippedCount} " +
                     $"(unloaded .asset files kept in {SettingDirectory}: {unloadedAssetCount}). " +
                     "Verify appearance/VRCSDK settings, then click 'Start Upload' in CAU manually.");
@@ -2179,6 +2203,11 @@ namespace KaihenFactory {
             if (!hasConverter) {
                 warnings.Add("Mobile build selected without VQT AvatarConverterSettings; verify shaders/Quest limits in Unity.");
             }
+        }
+
+        static string BytesSha256(byte[] bytes) {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
         static string FileSha256(string path) {
