@@ -2563,7 +2563,134 @@ def _folder_has_unitypackage(folder):
     return False
 
 
-def build_download_queue(booth, catalog, metadata=None):
+BOOTH_ITEM_URL_RE = re.compile(r"^https://booth\.pm/(?:ja|en)/items/([0-9]+)/?$")
+
+
+def parse_booth_item_url(url):
+    """Validate a BOOTH item URL without touching the network and return (product_id, canonical_url)."""
+    if not isinstance(url, str):
+        raise ValueError("BOOTHの商品URLではありません。https://booth.pm/ja/items/<数字> の形式で入力してください。 次の操作: ブラウザのBOOTH商品ページのURLをコピーして入力し直してください。")
+    cleaned = url.strip()
+    match = BOOTH_ITEM_URL_RE.fullmatch(cleaned)
+    if not match:
+        raise ValueError("BOOTHの商品URLではありません。https://booth.pm/ja/items/<数字> の形式で入力してください。 次の操作: ブラウザのBOOTH商品ページのURLをコピーして入力し直してください。")
+    product_id = match.group(1)
+    return product_id, f"https://booth.pm/ja/items/{product_id}"
+
+
+def _download_reservation_progress(product_id, metadata, booth):
+    """Reconcile a reserved download against local BOOTH files only (no network, no subprocess)."""
+    folders = []
+    for folder_name, rec in sorted((metadata or {}).items()):
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("product_id") or "") == str(product_id):
+            folders.append(booth / folder_name)
+    if any(no_links(folder) and folder.is_dir() and _folder_has_unitypackage(folder) for folder in folders):
+        return {
+            "state": "downloaded",
+            "reason": "BOOTH保存先にダウンロード済みです。",
+            "next_action": "「再同期」を押すと衣装として一覧へ反映されます。",
+        }
+    if any(folder.is_dir() for folder in folders):
+        return {
+            "state": "needs_repair",
+            "reason": "フォルダはありますが .unitypackage が見つかりません。",
+            "next_action": "公式BOOTH Library Managerで再ダウンロードするか、.unitypackage を配置して「再同期」を押してください。",
+        }
+    return {
+        "state": "waiting_for_download",
+        "reason": "BOOTH保存先にまだダウンロードされていません。",
+        "next_action": "公式BOOTH Library Managerで商品をダウンロードし、BOOTH保存先へ保存したあと「再同期」を押してください。",
+    }
+
+
+def _normalize_reserved_downloads(booth, raw_reserved, metadata=None):
+    import datetime as dt
+
+    meta = booth_metadata() if metadata is None else metadata
+    by_pid = {}
+    now_iso = dt.datetime.now(dt.UTC).isoformat()
+    for row in raw_reserved or ():
+        if not isinstance(row, dict):
+            continue
+        pid = str(row.get("product_id") or "")
+        if not re.fullmatch(r"[0-9]+", pid):
+            continue
+        url = row.get("booth_url")
+        try:
+            parsed_pid, canonical = parse_booth_item_url(url)
+        except ValueError:
+            canonical, parsed_pid = f"https://booth.pm/ja/items/{pid}", pid
+        progress = _download_reservation_progress(pid, meta, booth)
+        previous = by_pid.get(pid, {})
+        title = row.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = previous.get("title") if isinstance(previous.get("title"), str) else ""
+        reserved_at = row.get("reserved_at_utc")
+        if not isinstance(reserved_at, str) or not reserved_at.strip():
+            reserved_at = previous.get("reserved_at_utc") if isinstance(previous.get("reserved_at_utc"), str) else now_iso
+        by_pid[pid] = {
+            "product_id": pid,
+            "title": title or pid,
+            "booth_url": canonical,
+            "reserved_at_utc": reserved_at,
+            **progress,
+        }
+    return sorted(by_pid.values(), key=lambda item: int(item["product_id"]))
+
+
+def _reserved_summary(reserved):
+    return {
+        "reserved_downloads_total": len(reserved),
+        "reserved_downloads_waiting": sum(1 for item in reserved if item.get("state") == "waiting_for_download"),
+        "reserved_downloads_needs_repair": sum(1 for item in reserved if item.get("state") == "needs_repair"),
+        "reserved_downloads_downloaded": sum(1 for item in reserved if item.get("state") == "downloaded"),
+    }
+
+
+def reserve_download(booth, data, url, title=None, metadata=None):
+    """Reserve a BOOTH download inside the existing download-queue.json ledger.
+
+    This only updates local JSON and inspects local BOOTH folders. It never opens a
+    browser, calls a network API, or launches BOOTH Library Manager.
+    """
+    import datetime as dt
+
+    product_id, canonical = parse_booth_item_url(url)
+    queue_path = safe(data, "download-queue.json")
+    existing = {}
+    if queue_path.is_file():
+        try:
+            loaded = json.loads(queue_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            existing = {}
+    meta = booth_metadata() if metadata is None else metadata
+    reserved = [row for row in (existing.get("reserved_downloads") or ()) if isinstance(row, dict)]
+    existing_titles = {str(row.get("product_id") or ""): row.get("title") for row in reserved}
+    cleaned_title = title.strip() if isinstance(title, str) and title.strip() else existing_titles.get(product_id)
+    if not isinstance(cleaned_title, str) or not cleaned_title.strip():
+        cleaned_title = f"BOOTH商品 {product_id}"
+    reserved.append({
+        "product_id": product_id,
+        "title": cleaned_title,
+        "booth_url": canonical,
+        "reserved_at_utc": dt.datetime.now(dt.UTC).isoformat(),
+    })
+    normalized = _normalize_reserved_downloads(booth, reserved, meta)
+    existing["schema_version"] = existing.get("schema_version") if isinstance(existing.get("schema_version"), int) else 1
+    existing["reserved_downloads"] = normalized
+    summary = existing.get("summary") if isinstance(existing.get("summary"), dict) else {}
+    summary.update(_reserved_summary(normalized))
+    existing["summary"] = summary
+    write_atomic(queue_path, json.dumps(existing, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8"))
+    entry = next(item for item in normalized if item["product_id"] == product_id)
+    return {"ok": True, "entry": entry, "queue": existing}
+
+
+def build_download_queue(booth, catalog, metadata=None, reserved_downloads=None):
     """Build zero-token download queue from BOOTH Library Manager + catalog."""
     import datetime as dt
 
@@ -2644,25 +2771,36 @@ def build_download_queue(booth, catalog, metadata=None):
 
     three_d_count = sum(1 for item in unfetched_registered if _is_3d_category(item["category"]))
     outfit_count = sum(1 for item in unfetched_registered if _is_outfit_category(item["category"]))
+    reserved = _normalize_reserved_downloads(booth, reserved_downloads, meta)
     return {
         "schema_version": 1,
         "unfetched_registered": unfetched_registered,
         "free_candidates": free_candidates,
         "mochifitter_recommended": mochifitter_recommended,
+        "reserved_downloads": reserved,
         "summary": {
             "unfetched_registered_total": len(unfetched_registered),
             "unfetched_registered_3d": three_d_count,
             "unfetched_registered_outfit": outfit_count,
             "free_candidates_total": len(free_candidates),
             "mochifitter_recommended_total": len(mochifitter_recommended),
+            **_reserved_summary(reserved),
             "generated_at_utc": dt.datetime.now(dt.UTC).isoformat(),
         },
     }
 
 
 def write_download_queue(booth, data, catalog, metadata=None):
-    queue = build_download_queue(booth, catalog, metadata=metadata)
     queue_path = safe(data, "download-queue.json")
+    reserved = []
+    if queue_path.is_file():
+        try:
+            existing = json.loads(queue_path.read_text(encoding="utf-8-sig"))
+            if isinstance(existing, dict) and isinstance(existing.get("reserved_downloads"), list):
+                reserved = existing["reserved_downloads"]
+        except (OSError, ValueError):
+            reserved = []
+    queue = build_download_queue(booth, catalog, metadata=metadata, reserved_downloads=reserved)
     write_atomic(
         queue_path,
         json.dumps(queue, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8"),
@@ -3145,8 +3283,9 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.mart_free_candidates
                     order by discovery_priority, matched_count desc, like_count desc, product_id asc
                     limit 120"""),
-                ("update_targets", """select selection_id, avatar_product_key, avatar_name, platforms
-                    from main.mart_update_targets where pending_updates = 0
+                ("update_targets", """select selection_id, avatar_product_key, avatar_name,
+                    platforms, blueprint_id, pending_updates
+                    from main.mart_update_targets
                     order by saved_at_ns desc nulls last, selection_id"""),
                 ("uploads", "select * from main.mart_uploads order by selection_id, platform"),
                 ("proposals", "select * from main.mart_proposals order by (decision = 'proposed') desc, proposal_score desc, selection_id"),

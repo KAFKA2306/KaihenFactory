@@ -1438,6 +1438,148 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
             self.assertEqual(summary["mochifitter_recommended_total"], 1)
             self.assertTrue(summary["generated_at_utc"])
 
+    def test_parse_booth_item_url_valid_and_invalid(self):
+        self.assertEqual(
+            kaihen.parse_booth_item_url("  https://booth.pm/ja/items/12345/  "),
+            ("12345", "https://booth.pm/ja/items/12345"),
+        )
+        self.assertEqual(
+            kaihen.parse_booth_item_url("https://booth.pm/en/items/0099"),
+            ("0099", "https://booth.pm/ja/items/0099"),
+        )
+        for bad in (
+            None,
+            12345,
+            "",
+            "12345",
+            "http://booth.pm/ja/items/12345",
+            "https://booth.pm/ja/items/",
+            "https://booth.pm/ja/items/abc",
+            "https://booth.pm/ja/items/123/extra",
+            "https://booth.pm/ja/items/123?x=1",
+            "https://booth.pm/fr/items/123",
+            "https://evil.example/ja/items/123",
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                kaihen.parse_booth_item_url(bad)
+            self.assertIn("BOOTHの商品URLではありません", str(ctx.exception))
+            self.assertIn("次の操作", str(ctx.exception))
+
+    def test_reserve_download_reuses_existing_queue_and_reconciles_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            data = root / "unity" / "Library" / "KaihenFactory"
+            (booth / "b100").mkdir(parents=True)
+            (booth / "b100" / "outfit.unitypackage").write_bytes(b"pkg")
+            (booth / "b200").mkdir(parents=True)
+            (booth / "b200" / "README.txt").write_text("docs", encoding="utf-8")
+            data.mkdir(parents=True)
+            metadata = {
+                "b100": {"product_id": "100", "name": "Fetched Outfit", "product_type": "3D衣装"},
+                "b200": {"product_id": "200", "name": "Pending Hair", "product_type": "3D髪型"},
+                "b300": {"product_id": "300", "name": "Missing Outfit", "product_type": "3D衣装"},
+            }
+            queue_path = data / "download-queue.json"
+            existing = {
+                "schema_version": 1,
+                "unfetched_registered": [
+                    {"product_id": "777", "name": "Keep Me", "booth_url": "https://booth.pm/ja/items/777", "reason": "not_in_booth_dir"}
+                ],
+                "free_candidates": [{"product_id": "888"}],
+                "summary": {"unfetched_registered_total": 1, "custom_field": "keep"},
+            }
+            queue_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+
+            result = kaihen.reserve_download(
+                booth,
+                data,
+                " https://booth.pm/en/items/100/ ",
+                title="  Dress 100  ",
+                metadata=metadata,
+            )
+            self.assertTrue(result["ok"])
+            entry = result["entry"]
+            self.assertEqual(entry["product_id"], "100")
+            self.assertEqual(entry["title"], "Dress 100")
+            self.assertEqual(entry["booth_url"], "https://booth.pm/ja/items/100")
+            self.assertEqual(entry["state"], "downloaded")
+            self.assertIn("ダウンロード済み", entry["reason"])
+            self.assertIn("再同期", entry["next_action"])
+            self.assertTrue(entry["reserved_at_utc"])
+
+            loaded = json.loads(queue_path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["unfetched_registered"][0]["name"], "Keep Me")
+            self.assertEqual(loaded["free_candidates"][0]["product_id"], "888")
+            self.assertEqual(loaded["summary"]["unfetched_registered_total"], 1)
+            self.assertEqual(loaded["summary"]["custom_field"], "keep")
+            self.assertEqual(loaded["summary"]["reserved_downloads_total"], 1)
+            self.assertEqual(loaded["summary"]["reserved_downloads_waiting"], 0)
+            self.assertEqual(loaded["summary"]["reserved_downloads_needs_repair"], 0)
+            self.assertEqual(loaded["summary"]["reserved_downloads_downloaded"], 1)
+
+            pending = kaihen.reserve_download(booth, data, "https://booth.pm/ja/items/200", metadata=metadata)
+            self.assertEqual(pending["entry"]["state"], "needs_repair")
+            self.assertEqual(pending["entry"]["title"], "BOOTH商品 200")
+            self.assertIn(".unitypackage", pending["entry"]["reason"])
+            waiting = kaihen.reserve_download(booth, data, "https://booth.pm/ja/items/300", title="Outfit 300", metadata=metadata)
+            self.assertEqual(waiting["entry"]["state"], "waiting_for_download")
+            self.assertIn("まだダウンロード", waiting["entry"]["reason"])
+
+            # Re-reserving preserves the previous title when omitted and never duplicates rows.
+            again = kaihen.reserve_download(booth, data, "https://booth.pm/en/items/100/", metadata=metadata)
+            self.assertEqual(again["entry"]["title"], "Dress 100")
+            loaded = json.loads(queue_path.read_text(encoding="utf-8"))
+            reserved = loaded["reserved_downloads"]
+            self.assertEqual([row["product_id"] for row in reserved], ["100", "200", "300"])
+            self.assertEqual(
+                [(row["product_id"], row["state"]) for row in reserved],
+                [("100", "downloaded"), ("200", "needs_repair"), ("300", "waiting_for_download")],
+            )
+            self.assertEqual(loaded["summary"]["reserved_downloads_total"], 3)
+            self.assertEqual(loaded["summary"]["reserved_downloads_waiting"], 1)
+            self.assertEqual(loaded["summary"]["reserved_downloads_needs_repair"], 1)
+            self.assertEqual(loaded["summary"]["reserved_downloads_downloaded"], 1)
+
+            # Sync queue rebuild preserves reservations and keeps the stored unfetched data fresh.
+            rebuilt = kaihen.write_download_queue(booth, data, {}, metadata=metadata)
+            self.assertEqual([row["product_id"] for row in rebuilt["reserved_downloads"]], ["100", "200", "300"])
+            self.assertEqual([row["product_id"] for row in rebuilt["unfetched_registered"]], ["300", "200"])
+
+            # Invalid URL is rejected without touching the existing queue file.
+            before = queue_path.read_bytes()
+            with self.assertRaises(ValueError):
+                kaihen.reserve_download(booth, data, "https://example.com/ja/items/1", metadata=metadata)
+            self.assertEqual(queue_path.read_bytes(), before)
+
+    def test_reserve_download_never_touches_network_browser_or_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            data = root / "unity" / "Library" / "KaihenFactory"
+            booth.mkdir(parents=True)
+            data.mkdir(parents=True)
+            metadata = {"b500": {"product_id": "500", "name": "Local Only", "product_type": "3D衣装"}}
+            forbidden = AssertionError("reserve_download must stay local and never access network/browser/subprocess")
+            with (
+                mock.patch("urllib.request.urlopen", side_effect=forbidden),
+                mock.patch("http.client.HTTPConnection.request", side_effect=forbidden),
+                mock.patch("socket.create_connection", side_effect=forbidden),
+                mock.patch("subprocess.Popen", side_effect=forbidden),
+                mock.patch("subprocess.run", side_effect=forbidden),
+                mock.patch("webbrowser.open", side_effect=forbidden),
+            ):
+                result = kaihen.reserve_download(
+                    booth,
+                    data,
+                    "https://booth.pm/ja/items/500",
+                    title="Local Only",
+                    metadata=metadata,
+                )
+                self.assertEqual(result["entry"]["state"], "waiting_for_download")
+                self.assertEqual(kaihen.parse_booth_item_url("https://booth.pm/ja/items/500")[0], "500")
+            self.assertEqual([p.name for p in data.iterdir()], ["download-queue.json"])
+
     def test_background_sync_busy_noop_on_unity_lockfile(self):
         from io import StringIO
 
