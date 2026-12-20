@@ -5591,7 +5591,7 @@ pub fn run_create_avatar(
     }
 
     if changed {
-        println!("Unity: Tools > KaihenFactory > Select pending CAU settings");
+        println!("Unity: GUIで送信するコーデを選択し「Unity (CAU) を開く」から確認してください");
     }
     if !changed && !failed {
         println!("noop");

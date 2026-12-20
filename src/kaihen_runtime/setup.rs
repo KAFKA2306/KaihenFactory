@@ -1218,11 +1218,215 @@ pub fn has_complete_previews(unity: &Path, result: &Value) -> bool {
         .all(|p| safe_rel(unity, &p).is_ok_and(|path| path.is_file()))
 }
 
+pub const REVIEW_SELECTION_MANIFEST: &str = "review-selection.json";
+const REVIEW_SETTING_DIRECTORY: &str = "Assets/Uploader/KaihenFactory";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewTarget {
+    pub selection_id: String,
+    pub upload_setting_id: String,
+    pub output_prefab_guid: String,
+    pub avatar_name: String,
+    pub visibility: String,
+    pub platforms: Vec<String>,
+}
+
+pub fn parse_open_review_selection_args(args: &[String]) -> Result<Vec<String>, String> {
+    if args.first().map(String::as_str) != Some("open-review") {
+        return Err("Usage: kaihenfactory --task open-review --selection-id <id> [--selection-id <id> ...]".into());
+    }
+    let mut selection_ids = Vec::new();
+    let mut idx = 1;
+    while idx < args.len() {
+        let token = &args[idx];
+        if token == "--selection-id" {
+            if idx + 1 >= args.len() {
+                return Err("Usage: kaihenfactory --task open-review --selection-id <id> [--selection-id <id> ...]".into());
+            }
+            selection_ids.push(validate_uuid_str(&args[idx + 1])?);
+            idx += 2;
+        } else if let Some(rest) = token.strip_prefix("--selection-id=") {
+            selection_ids.push(validate_uuid_str(rest)?);
+            idx += 1;
+        } else {
+            return Err("Usage: kaihenfactory --task open-review --selection-id <id> [--selection-id <id> ...]".into());
+        }
+    }
+    Ok(selection_ids)
+}
+
+// Resolve an explicit review selection against the published catalog. This is
+// deliberately fail-closed: an empty, duplicate, missing, or non-CAU-ready
+// selection never falls back to "all pending uploads".
+pub fn resolve_review_selection_from_uploads(
+    uploads: &[Value],
+    selection_ids: &[String],
+) -> Result<Vec<ReviewTarget>, String> {
+    if selection_ids.is_empty() {
+        return Err(
+            "送信対象が選択されていません。GUIで送信するコーデを1件以上選んでください。"
+                .into(),
+        );
+    }
+    let mut requested = Vec::with_capacity(selection_ids.len());
+    let mut seen = BTreeSet::new();
+    for raw in selection_ids {
+        let id = validate_uuid_str(raw)?;
+        if !seen.insert(id.clone()) {
+            return Err(
+                "送信対象に同じコーデが重複しています。GUIで選び直してください。".into(),
+            );
+        }
+        requested.push(id);
+    }
+    let mut groups: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for row in uploads {
+        let Some(id) = row
+            .get("selection_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        groups.entry(id.to_owned()).or_default().push(row);
+    }
+    let mut targets = Vec::with_capacity(requested.len());
+    for id in requested {
+        let rows = groups.get(&id).ok_or_else(|| {
+            "選択したコーデがカタログに見つかりません。再同期して選び直してください。"
+                .to_owned()
+        })?;
+        if rows.is_empty() {
+            return Err(
+                "選択したコーデがカタログに見つかりません。再同期して選び直してください。"
+                    .into(),
+            );
+        }
+        if rows
+            .iter()
+            .any(|row| row.get("state").and_then(Value::as_str) != Some("cau_registered"))
+        {
+            return Err(
+                "選択したコーデは送信対象ではなくなりました（取消・除外・上書き済み）。再同期して選び直してください。"
+                    .into(),
+            );
+        }
+        let setting_path = format!("{REVIEW_SETTING_DIRECTORY}/{id}.asset");
+        let mut output_guid: Option<String> = None;
+        let mut platforms = BTreeSet::new();
+        let mut visibility: Option<String> = None;
+        let mut avatar_name: Option<String> = None;
+        for row in rows {
+            if row.get("upload_setting_id").and_then(Value::as_str) != Some(setting_path.as_str()) {
+                return Err(
+                    "選択したコーデのCAU設定が一致しません。再同期して選び直してください。"
+                        .into(),
+                );
+            }
+            let guid = row
+                .get("output_prefab_guid")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if guid.is_empty() {
+                return Err(
+                    "選択したコーデの出力Prefabがありません。再作成してから選び直してください。"
+                        .into(),
+                );
+            }
+            if let Some(previous) = &output_guid {
+                if previous != guid {
+                    return Err(
+                        "選択したコーデの出力が複数あります。再同期して選び直してください。".into(),
+                    );
+                }
+            } else {
+                output_guid = Some(guid.to_owned());
+            }
+            let platform = row
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("windows")
+                .trim();
+            if !platform.is_empty() {
+                platforms.insert(platform.to_owned());
+            }
+            let vis = row
+                .get("visibility")
+                .and_then(Value::as_str)
+                .unwrap_or("private")
+                .trim();
+            if !vis.is_empty() {
+                visibility = Some(vis.to_owned());
+            }
+            if let Some(name) = row
+                .get("avatar_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                avatar_name = Some(name.to_owned());
+            }
+        }
+        targets.push(ReviewTarget {
+            selection_id: id.clone(),
+            upload_setting_id: setting_path,
+            output_prefab_guid: output_guid.unwrap_or_default(),
+            avatar_name: avatar_name.unwrap_or_else(|| "名称未設定アバター".into()),
+            visibility: visibility.unwrap_or_else(|| "private".into()),
+            platforms: platforms.into_iter().collect(),
+        });
+    }
+    Ok(targets)
+}
+
+pub fn resolve_review_selection(
+    catalog: &Value,
+    selection_ids: &[String],
+) -> Result<Vec<ReviewTarget>, String> {
+    let uploads = catalog
+        .get("uploads")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "カタログのアップロード情報を読み込めません。再同期してください。".to_owned())?;
+    resolve_review_selection_from_uploads(uploads, selection_ids)
+}
+
+pub fn review_selection_manifest(
+    catalog_bytes: &[u8],
+    targets: &[ReviewTarget],
+) -> Result<Vec<u8>, String> {
+    if targets.is_empty() {
+        return Err("送信対象が選択されていません。".into());
+    }
+    let selection_ids: Vec<&str> = targets.iter().map(|t| t.selection_id.as_str()).collect();
+    let manifest_targets: Vec<Value> = targets
+        .iter()
+        .map(|target| {
+            json!({
+                "selection_id": target.selection_id,
+                "upload_setting_id": target.upload_setting_id,
+                "output_prefab_guid": target.output_prefab_guid,
+                "avatar_name": target.avatar_name,
+                "visibility": target.visibility,
+                "platforms": target.platforms,
+            })
+        })
+        .collect();
+    let manifest = json!({
+        "schema_version": 1,
+        "catalog_sha256": sha256_hex(catalog_bytes),
+        "selection_ids": selection_ids,
+        "targets": manifest_targets,
+    });
+    serde_json::to_vec(&manifest).map_err(|e| format!("JSON serialization error: {e}"))
+}
+
 pub fn open_review(
     root: &Path,
     unity: &Path,
     data: &Path,
     explicit: bool,
+    selection_ids: &[String],
 ) -> Result<&'static str, String> {
     let catalog_path = safe_rel(data, "catalog.json")?;
     if !catalog_path.is_file() {
@@ -1231,24 +1435,25 @@ pub fn open_review(
         }
         return Ok("no_pending");
     }
-    let catalog = read_json(&catalog_path)?;
-    let mut pending = BTreeSet::new();
-    if let Some(uploads) = catalog.get("uploads").and_then(Value::as_array) {
-        for row in uploads {
-            if row.get("state").and_then(Value::as_str) == Some("cau_registered") {
-                if let Some(id) = row.get("selection_id").and_then(Value::as_str) {
-                    pending.insert(validate_uuid_str(id)?);
-                }
+    let catalog_bytes = fs::read(&catalog_path)
+        .map_err(|e| format!("Failed to read catalog {}: {e}", catalog_path.display()))?;
+    let catalog: Value = serde_json::from_slice(&catalog_bytes)
+        .map_err(|e| format!("Invalid JSON in {}: {e}", catalog_path.display()))?;
+    let targets = match resolve_review_selection(&catalog, selection_ids) {
+        Ok(targets) => targets,
+        Err(message) => {
+            if explicit {
+                println!("KAIHEN_REVIEW_NOTICE: {message}");
             }
+            return Ok(if selection_ids.is_empty() {
+                "no_selection"
+            } else {
+                "stale_selection"
+            });
         }
-    }
-    if pending.is_empty() {
-        if explicit {
-            println!("KAIHEN_REVIEW_NOTICE: CAU準備完了のアバターがありません。先に「4アングル試着を作成」と「外観OK（CAU準備完了へ）」を完了してください。");
-        }
-        return Ok("no_pending");
-    }
-    for selection_id in &pending {
+    };
+    for target in &targets {
+        let selection_id = &target.selection_id;
         let path = safe_rel(unity, &format!(".kaihenfactory/results/{selection_id}.json"))?;
         let result = if path.is_file() {
             read_json(&path)?
@@ -1256,22 +1461,41 @@ pub fn open_review(
             json!({})
         };
         if result.get("selection_id").and_then(Value::as_str) != Some(selection_id.as_str())
+            || result
+                .get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|state| state != "cau_registered")
+            || result
+                .get("output_prefab_guid")
+                .and_then(Value::as_str)
+                .filter(|guid| !guid.is_empty())
+                .is_some_and(|guid| guid != target.output_prefab_guid)
+            || result
+                .get("upload_setting_id")
+                .and_then(Value::as_str)
+                .filter(|setting| !setting.is_empty())
+                .is_some_and(|setting| setting != target.upload_setting_id)
             || !has_complete_previews(unity, &result)
         {
-            println!("KAIHEN_REVIEW_NOTICE: 試着画像がそろっていないアバターがあります。「再同期」でCAU準備完了一覧を更新してください。");
-            return Ok("no_pending");
+            println!("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」でCAU準備完了一覧を更新してから選び直してください。");
+            return Ok("stale_selection");
         }
     }
     if unity_project_is_open(unity) {
-        println!("KAIHEN_REVIEW_NOTICE: Unity is already open. Select pending CAU settings in that Editor.");
+        println!("KAIHEN_REVIEW_NOTICE: Unity is already open. Close it and retry from the GUI so only the selected outfit is confirmed.");
         return Ok("already_open");
     }
+    let manifest_bytes = review_selection_manifest(&catalog_bytes, &targets)?;
+    let manifest_path = safe_rel(data, REVIEW_SELECTION_MANIFEST)?;
+    write_atomic(&manifest_path, &manifest_bytes)?;
     let ed = editor(root, unity)?;
     let mut cmd = Command::new(&ed);
     cmd.arg("-projectPath")
         .arg(unity)
         .arg("-executeMethod")
         .arg("KaihenFactory.Batch.OpenReview")
+        .arg("-kaihenReviewSelection")
+        .arg(&manifest_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

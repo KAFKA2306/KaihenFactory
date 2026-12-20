@@ -16,7 +16,7 @@ use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
 use public_sources::PublicInputs;
 use setup::{
     deploy, install_background_sync_task, install_vrc_get_via_winget, open_review,
-    run_check_setup, run_check_setup_preinit,
+    parse_open_review_selection_args, run_check_setup, run_check_setup_preinit,
 };
 use std::fs;
 use std::path::Path;
@@ -35,7 +35,7 @@ fn print_help() {
          \x20 propose                         Generate deterministic outfit proposals from owned assets & history\n\
          \x20 propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n\
          \x20 create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n\
-         \x20 open-review                     Open Unity Editor to review and upload CAU-ready avatars\n\
+         \x20 open-review --selection-id <id> [--selection-id <id> ...]  Open Unity Editor for the explicitly selected CAU-ready avatar(s)\n\
          \x20 cancel-avatar-request <id>      Cancel an unstarted avatar request\n\
          \x20 archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n\
          \x20 dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n\
@@ -92,9 +92,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     }
 
     if cmd == "open-review" {
-        if args != ["open-review"] {
-            return Err(Err("Usage: kaihenfactory --task open-review".into()));
-        }
+        let selection_ids = parse_open_review_selection_args(&args).map_err(Err)?;
         let paths = resolve_paths(root, false).map_err(Err)?;
         let data = safe_rel(&paths.unity, "Library/KaihenFactory").map_err(Err)?;
         fs::create_dir_all(&data).map_err(|e| Err(e.to_string()))?;
@@ -103,7 +101,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             Ok(wb) => Ok(wb),
             Err(e) => Err(e),
         })?;
-        let outcome = open_review(root, &paths.unity, &data, true).map_err(Err)?;
+        let outcome = open_review(root, &paths.unity, &data, true, &selection_ids).map_err(Err)?;
         return Ok(if matches!(outcome, "launched" | "already_open") {
             0
         } else {
@@ -325,7 +323,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     }
 
     if should_open_review_after_create(review, ok, mutated) {
-        if let Err(exc) = open_review(root, &paths.unity, &data, false) {
+        if let Err(exc) = open_review(root, &paths.unity, &data, false, &selection_ids) {
             println!(
                 "KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. {exc}"
             );
@@ -1006,6 +1004,148 @@ mod tests {
         assert!(!requests.iter().any(|r| {
             r["decision"] == "cancelled" && r["supersedes_selection_id"] == generated_id.as_str()
         }));
+    }
+
+    #[test]
+    fn open_review_selection_is_explicit_fail_closed_and_preserves_existing_files() {
+        let new_id = "11111111-1111-4111-8111-111111111111".to_owned();
+        let old1 = "22222222-2222-4222-8222-222222222222".to_owned();
+        let old2 = "33333333-3333-4333-8333-333333333333".to_owned();
+        let upload_row = |id: &str, state: &str, guid: &str| {
+            json!({
+                "selection_id": id,
+                "state": state,
+                "platform": "windows",
+                "avatar_name": format!("Avatar {id}"),
+                "visibility": "private",
+                "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{id}.asset"),
+                "output_prefab_guid": guid,
+            })
+        };
+        let catalog = json!({
+            "schema_version": 1,
+            "uploads": [
+                upload_row(&new_id, "cau_registered", &"a".repeat(32)),
+                upload_row(&old1, "cau_registered", &"b".repeat(32)),
+                upload_row(&old2, "cau_registered", &"c".repeat(32)),
+            ]
+        });
+
+        // Single selection -> only the chosen one reaches the Unity/CAU manifest.
+        let one = setup::resolve_review_selection(&catalog, &[new_id.clone()]).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].selection_id, new_id);
+        assert_eq!(one[0].upload_setting_id, format!("Assets/Uploader/KaihenFactory/{new_id}.asset"));
+        assert_eq!(one[0].output_prefab_guid, "a".repeat(32));
+        let raw = serde_json::to_vec(&catalog).unwrap();
+        let manifest_val: Value =
+            serde_json::from_slice(&setup::review_selection_manifest(&raw, &one).unwrap()).unwrap();
+        assert_eq!(manifest_val["schema_version"], json!(1));
+        assert_eq!(manifest_val["catalog_sha256"], json!(sha256_hex(&raw)));
+        assert_eq!(manifest_val["selection_ids"], json!([new_id.clone()]));
+        assert_eq!(manifest_val["targets"].as_array().unwrap().len(), 1);
+
+        // Explicit two selection -> exactly those two, never the third pending one.
+        let two = setup::resolve_review_selection(&catalog, &[new_id.clone(), old1.clone()]).unwrap();
+        assert_eq!(
+            two.iter().map(|t| t.selection_id.as_str()).collect::<Vec<_>>(),
+            vec![new_id.as_str(), old1.as_str()]
+        );
+
+        // Empty, duplicate, malformed, missing, or non-ready selections fail closed.
+        assert!(setup::resolve_review_selection(&catalog, &[]).is_err());
+        assert!(setup::resolve_review_selection(&catalog, &[new_id.clone(), new_id.clone()]).is_err());
+        assert!(setup::resolve_review_selection(&catalog, &["not-a-uuid".into()]).is_err());
+        assert!(setup::resolve_review_selection(
+            &catalog,
+            &["44444444-4444-4444-8444-444444444444".into()]
+        )
+        .is_err());
+        for state in ["dismissed", "cancelled", "upload_review_required", "upload_confirmed_cau"] {
+            let changed = json!({"uploads": [upload_row(&new_id, state, &"a".repeat(32))]});
+            assert!(
+                setup::resolve_review_selection(&changed, &[new_id.clone()]).is_err(),
+                "state {state} must fail closed"
+            );
+        }
+        // Partially uploaded multi-platform setting is not silently auto-selected.
+        let partial = json!({"uploads": [
+            upload_row(&new_id, "cau_registered", &"a".repeat(32)),
+            {"selection_id": new_id.clone(), "state": "upload_confirmed_cau", "platform": "quest",
+             "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{new_id}.asset"),
+             "output_prefab_guid": "a".repeat(32)},
+        ]});
+        assert!(setup::resolve_review_selection(&partial, &[new_id.clone()]).is_err());
+
+        // CLI args: repeated --selection-id is explicit; absent means empty selection (fail closed).
+        assert_eq!(
+            setup::parse_open_review_selection_args(&["open-review".into()]).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            setup::parse_open_review_selection_args(&[
+                "open-review".into(),
+                "--selection-id".into(),
+                new_id.clone(),
+                format!("--selection-id={old1}"),
+            ])
+            .unwrap(),
+            vec![new_id.clone(), old1.clone()]
+        );
+        assert!(setup::parse_open_review_selection_args(&["open-review".into(), "--bogus".into()]).is_err());
+
+        // Fail-closed open_review never writes a manifest or touches old reservations/assets.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let unity = root.join("unity");
+        let data = unity.join("Library/KaihenFactory");
+        let prefab_dir = unity.join("Assets/KaihenFactory/Prefabs");
+        let setting_dir = unity.join("Assets/Uploader/KaihenFactory");
+        let result_dir = unity.join(".kaihenfactory/results");
+        for dir in [&data, &prefab_dir, &setting_dir, &result_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let prefab_path = prefab_dir.join(format!("{old1}.prefab"));
+        let setting_path = setting_dir.join(format!("{old1}.asset"));
+        fs::write(&prefab_path, b"old-prefab-bytes").unwrap();
+        fs::write(&setting_path, b"old-setting-bytes").unwrap();
+        let catalog_path = data.join("catalog.json");
+        fs::write(&catalog_path, serde_json::to_vec(&json!({
+            "uploads": [upload_row(&old1, "cau_registered", &"b".repeat(32))]
+        })).unwrap()).unwrap();
+        let manifest_path = data.join(setup::REVIEW_SELECTION_MANIFEST);
+        fs::write(&manifest_path, b"sentinel-manifest").unwrap();
+
+        // Empty selection.
+        assert_eq!(
+            setup::open_review(root, &unity, &data, true, &[]).unwrap(),
+            "no_selection"
+        );
+        // Missing / changed selection.
+        assert_eq!(
+            setup::open_review(root, &unity, &data, true, &[new_id.clone()]).unwrap(),
+            "stale_selection"
+        );
+        // Selected ID exists in catalog but its result/preview is stale.
+        assert_eq!(
+            setup::open_review(root, &unity, &data, true, &[old1.clone()]).unwrap(),
+            "stale_selection"
+        );
+        assert_eq!(fs::read(&manifest_path).unwrap(), b"sentinel-manifest");
+        assert_eq!(fs::read(&prefab_path).unwrap(), b"old-prefab-bytes");
+        assert_eq!(fs::read(&setting_path).unwrap(), b"old-setting-bytes");
+
+        // Direct open_review on dismissed catalog row also stops without touching files.
+        fs::write(&catalog_path, serde_json::to_vec(&json!({
+            "uploads": [upload_row(&old1, "dismissed", &"b".repeat(32))]
+        })).unwrap()).unwrap();
+        assert_eq!(
+            setup::open_review(root, &unity, &data, true, &[old1.clone()]).unwrap(),
+            "stale_selection"
+        );
+        assert_eq!(fs::read(&manifest_path).unwrap(), b"sentinel-manifest");
+        assert_eq!(fs::read(&prefab_path).unwrap(), b"old-prefab-bytes");
+        assert_eq!(fs::read(&setting_path).unwrap(), b"old-setting-bytes");
     }
 }
 
