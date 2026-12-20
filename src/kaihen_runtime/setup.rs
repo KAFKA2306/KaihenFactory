@@ -188,6 +188,123 @@ pub fn unity_license_likely_active() -> bool {
     }
 }
 
+fn looks_like_mochifitter_name(raw: &str) -> bool {
+    let low = raw.to_lowercase();
+    low.contains("もちふぃった")
+        || low.contains("mochifitter")
+        || low.contains("outfitretargetingsystem")
+}
+
+fn mochifitter_product_like(value: &Value) -> bool {
+    let name_match = value
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(looks_like_mochifitter_name);
+    if name_match {
+        return true;
+    }
+    let asset_match = value
+        .get("packages")
+        .and_then(Value::as_array)
+        .is_some_and(|packages| {
+            packages.iter().any(|pkg| {
+                pkg.get("assets")
+                    .and_then(Value::as_array)
+                    .is_some_and(|assets| {
+                        assets.iter().any(|asset| {
+                            asset
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .is_some_and(|p| {
+                                    p.to_ascii_lowercase()
+                                        .starts_with("assets/outfitretargetingsystem/")
+                                })
+                        })
+                    })
+            })
+        });
+    asset_match
+}
+
+fn booth_root_from_config(root: &Path) -> Option<PathBuf> {
+    read_json(&root.join("config.json"))
+        .ok()
+        .and_then(|cfg| {
+            cfg.pointer("/paths/BOOTH_ROOT")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
+/// Item 175: distinguish a MochiFitter package that is already downloaded in
+/// BLM/BOOTH from one installed into the Unity project. Detection is
+/// intentionally read-only and based on local catalog/download metadata only.
+pub fn mochifitter_package_downloaded(root: &Path, data: Option<&Path>) -> bool {
+    let metadata_names: Vec<String> = super::catalog_sync::booth_metadata(root)
+        .unwrap_or_default()
+        .into_values()
+        .filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+
+    if let Some(booth) = booth_root_from_config(root) {
+        if let Ok(entries) = fs::read_dir(&booth) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if looks_like_mochifitter_name(&fname) {
+                    return true;
+                }
+                if metadata_names.iter().any(|n| n == &fname && looks_like_mochifitter_name(n)) {
+                    return true;
+                }
+            }
+        }
+    }
+    // Also recognise metadata names even when the folder map/layout differs.
+    if metadata_names.iter().any(|n| looks_like_mochifitter_name(n)) {
+        return true;
+    }
+
+    if let Some(data) = data {
+        if let Ok(cat) = read_json(&data.join("catalog.json")) {
+            if let Some(products) = cat.get("products").and_then(Value::as_array) {
+                if products.iter().any(|p| {
+                    let key = p.get("product_key").and_then(Value::as_str).unwrap_or("");
+                    let saved = p.get("saved").and_then(Value::as_bool) != Some(false);
+                    saved && (key.starts_with("local:") || p.get("saved").is_none())
+                        && mochifitter_product_like(p)
+                }) {
+                    return true;
+                }
+            }
+        }
+        let ndjson = data.join("sources/products.ndjson");
+        if let Ok(file) = fs::File::open(&ndjson) {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+                let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
+                let key = row.get("product_key").and_then(Value::as_str).unwrap_or("");
+                let saved = row.get("saved").and_then(Value::as_bool) != Some(false);
+                if saved && key.starts_with("local:") && mochifitter_product_like(&row) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn mochifitter_status_label(installed: bool, downloaded: bool) -> &'static str {
+    if installed {
+        "installed"
+    } else if downloaded {
+        "downloaded"
+    } else {
+        "missing"
+    }
+}
+
 pub fn open_unity_hub() -> Result<(), String> {
     if let Some(exe) = find_unity_hub_executable() {
         Command::new(&exe)
@@ -1060,6 +1177,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
             .join("Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/OutfitRetargetingSystem.exe")
             .is_file()
             || ors_ed.join("OutfitRetargetingSystem.exe").is_file());
+    let mf_downloaded = mochifitter_package_downloaded(root, Some(data));
 
     let ok = missing.is_empty() && ed_error.is_none();
     let status = json!({
@@ -1079,6 +1197,8 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         "booth_root_configured": true,
         "workspace_initialized": true,
         "mochifitter_core_installed": mf_core,
+        "mochifitter_core_downloaded": mf_downloaded,
+        "mochifitter_status": mochifitter_status_label(mf_core, mf_downloaded),
         "cau_playmode_settings": cau_playmode,
         "warnings": warnings,
         "unipeek": unipeek_status(),
@@ -1128,6 +1248,7 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
         );
     }
     let ok = ed_error.is_none() && vrc_get_ok && booth_ok;
+    let mf_downloaded = mochifitter_package_downloaded(root, None);
     let status = json!({
         "unity_project": null,
         "unity_editor": ed_path,
@@ -1145,6 +1266,8 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
         "booth_root_configured": booth_ok,
         "workspace_initialized": false,
         "mochifitter_core_installed": false,
+        "mochifitter_core_downloaded": mf_downloaded,
+        "mochifitter_status": mochifitter_status_label(false, mf_downloaded),
         "warnings": [],
         "unipeek": unipeek_status(),
         "ok": ok,

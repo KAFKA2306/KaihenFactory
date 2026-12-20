@@ -6155,6 +6155,15 @@ pub fn run_create_avatar(
     Ok((!failed, mutated.get()))
 }
 
+pub(crate) fn proposal_conversion_prepared(conv_req: bool, mf_owned: bool) -> bool {
+    conv_req && mf_owned
+}
+
+pub(crate) fn proposal_actionable_now(used_before: bool, conv_req: bool, mf_owned: bool) -> bool {
+    // Item 208: only a past success or a prepared conversion may start in one click.
+    used_before || proposal_conversion_prepared(conv_req, mf_owned)
+}
+
 pub fn run_propose(
     root: &Path,
     booth: &Path,
@@ -6274,12 +6283,13 @@ pub fn run_propose(
                    source_character, target_character, profile_id, \
                    item_package_source, item_package_sha256, item_prefab_guid, \
                    coalesce(mochifitter_profiles_owned, false) as mf_owned, \
-                   coalesce(source_profile_free, false) and coalesce(target_profile_free, false) as mf_free \
+                   coalesce(source_profile_free, false) and coalesce(target_profile_free, false) as mf_free, \
+                   coalesce(used_before, false) as used_before \
             from main.mart_combinations \
-            where used_before is false and compatibility_tier in ('listed', 'convertible') \
+            where compatibility_tier in ('confirmed', 'listed', 'convertible') \
             qualify dense_rank() over ( \
                 partition by avatar_product_key, item_product_key \
-                order by case compatibility_tier when 'listed' then 1 else 2 end \
+                order by case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end \
             ) = 1 \
             order by avatar_product_key, item_product_key\
          ) t",
@@ -6393,6 +6403,7 @@ pub fn run_propose(
             continue;
         }
         let fit_mode = r.get("fit_mode").and_then(Value::as_str).unwrap_or("native");
+        let compatibility_tier = r.get("compatibility_tier").and_then(Value::as_str).unwrap_or("");
         let proposal_key = format!("{av_key}::{it_key}::{fit_mode}");
         if active_keys.contains(&proposal_key) || !seen_combo.insert(proposal_key.clone()) {
             continue;
@@ -6408,10 +6419,12 @@ pub fn run_propose(
         let conv_req = fit_mode == "mochifitter";
         let mf_owned = r.get("mf_owned").and_then(Value::as_bool).unwrap_or(false);
         let mf_free = r.get("mf_free").and_then(Value::as_bool).unwrap_or(false);
+        let used_before = r.get("used_before").and_then(Value::as_bool).unwrap_or(false);
+        let conversion_prepared = proposal_conversion_prepared(conv_req, mf_owned);
+        let actionable_now = proposal_actionable_now(used_before, conv_req, mf_owned);
         let src_char = r.get("source_character").and_then(Value::as_str).unwrap_or("");
         let dst_char = r.get("target_character").and_then(Value::as_str).unwrap_or("");
         let prof_id = r.get("profile_id").and_then(Value::as_str).unwrap_or("");
-        let actionable_now = !conv_req || mf_owned;
         let affinity = *avatar_affinity.get(av_key).unwrap_or(&0) as f64;
         let single_bonus = if av_prod.get("single_prefab").map(|v| !v.is_null()).unwrap_or(false) {
             10.0
@@ -6421,11 +6434,25 @@ pub fn run_propose(
         let av_name = av_prod.get("name").and_then(Value::as_str).unwrap_or("");
         let it_name = it_prod.get("name").and_then(Value::as_str).unwrap_or("");
 
-        let (score, reason, caveats): (f64, String, Vec<&str>) = if !conv_req {
+        let (score, reason, caveats): (f64, String, Vec<&str>) = if used_before {
+            if conv_req {
+                (
+                    110.0 + affinity * 5.0,
+                    format!("過去の成功設定を再適用できる変換候補 ({src_char} -> {dst_char})"),
+                    vec!["過去の成功実績あり・見た目は再確認してください"],
+                )
+            } else {
+                (
+                    120.0 + affinity * 5.0 + single_bonus,
+                    format!("過去に成功したコーデを再試行 ({it_name})"),
+                    vec!["過去の成功実績あり・見た目は再確認してください"],
+                )
+            }
+        } else if !conv_req {
             (
                 100.0 + affinity * 5.0 + single_bonus,
                 format!("所持アバター向け商品記載の未着用コーデ ({it_name})"),
-                vec!["Unity適用・見た目確認は未実施です"],
+                vec!["対応実績が未確認です。対応を確認してから試着してください"],
             )
         } else {
             let base = if mf_owned {
@@ -6438,9 +6465,9 @@ pub fn run_propose(
             let mut cav = vec!["MochiFitter自動変換が必要・見た目/干渉は要確認"];
             if !mf_owned {
                 cav.push(if mf_free {
-                    "無料プロファイル取得済み確認が必要"
+                    "無料プロファイルの取得・導入と対応確認が必要"
                 } else {
-                    "MochiFitterプロファイル所持・費用を確認してください"
+                    "MochiFitterプロファイルの所持・導入が必要"
                 });
             }
             (
@@ -6479,6 +6506,9 @@ pub fn run_propose(
             "target_character": if conv_req { json!(dst_char) } else { Value::Null },
             "profile_id": if conv_req && !prof_id.is_empty() { json!(prof_id) } else { Value::Null },
             "conversion_required": conv_req,
+            "proposal_tier": compatibility_tier,
+            "past_success": used_before,
+            "conversion_prepared": conversion_prepared,
             "actionable_now": actionable_now,
             "caveats": caveats,
             "proposal_reason": reason,
@@ -6542,6 +6572,9 @@ pub fn run_propose(
             "proposal_key": cand["proposal_key"],
             "proposal_score": cand["score"],
             "conversion_required": cand["conversion_required"],
+            "proposal_tier": cand["proposal_tier"],
+            "past_success": cand["past_success"],
+            "conversion_prepared": cand["conversion_prepared"],
             "actionable_now": cand["actionable_now"],
             "caveats": cand["caveats"],
             "proposal_reason": cand["proposal_reason"],
@@ -7133,5 +7166,22 @@ mod naming_contract_tests {
             completed_batch(unity, &legacy_response, &legacy_attempt).unwrap()["output_prefab_path"],
             legacy_path
         );
+    }
+}
+
+#[cfg(test)]
+mod proposal_actionable_tests {
+    use super::{proposal_actionable_now, proposal_conversion_prepared};
+
+    #[test]
+    fn proposal_actionable_now_requires_past_success_or_prepared_conversion() {
+        assert!(proposal_actionable_now(true, false, false));
+        assert!(proposal_actionable_now(true, true, false));
+        assert!(proposal_actionable_now(false, true, true));
+        assert!(!proposal_actionable_now(false, false, false));
+        assert!(!proposal_actionable_now(false, false, true));
+        assert!(!proposal_actionable_now(false, true, false));
+        assert!(proposal_conversion_prepared(true, true));
+        assert!(!proposal_conversion_prepared(false, true));
     }
 }

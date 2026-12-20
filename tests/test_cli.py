@@ -1885,5 +1885,33 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 self.assertIn("https://suzuryg.github.io/vpm-repos/vpm.json", added_repos)
 
 
+class ProposalActionableFormulaTests(unittest.TestCase):
+    def test_actionable_now_matches_item_208_contract(self):
+        self.assertTrue(kaihen.proposal_actionable_now(True, False, False))
+        self.assertTrue(kaihen.proposal_actionable_now(True, True, False))
+        self.assertTrue(kaihen.proposal_actionable_now(False, True, True))
+        self.assertFalse(kaihen.proposal_actionable_now(False, False, False))
+        self.assertFalse(kaihen.proposal_actionable_now(False, False, True))
+        self.assertFalse(kaihen.proposal_actionable_now(False, True, False))
+        self.assertTrue(kaihen.proposal_conversion_prepared(True, True))
+        self.assertFalse(kaihen.proposal_conversion_prepared(False, True))
+
+    def test_mochifitter_package_downloaded_is_not_installed_status(self):
+        self.assertEqual(kaihen.mochifitter_status_label(True, True), "installed")
+        self.assertEqual(kaihen.mochifitter_status_label(False, True), "downloaded")
+        self.assertEqual(kaihen.mochifitter_status_label(False, False), "missing")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            booth = root / "booth"
+            booth.mkdir()
+            (root / "config.json").write_text(
+                json.dumps({"paths": {"BOOTH_ROOT": str(booth)}}), encoding="utf-8"
+            )
+            with mock.patch.object(kaihen, "ROOT", root):
+                self.assertFalse(kaihen.mochifitter_package_downloaded(None))
+                (booth / "MochiFitter_v2.zip").write_bytes(b"pkg")
+                self.assertTrue(kaihen.mochifitter_package_downloaded(None))
+
+
 if __name__ == "__main__":
     unittest.main()
