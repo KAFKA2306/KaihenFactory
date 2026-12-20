@@ -466,7 +466,13 @@ pub fn current_results(unity: &Path, directory: &Path) -> Result<Vec<Value>, Str
             return Err("Result missing selection_id".into());
         };
         validate_uuid_str(&id)?;
-        let (relative, _) = output_paths(&id);
+        let (legacy, _) = output_paths(&id);
+        let relative = row
+            .get("output_prefab_path")
+            .and_then(Value::as_str)
+            .filter(|p| super::naming::is_valid_prefab_path(p))
+            .map(str::to_owned)
+            .unwrap_or(legacy);
         let path = safe_rel(unity, &relative)?;
         let meta = safe_rel(unity, &format!("{relative}.meta"))?;
         let mut sha: Option<String> = None;
@@ -604,7 +610,10 @@ pub fn current_events(unity: &Path, directory: &Path) -> Result<Vec<Value>, Stri
                         "Packages/packages-lock.json".to_owned(),
                         "Packages/vpm-manifest.json".to_owned(),
                         "ProjectSettings/ProjectVersion.txt".to_owned(),
-                        format!("{}.meta", output_paths(sel_id).0),
+                        format!(
+                            "{}.meta",
+                            super::actions::result_prefab_path(unity, sel_id, None)
+                        ),
                         setting_id.to_owned(),
                         format!("{setting_id}.meta"),
                     ];

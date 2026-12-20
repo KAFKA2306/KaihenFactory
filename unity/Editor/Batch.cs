@@ -78,7 +78,8 @@ namespace KaihenFactory {
             public string code, severity, summary, path, field;
         }
         [Serializable] public class Job {
-            public string selection_id, request_hash, avatar_name, avatar_prefab_guid, attempt_id, blueprint_id;
+            public string selection_id, request_hash, avatar_name, avatar_display_name, output_name, display_name, avatar_prefab_guid, attempt_id, blueprint_id;
+            public string[] item_display_names;
             public string fit_mode, source_character, target_character, profile_id;
             public string visibility;
             public bool public_confirmed;
@@ -92,7 +93,7 @@ namespace KaihenFactory {
             public string[] combination_rule_hits, auto_combination_adjustments;
         }
         [Serializable] public class Result {
-            public string selection_id, request_hash, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
+            public string selection_id, request_hash, output_name, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
             public string output_sha256, output_meta_sha256, setting_sha256, setting_meta_sha256;
             public string requested_blueprint_id, requested_visibility, visibility_note;
             public string fit_mode, source_character, target_character, profile_id;
@@ -241,6 +242,24 @@ namespace KaihenFactory {
             return platform != null && platform == CurrentPlatform() && PlatformEnabled(setting, platform) ? platform : null;
         }
 
+        // Item 203: resolve the deterministic user-facing output name from the job.
+        // Python validates collisions before launching Unity; here we re-validate
+        // the base/collision shape and fall back to the systematic base name for
+        // legacy jobs that predate output_name.
+        static string OutputName(Job job) {
+            if (job == null) throw new InvalidOperationException("Incomplete request");
+            var avatar = !string.IsNullOrWhiteSpace(job.avatar_display_name)
+                ? job.avatar_display_name
+                : (job.avatar_name ?? "");
+            var itemNames = job.item_display_names ?? Array.Empty<string>();
+            var baseName = KaihenNaming.SystematicName(avatar, itemNames);
+            if (string.IsNullOrWhiteSpace(job.output_name)) return baseName;
+            var candidate = job.output_name.Trim();
+            if (!KaihenNaming.IsValidResolvedName(candidate, baseName))
+                throw new InvalidOperationException("Invalid output name");
+            return candidate;
+        }
+
         // Use the same identity checks for observed and manually confirmed uploads.
         static (Result result, GameObject prefab, Component pipeline, string root, string path, string dir)
             ResolveUpload(AvatarUploadSetting setting) {
@@ -252,8 +271,8 @@ namespace KaihenFactory {
             var local = Path.Combine(root, ".kaihenfactory");
             var dir = Path.Combine(local, "events");
             var resultPath = Path.Combine(local, "results", id + ".json");
-            var path = PrefabDirectory + "/" + id + ".prefab";
-            foreach (var f in new[] { resultPath, Path.Combine(root, path), Path.Combine(root, settingPath), dir }) {
+            var legacyPath = PrefabDirectory + "/" + id + ".prefab";
+            foreach (var f in new[] { resultPath, Path.Combine(root, legacyPath), Path.Combine(root, settingPath), dir }) {
                 for (var part = f; part != root; part = Path.GetDirectoryName(part)) {
                     if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
                     if ((File.Exists(part) || Directory.Exists(part)) &&
@@ -262,8 +281,18 @@ namespace KaihenFactory {
                 }
             }
             var result = JsonUtility.FromJson<Result>(File.ReadAllText(resultPath));
+            var path = result != null && KaihenNaming.IsValidPrefabPath(result.output_prefab_path)
+                ? result.output_prefab_path
+                : legacyPath;
+            for (var part = Path.Combine(root, path); part != root; part = Path.GetDirectoryName(part)) {
+                if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
+                if ((File.Exists(part) || Directory.Exists(part)) &&
+                    (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Link in upload or history path");
+            }
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             if (result == null || prefab == null || result.selection_id != id || result.state != "cau_registered" ||
+                !KaihenNaming.IsValidPrefabPath(result.output_prefab_path) ||
                 string.Equals(result.visual_qa_status, "failed", StringComparison.Ordinal) ||
                 string.Equals(result.faceemo_precheck_status, "failed", StringComparison.Ordinal) ||
                 result.upload_setting_id != settingPath || result.output_prefab_path != path ||
@@ -946,7 +975,7 @@ namespace KaihenFactory {
             if (job.overrides == null || job.overrides.Length == 0) return;
             var outfitList = (attachedOutfits ?? Array.Empty<GameObject>()).Where(o => o != null).ToArray();
             bool IsInsideAnyOutfit(Transform tr) => outfitList.Any(o => tr.IsChildOf(o.transform));
-            var matFolder = MaterialDirectory + "/" + job.selection_id;
+            var matFolder = MaterialDirectory + "/" + OutputName(job);
             if (job.overrides.Any(o => o != null && o.kind == "material_color") &&
                 (AssetDatabase.IsValidFolder(matFolder) || Directory.Exists(matFolder)))
                 throw new InvalidOperationException("Existing derived materials folder; never overwrite: " + matFolder);
@@ -1292,7 +1321,8 @@ namespace KaihenFactory {
             var sourceSetting = launchers.Select(l => l.AV3Setting).FirstOrDefault(s => s != null);
             var objectMap = new Dictionary<int, UnityEngine.Object>();
             Folder("Assets/KaihenFactory/FaceEmo");
-            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + selectionId;
+            var faceEmoFolderName = string.IsNullOrWhiteSpace(root.name) ? selectionId : root.name;
+            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + faceEmoFolderName;
             Folder(projectFolder);
             createdAssets.Add(projectFolder);
             for (var i = 0; i < sourcePaths.Count; i++) {
@@ -1417,7 +1447,8 @@ namespace KaihenFactory {
             // Unity drops non-asset ScriptableObjects when a prefab/variant is saved,
             // so persist FaceEmo launcher/menu state as sub-assets before generation.
             Folder("Assets/KaihenFactory/FaceEmo");
-            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + selectionId;
+            var faceEmoFolderName = string.IsNullOrWhiteSpace(root.name) ? selectionId : root.name;
+            var projectFolder = "Assets/KaihenFactory/FaceEmo/" + faceEmoFolderName;
             Folder(projectFolder);
             createdAssets.Add(projectFolder);
             var project = ScriptableObject.CreateInstance<FaceEmoProject>();
@@ -1875,7 +1906,7 @@ namespace KaihenFactory {
         static void RepairMaterialsOnInstance(
             GameObject root, Job job, Dictionary<Material, Material> cowMaterials,
             List<string> createdAssets, List<string> warnings) {
-            var matFolder = MaterialDirectory + "/" + job.selection_id;
+            var matFolder = MaterialDirectory + "/" + OutputName(job);
             var standaloneCreated = 0;
             var helperFilled = 0;
             Material helperMat = null;
@@ -3460,7 +3491,8 @@ namespace KaihenFactory {
             string stage1Config, string stage2Config, string[] convertedPaths, string[] convertedGuids,
             ItemFitResult[] itemFitResults = null) {
             var projectRoot = Directory.GetParent(Application.dataPath).FullName;
-            var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
+            var outputName = OutputName(job);
+            var output = KaihenNaming.PrefabPathForOutputName(outputName);
             var cau = SettingDirectory + "/" + job.selection_id + ".asset";
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(avatar);
@@ -3470,7 +3502,7 @@ namespace KaihenFactory {
             var cowMaterials = new Dictionary<Material, Material>();
             var modBaseAppliedRemovals = new List<string>();
             try {
-                instance.name = job.avatar_name;
+                instance.name = outputName;
                 var manager = Components(instance, PipelineType).Single();
                 var serialized = new SerializedObject(manager);
                 var blueprint = serialized.FindProperty("blueprintId");
@@ -3592,7 +3624,7 @@ namespace KaihenFactory {
                     DependencyFile[] deps, string[] errors) {
                     return new Result {
                         selection_id = job.selection_id, request_hash = job.request_hash,
-                        attempt_id = job.attempt_id,
+                        attempt_id = job.attempt_id, output_name = outputName,
                         output_prefab_guid = outputPrefabGuid, output_prefab_path = outputPrefabPath,
                         requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
                         requested_visibility = requestedVis, visibility_note = visNote,
@@ -3687,7 +3719,7 @@ namespace KaihenFactory {
                 precheckPassSummary = "Face Emo事前チェック合格 (FAIL=0 / WARN=" + precheck.WarnCount + " / PASS=" + precheck.PassCount + ")";
 
                 var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
-                setting.avatarName = job.avatar_name;
+                setting.avatarName = outputName;
                 setting.avatarDescriptor = new MaySceneReference(Components(saved, DescriptorType).Single());
                 setting.windows.enabled = job.platforms.Contains("windows");
                 setting.quest.enabled = job.platforms.Contains("quest");
@@ -3803,8 +3835,7 @@ namespace KaihenFactory {
             try {
                 SetReflectedValue(window, "suppressResultDialogs", true);
                 InvokeReflected(window, "SetLegacyBlenderModes", false);
-                var shortId = job.selection_id.Substring(0, 8);
-                var folderName = sourceItems.Length == 1 ? $"Kaihen_{shortId}" : $"Kaihen_{shortId}_{idx}";
+                var folderName = sourceItems.Length == 1 ? OutputName(job) : OutputName(job) + "_" + idx;
                 SetReflectedValue(window, "outputFolderName", folderName);
                 SetReflectedValue(window, "targetPrefab", sourceItems[idx]);
                 SetReflectedValue(window, "baseFbxAsset", targetFbx);
@@ -4022,7 +4053,8 @@ namespace KaihenFactory {
             foreach (var item in items)
                 if (Components(item, DescriptorType).Length != 0 || Components(item, PipelineType).Length != 0)
                     throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
-            var output = PrefabDirectory + "/" + job.selection_id + ".prefab";
+            var outputName = OutputName(job);
+            var output = KaihenNaming.PrefabPathForOutputName(outputName);
             var cau = SettingDirectory + "/" + job.selection_id + ".asset";
             foreach (var path in new[] { output, cau })
                 if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)

@@ -611,8 +611,202 @@ def history_rows(directory, *, request_source=False):
 
 
 def output_paths(id_):
+    # Legacy/original path shape. Kept for existing UUID-based projects,
+    # results, tests, and CAU setting IDs (Item 201). New generated Prefabs use
+    # prefab_path_for_output_name() with the deterministic name from job_for().
     return (f"Assets/KaihenFactory/Prefabs/{id_}.prefab",
             f"Assets/Uploader/KaihenFactory/{id_}.asset")
+
+
+NAMING_MAX_CHARS = 80
+NAMING_HASH_CHARS = 8
+_NAMING_RESERVED_WINDOWS_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+_PREFAB_DIRECTORY = "Assets/KaihenFactory/Prefabs"
+
+
+def _naming_is_space(ch):
+    return ch in (" ", "\t", "\n", "\r", "\u000b", "\u000c", "\u00a0", "\u3000")
+
+
+def _naming_is_control(ch):
+    code = ord(ch)
+    return code < 0x20 or 0x7F <= code <= 0x9F
+
+
+def naming_sanitize_segment(raw, fallback):
+    text = raw if isinstance(raw, str) else ""
+    out = []
+    for ch in text:
+        if ch in '<>:"/\\|?*' or _naming_is_control(ch) or _naming_is_space(ch):
+            mapped = "_"
+        else:
+            mapped = ch
+        if mapped == "_":
+            if not out or out[-1] != "_":
+                out.append("_")
+        else:
+            out.append(mapped)
+    cleaned = "".join(out).strip("._")
+    if not cleaned:
+        return fallback
+    if cleaned.upper() in _NAMING_RESERVED_WINDOWS_NAMES:
+        return cleaned + "_"
+    return cleaned
+
+
+def naming_short_hash(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:NAMING_HASH_CHARS]
+
+
+def naming_systematic_name(avatar_name, item_names):
+    segments = [naming_sanitize_segment(avatar_name, "Avatar")]
+    segments.extend(naming_sanitize_segment(item, "Outfit") for item in (item_names or ()))
+    joined = "_".join(segments)
+    if len(joined) <= NAMING_MAX_CHARS:
+        return joined
+    prefix_len = NAMING_MAX_CHARS - 1 - NAMING_HASH_CHARS
+    prefix = joined[:prefix_len].rstrip("_.")
+    if not prefix:
+        prefix = "Avatar"
+    return f"{prefix}_{naming_short_hash(joined)}"
+
+
+def _naming_append_collision_suffix(base, index):
+    suffix = f"_{index}"
+    if len(base) + len(suffix) <= NAMING_MAX_CHARS:
+        return base + suffix
+    keep = max(0, NAMING_MAX_CHARS - len(suffix))
+    prefix = base[:keep].rstrip("_.")
+    if not prefix:
+        prefix = "Avatar"
+    return prefix + suffix
+
+
+def naming_disambiguate(base_name, existing_names):
+    taken = {str(name).lower() for name in (existing_names or ()) if name is not None}
+    if base_name.lower() not in taken:
+        return base_name
+    index = 2
+    while True:
+        candidate = _naming_append_collision_suffix(base_name, index)
+        if candidate.lower() not in taken:
+            return candidate
+        index += 1
+
+
+def naming_resolve(avatar_name, item_names, existing_names):
+    return naming_disambiguate(naming_systematic_name(avatar_name, item_names), existing_names)
+
+
+def naming_is_uuid_like(value):
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", value)
+    )
+
+
+def prefab_path_for_output_name(output_name):
+    return f"{_PREFAB_DIRECTORY}/{output_name}.prefab"
+
+
+def is_valid_prefab_path(path):
+    if not isinstance(path, str) or "\\" in path:
+        return False
+    prefix = _PREFAB_DIRECTORY + "/"
+    if not path.startswith(prefix) or not path.endswith(".prefab"):
+        return False
+    rest = path[len(prefix):]
+    if not rest or rest == ".prefab":
+        return False
+    return not any(part in ("", ".", "..") for part in rest.split("/"))
+
+
+def existing_prefab_names(unity):
+    try:
+        directory = safe(unity, _PREFAB_DIRECTORY)
+    except (OSError, ValueError):
+        return []
+    if not directory.is_dir() or not no_links(directory):
+        return []
+    return sorted(path.stem for path in directory.glob("*.prefab") if path.is_file() and no_links(path))
+
+
+def resolve_request_display_names(row, combination_context=None):
+    row = row if isinstance(row, dict) else {}
+    combo = combination_context if isinstance(combination_context, dict) else {}
+    avatar = row.get("avatar_display_name")
+    if not isinstance(avatar, str) or not avatar.strip():
+        avatar_meta = combo.get("avatar_meta")
+        if isinstance(avatar_meta, dict) and isinstance(avatar_meta.get("name"), str):
+            avatar = avatar_meta.get("name")
+    if not isinstance(avatar, str) or not avatar.strip():
+        raw = row.get("avatar_name") if isinstance(row.get("avatar_name"), str) else ""
+        items = row.get("items") if isinstance(row.get("items"), list) else []
+        if items and " + " in raw:
+            avatar = raw.split(" + ", 1)[0]
+        else:
+            avatar = raw
+    avatar = avatar if isinstance(avatar, str) else ""
+    items = row.get("items") if isinstance(row.get("items"), list) else []
+    metas = combo.get("items_meta") if isinstance(combo.get("items_meta"), list) else []
+    item_names = []
+    for idx, item in enumerate(items):
+        name = ""
+        if isinstance(item, dict):
+            for field in ("display_name", "name"):
+                value = item.get(field)
+                if isinstance(value, str) and value.strip():
+                    name = value
+                    break
+        if not name and idx < len(metas) and isinstance(metas[idx], dict):
+            value = metas[idx].get("name")
+            if isinstance(value, str):
+                name = value
+        item_names.append(name.strip() if isinstance(name, str) else "")
+    return avatar.strip(), item_names
+
+
+def request_display_name(row, combination_context=None):
+    avatar, item_names = resolve_request_display_names(row, combination_context)
+    return naming_systematic_name(avatar, item_names)
+
+
+def selection_display_name(unity, selection_id, row=None):
+    try:
+        sid = identity({"selection_id": selection_id})
+    except (ValueError, TypeError):
+        return "改変予約"
+    if row is None:
+        try:
+            path = safe(unity, f".kaihenfactory/requests/{sid}.json")
+            if path.is_file():
+                row = read_json(path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            row = None
+    if isinstance(row, dict):
+        return request_display_name(row)
+    return "改変予約"
+
+
+def result_prefab_path(unity, selection_id, row=None):
+    if isinstance(row, dict) and is_valid_prefab_path(row.get("output_prefab_path")):
+        return row["output_prefab_path"]
+    try:
+        sid = identity({"selection_id": selection_id})
+        result_path = safe(unity, f".kaihenfactory/results/{sid}.json")
+        if result_path.is_file():
+            value = read_json(result_path).get("output_prefab_path")
+            if is_valid_prefab_path(value):
+                return value
+    except (OSError, ValueError, json.JSONDecodeError, TypeError):
+        pass
+    try:
+        return output_paths(identity({"selection_id": selection_id}))[0]
+    except (ValueError, TypeError):
+        return output_paths(str(selection_id))[0]
 
 
 def current_cau_present(unity, row):
@@ -642,7 +836,9 @@ def has_complete_previews(unity, result):
 
 def current_results(unity, directory):
     for row in history_rows(directory):
-        relative, _ = output_paths(identity(row))
+        id_ = identity(row)
+        legacy, _ = output_paths(id_)
+        relative = row.get("output_prefab_path") if is_valid_prefab_path(row.get("output_prefab_path")) else legacy
         path = unity / relative
         meta = Path(str(path) + ".meta")
         sha = None
@@ -729,7 +925,7 @@ def current_events(unity, directory):
                 recorded = {entry["path"]: entry["sha256"] for entry in snapshot}
                 required = {"Packages/manifest.json", "Packages/packages-lock.json",
                             "Packages/vpm-manifest.json", "ProjectSettings/ProjectVersion.txt",
-                            output_paths(row["selection_id"])[0] + ".meta",
+                            result_prefab_path(unity, row["selection_id"]) + ".meta",
                             row["upload_setting_id"], row["upload_setting_id"] + ".meta"}
                 if (len(recorded) != len(snapshot) or not required <= recorded.keys()
                     or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
@@ -1870,14 +2066,24 @@ def unchanged_publication(catalog_path, db_path, unity, target, fingerprint):
 INSPECTOR_VERSION = 3
 
 
-def _unity_output_dir_files(unity, selection_id):
+def _unity_output_dir_files(unity, selection_id, output_name=""):
     short_id = selection_id[:8]
-    roots = [safe(unity, f"Assets/KaihenFactory/Materials/{selection_id}")]
+    material_folder = output_name or selection_id
+    roots = [safe(unity, f"Assets/KaihenFactory/Materials/{material_folder}")]
     for base_rel in ("Assets/OutfitRetargetingSystem", "Assets/OutfitRetargetingSystem/Outputs"):
         mf_out = safe(unity, base_rel)
         if mf_out.is_dir() and no_links(mf_out):
             for entry in mf_out.iterdir():
-                if entry.is_dir() and (entry.name == f"Kaihen_{short_id}" or entry.name.startswith(f"Kaihen_{short_id}_")):
+                if not entry.is_dir():
+                    continue
+                legacy_match = entry.name == f"Kaihen_{short_id}" or entry.name.startswith(f"Kaihen_{short_id}_")
+                named_match = bool(output_name) and (
+                    entry.name == output_name
+                    or entry.name.startswith(output_name + "_")
+                    or entry.name == f"Kaihen_{output_name}"
+                    or entry.name.startswith(f"Kaihen_{output_name}_")
+                )
+                if legacy_match or named_match:
                     roots.append(entry)
     rels = []
     for root_dir in roots:
@@ -3924,7 +4130,13 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
         raise ValueError("Duplicate or self-referential outfit")
+    avatar_display_name, item_display_names = resolve_request_display_names(row, combo_ctx)
+    output_name = naming_systematic_name(avatar_display_name, item_display_names)
     return {**attempt, "avatar_name": row["avatar_name"],
+            "avatar_display_name": avatar_display_name,
+            "item_display_names": item_display_names,
+            "output_name": output_name,
+            "display_name": output_name,
             "avatar_prefab_guid": row["avatar_prefab_guid"], "item_guids": ids,
             "platforms": platforms, "blueprint_id": blueprint_id,
             "visibility": visibility, "public_confirmed": public_confirmed,
@@ -3945,10 +4157,15 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
 def completed_batch(unity, response, attempt):
     result = read_json(response)
     id_ = identity(attempt)
-    output, cau = output_paths(id_)
+    _, cau = output_paths(id_)
+    output = result.get("output_prefab_path")
+    expected_attempt_path = attempt.get("output_prefab_path")
     if (result.get("attempt_id") != attempt["attempt_id"]
         or result.get("selection_id") != id_ or result.get("request_hash") != attempt["request_hash"]
-        or result.get("state") != "cau_registered" or result.get("output_prefab_path") != output
+        or result.get("state") != "cau_registered"
+        or not is_valid_prefab_path(output)
+        or (isinstance(expected_attempt_path, str) and expected_attempt_path
+            and output != expected_attempt_path)
         or result.get("upload_setting_id") != cau
         or result.get("faceemo_precheck_status") == "failed"
         or not re.fullmatch(r"[0-9a-f]{32}", str(result.get("output_prefab_guid", "")))):
@@ -3981,7 +4198,17 @@ def cancel_pending(unity, data, selection_id):
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
         raise ValueError("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。")
-    for relative in (f".kaihenfactory/results/{id_}.json", *output_paths(id_)):
+    legacy_output, cau = output_paths(id_)
+    result_candidate = safe(unity, f".kaihenfactory/results/{id_}.json")
+    output_candidates = {legacy_output, cau, f".kaihenfactory/results/{id_}.json"}
+    if result_candidate.is_file():
+        try:
+            recorded = read_json(result_candidate).get("output_prefab_path")
+            if is_valid_prefab_path(recorded):
+                output_candidates.add(recorded)
+        except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            pass
+    for relative in sorted(output_candidates):
         if safe(unity, relative).exists() or safe(unity, relative + ".meta").exists():
             raise ValueError("生成済みまたは途中の出力が残っています。上書きせず内容を確認してください。")
     if any(event.get("selection_id") == id_ and event.get("event_type") == "upload"
@@ -3990,7 +4217,7 @@ def cancel_pending(unity, data, selection_id):
     cancel_id = str(uuid.uuid4())
     save(safe(requests, cancel_id + ".json"), {**originals[0], "selection_id": cancel_id,
          "origin": "manual", "decision": "cancelled", "supersedes_selection_id": id_})
-    print("done: cancelled", id_)
+    print("done: cancelled", request_display_name(originals[0]))
     return id_, request_hash(originals[0]), cancel_id
 
 
@@ -4015,7 +4242,7 @@ def dismiss_generated(unity, data, selection_id):
     dismiss_id = str(uuid.uuid4())
     save(safe(requests, dismiss_id + ".json"), {**originals[0], "selection_id": dismiss_id,
          "origin": "manual", "decision": "dismissed", "supersedes_selection_id": id_})
-    print("done: dismissed", id_)
+    print("done: dismissed", request_display_name(originals[0]))
     return id_, request_hash(originals[0]), dismiss_id
 
 
@@ -4046,10 +4273,12 @@ def approve_visual_review(unity, data, selection_id):
     if not has_complete_previews(unity, result):
         raise ValueError("4アングルのプレビューが揃っていません。作り直してから承認してください")
 
-    output, _ = output_paths(id_)
+    output = result.get("output_prefab_path")
+    if not is_valid_prefab_path(output):
+        raise ValueError("生成済みのPrefabまたはCAU設定が見つからないか、変更されています")
     prefab_file = safe(unity, output)
     meta_file = safe(unity, output + ".meta")
-    if (result.get("output_prefab_path") != output or not prefab_file.is_file()
+    if (not prefab_file.is_file()
             or not meta_file.is_file() or not current_cau_present(unity, result)):
         raise ValueError("生成済みのPrefabまたはCAU設定が見つからないか、変更されています")
     meta_match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta_file.read_text(encoding="utf-8"), re.M)
@@ -4064,7 +4293,7 @@ def approve_visual_review(unity, data, selection_id):
                 and ev.get("selection_id") == id_
                 and str(ev.get("output_prefab_guid") or "").lower() == guid
                 and ev.get("prefab_sha256") == prefab_sha256):
-            print("noop: visual review already approved", id_)
+            print("noop: visual review already approved", request_display_name(originals[0]))
             return id_, guid, ev.get("event_id")
 
     event_id = str(uuid.uuid4())
@@ -4079,7 +4308,7 @@ def approve_visual_review(unity, data, selection_id):
         "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source": "gui_visual_review",
     })
-    print("done: visual review approved", id_)
+    print("done: visual review approved", request_display_name(originals[0]))
     return id_, guid, event_id
 
 
@@ -4274,6 +4503,7 @@ def create_checkpoint(unity, cp_dir, attempt, scope, targets):
             "attempt_id": attempt["attempt_id"],
             "selection_id": attempt["selection_id"],
             "request_hash": attempt["request_hash"],
+            "output_name": attempt.get("output_name", ""),
             "import_completed": False,
             "entries": [],
         }
@@ -4980,7 +5210,7 @@ def record_checkpoint_failure_snapshot(unity, cp_dir):
     if manifest.get("failure_snapshot") is not None:
         return
     tracked = {entry["relative_path"] for entry in manifest.get("entries", [])}
-    tracked.update(_unity_output_dir_files(unity, manifest["selection_id"]))
+    tracked.update(_unity_output_dir_files(unity, manifest["selection_id"], manifest.get("output_name", "")))
     manifest["failure_snapshot"] = {
         rel: _entry_disk_state(unity, rel) for rel in sorted(tracked)
     }
@@ -5085,11 +5315,15 @@ def restore_checkpoint(
         mat_entry = next(
             (e for e in manifest.get("entries", [])
              if e.get("scope") == "unity_output"
-             and e.get("relative_path") == f"Assets/KaihenFactory/Materials/{manifest['selection_id']}"),
+             and e.get("is_dir")
+             and str(e.get("relative_path", "")).startswith("Assets/KaihenFactory/Materials/")
+             and "/" not in str(e.get("relative_path", ""))[len("Assets/KaihenFactory/Materials/"):]),
             None,
         )
         if mat_entry is not None and not mat_entry.get("existed_before"):
-            mat_rels = _unity_output_dir_files(unity, manifest["selection_id"])
+            mat_rels = _unity_output_dir_files(
+                unity, manifest["selection_id"], manifest.get("output_name", "")
+            )
             for rel in sorted(mat_rels, key=lambda p: (len(Path(p).parts), p), reverse=True):
                 p = safe(unity, rel)
                 if p.is_file():
@@ -5850,7 +6084,7 @@ def run(
                 cleanup_checkpoint(old_cp)
                 resolve_previous(old, result)
                 changed = True
-                print("recovered:", identity(old), "CAU registered")
+                print("recovered:", request_display_name(request), "CAU registered")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 old_logs = attempt_logs(old)
                 ref_end = None
@@ -5900,7 +6134,7 @@ def run(
             failed = True
             for sid in missing_ids:
                 print(
-                    f"stopped: {sid} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）",
+                    f"stopped: {selection_display_name(unity, sid)} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -5917,20 +6151,22 @@ def run(
         cp_dir = checkpoint_dir(unity, attempt["attempt_id"])
         stage = "入力確認"
         unity_log = None
+        display_label = request_display_name(row)
         try:
-            output, cau = output_paths(id_)
+            _, cau = output_paths(id_)
             if unity_only and result_path.exists():
                 failed = True
                 print(
-                    f"stopped: {id_} 既に生成結果があります。一覧を更新して確認してください。",
+                    f"stopped: {display_label} 既に生成結果があります。一覧を更新して確認してください。",
                     file=sys.stderr,
                     flush=True,
                 )
                 continue
             if result_path.exists():
                 result = read_json(result_path)
+                recorded_output = result_prefab_path(unity, id_, result)
                 if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "cau_registered"
-                    or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
+                    or not safe(unity, recorded_output).is_file() or not safe(unity, recorded_output + ".meta").is_file()
                     or not current_cau_present(unity, result)):
                     raise ValueError("記録済みの出力が変更または欠落しています。再同期して確認してください。")
                 result_attempt = {
@@ -5956,7 +6192,7 @@ def run(
                 if reason is not None:
                     failed = True
                     cleanup_orphan_previews(unity, id_, result_path)
-                    print(f"stopped: {id_} {reason}", file=sys.stderr, flush=True)
+                    print(f"stopped: {display_label} {reason}", file=sys.stderr, flush=True)
                     continue
             else:
                 blocking = []
@@ -5991,7 +6227,7 @@ def run(
                     continue
                 if open_issues:
                     print(
-                        f"retry: {id_} prerequisite state changed; retrying ({len(open_issues)} open issue(s))",
+                        f"retry: {display_label} prerequisite state changed; retrying ({len(open_issues)} open issue(s))",
                         flush=True,
                     )
             blueprint_id = lookup_update(row) if row.get("upload_mode") == "update" else None
@@ -6004,6 +6240,15 @@ def run(
                 mod_base_plan=mod_base_plan,
                 combination_context=combo_ctx,
             )
+            output_name = naming_disambiguate(job["output_name"], existing_prefab_names(unity))
+            output = prefab_path_for_output_name(output_name)
+            attempt["output_name"] = output_name
+            attempt["output_prefab_path"] = output
+            attempt["display_name"] = output_name
+            job["output_name"] = output_name
+            job["output_prefab_path"] = output
+            job["display_name"] = output_name
+            display_label = output_name
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
@@ -6147,8 +6392,8 @@ def run(
                 {"relative_path": "Assets/KaihenFactory/Prefabs.meta", "is_dir": False},
                 {"relative_path": "Assets/KaihenFactory/Materials", "is_dir": True},
                 {"relative_path": "Assets/KaihenFactory/Materials.meta", "is_dir": False},
-                {"relative_path": f"Assets/KaihenFactory/Materials/{id_}", "is_dir": True},
-                {"relative_path": f"Assets/KaihenFactory/Materials/{id_}.meta", "is_dir": False},
+                {"relative_path": f"Assets/KaihenFactory/Materials/{output_name}", "is_dir": True},
+                {"relative_path": f"Assets/KaihenFactory/Materials/{output_name}.meta", "is_dir": False},
                 {"relative_path": output, "is_dir": False},
                 {"relative_path": output + ".meta", "is_dir": False},
                 {"relative_path": "Assets/Uploader", "is_dir": True},
@@ -6224,12 +6469,12 @@ def run(
             changed = True
             # The durable result is authoritative; successful diagnostics are disposable.
             mark_and_cleanup_success_logs(unity, attempt, logs)
-            print("done:", id_, "CAU registered")
+            print("done:", display_label, "CAU registered")
         except CompatibilityUnconfirmed as exc:
             # The immutable request already records this state; do not create another failure event.
             failed = True
             cleanup_orphan_previews(unity, id_, result_path)
-            print("stopped:", id_, str(exc), file=sys.stderr, flush=True)
+            print("stopped:", display_label, str(exc), file=sys.stderr, flush=True)
         except Exception as exc:
             failed = True
             if (stage == "Unity Batchmode" and isinstance(exc, subprocess.CalledProcessError)
@@ -6280,7 +6525,7 @@ def run(
                             message += " / Unityログ未生成（起動時の出力を参照）"
                     else:
                         message += f" / コマンド: {exc.cmd}"
-            print("stopped:", id_, message, file=sys.stderr, flush=True)
+            print("stopped:", display_label, message, file=sys.stderr, flush=True)
             if isinstance(exc, MissingDependencies) and exc.warning_guids:
                 record_import_warning(attempt, {
                     "error_code": "missing_non_script_dependency_guids",
@@ -6296,7 +6541,7 @@ def run(
                     cleanup_checkpoint(cp_dir)
                     changed = True
                     recovered_batch = True
-                    print("recovered:", id_, "CAU registered")
+                    print("recovered:", display_label, "CAU registered")
                 except (OSError, ValueError, KeyError, TypeError):
                     recovered_batch = False
             if not recovered_batch and cp_dir.exists():
@@ -6458,15 +6703,16 @@ def propose_edit(unity, data, selection_id, instruction):
         overrides = [o for o in overrides if key(o) != key(override)] + [override]
     new_id = str(uuid.uuid4())
     proposal = {k: base[k] for k in ("avatar_product_key", "avatar_prefab_guid", "avatar_package", "items",
-                                    "avatar_name", "platforms", "fit_mode", "source_character", "target_character",
+                                    "avatar_name", "avatar_display_name", "platforms", "fit_mode",
+                                    "source_character", "target_character",
                                     "profile_id", "strip_base_clothing", "mod_base_remove_objects", "mod_base_keep_objects",
                                     "remove_objects", "floor_adjust_offset") if k in base}
     proposal.update(selection_id=new_id, origin="natural_language", decision="proposed",
                     upload_mode="new", visibility="private", compatibility_confirmed=False,
                     compatibility_source="proposal", actionable_now=True, overrides=overrides,
-                    proposal_reason=f"元コーデ {selection_id} のローカルAI編集案。対象と値を確認してから採用してください。")
+                    proposal_reason=f"元コーデ {request_display_name(base)} のローカルAI編集案。対象と値を確認してから採用してください。")
     save(safe(requests, new_id + ".json"), proposal)
-    print(f"改変案を保存しました: {new_id}（まだ改変・Uploadは実行していません）", flush=True)
+    print(f"改変案を保存しました: {request_display_name(proposal)}（まだ改変・Uploadは実行していません）", flush=True)
 
 
 def run_propose(booth, unity, data, db_dir, target):
@@ -6635,6 +6881,7 @@ def run_propose(booth, unity, data, db_dir, target):
             "items": [{
                 "product_key": it_key,
                 "prefab_guid": it_guid,
+                "display_name": it_prod["name"],
                 "package": {"source": it_src, "sha256": it_sha},
                 "remove_objects": [],
                 "fit_mode": fit_mode,
@@ -6645,6 +6892,7 @@ def run_propose(booth, unity, data, db_dir, target):
                 } if conv_req else {}),
             }],
             "avatar_name": f"{av_prod['name']} + {it_prod['name']}",
+            "avatar_display_name": av_prod["name"],
             "fit_mode": fit_mode,
             "source_character": src_char if conv_req else None,
             "target_character": dst_char if conv_req else None,
