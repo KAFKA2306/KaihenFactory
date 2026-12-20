@@ -107,6 +107,42 @@ impl std::fmt::Display for PackageImportError {
     }
 }
 
+fn sorted_candidate_rows(candidates: &mut Vec<Value>) {
+    candidates.sort_by(|a, b| {
+        (
+            a.get("source").and_then(Value::as_str).unwrap_or(""),
+            a.get("sha256").and_then(Value::as_str).unwrap_or(""),
+            a.get("path").and_then(Value::as_str).unwrap_or(""),
+        )
+            .cmp(&(
+                b.get("source").and_then(Value::as_str).unwrap_or(""),
+                b.get("sha256").and_then(Value::as_str).unwrap_or(""),
+                b.get("path").and_then(Value::as_str).unwrap_or(""),
+            ))
+    });
+}
+
+fn conflict_candidate_names(candidates: &[Value]) -> String {
+    let names: BTreeSet<String> = candidates
+        .iter()
+        .filter_map(|c| c.get("source").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    names.into_iter().collect::<Vec<_>>().join("、")
+}
+
+fn conflicting_candidates_message(candidates_by_guid: &BTreeMap<String, Vec<Value>>) -> String {
+    let candidates: Vec<Value> = candidates_by_guid.values().flatten().cloned().collect();
+    let names = conflict_candidate_names(&candidates);
+    let detail = if candidates_by_guid.len() > 1 {
+        format!("対象GUID {}件、候補: {names}", candidates_by_guid.len())
+    } else {
+        format!("候補: {names}")
+    };
+    format!(
+        "依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました（{detail}）。このままでは衣装の依存関係を確定できないため改変を開始できません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。"
+    )
+}
+
 fn guid_re() -> &'static BytesRegex {
     static RE: OnceLock<BytesRegex> = OnceLock::new();
     RE.get_or_init(|| BytesRegex::new(r"\bguid:\s*([0-9a-fA-F]{32})\b").unwrap())
@@ -1504,7 +1540,9 @@ fn import_archives(
                 missing.insert(guid);
                 continue;
             };
-            let rows = lookup(&guid)?;
+            let mut rows = lookup(&guid)?;
+            rows.sort();
+            rows.dedup();
             let preferred: Vec<(String, String)> = rows
                 .iter()
                 .filter(|(src, _)| {
@@ -1584,7 +1622,7 @@ fn import_archives(
                 }
             }
             if conflict {
-                let cands: Vec<Value> = matches
+                let mut cands: Vec<Value> = matches
                     .iter()
                     .map(|m| {
                         json!({
@@ -1594,6 +1632,7 @@ fn import_archives(
                         })
                     })
                     .collect();
+                sorted_candidate_rows(&mut cands);
                 conflict_errors.insert(guid.clone(), cands);
                 continue;
             }
@@ -1777,39 +1816,23 @@ fn import_archives(
         let conflict_guids: Vec<String> = conflict_errors.keys().cloned().collect();
         let mut conflict_refs = BTreeMap::new();
         let mut prerequisites = Vec::new();
-        let mut parts = Vec::new();
         for g in &conflict_guids {
             let cands = &conflict_errors[g];
-            let cand_text = cands
-                .iter()
-                .map(|c| {
-                    let src = c["source"].as_str().unwrap_or("");
-                    let sha = c["sha256"].as_str().unwrap_or("");
-                    let p = c["path"].as_str().unwrap_or("");
-                    format!("{src} ({}) -> {p}", &sha[..sha.len().min(12)])
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
             let refs: Vec<String> = referenced_by
                 .get(g)
                 .map(|s| s.iter().cloned().collect())
                 .unwrap_or_default();
-            let ref_label = if refs.is_empty() {
-                "selected".to_owned()
-            } else {
-                refs.join(", ")
-            };
-            parts.push(format!("{g} ({cand_text}) <- {ref_label}"));
+            let candidate_names = conflict_candidate_names(cands);
             prerequisites.push(json!({
                 "kind": "conflicting_dependency_candidates",
                 "target": g,
-                "summary": format!("GUID {g} に異なる候補が {}件あります: {cand_text}", cands.len()),
+                "summary": format!("GUID {g} の依存候補が内容不一致: {candidate_names}"),
                 "referrers": refs,
             }));
             conflict_refs.insert(g.clone(), refs);
         }
         return Err(PackageImportError::Import(ImportErrorInfo {
-            message: format!("依存先GUIDの候補が複数あります: {}", parts.join("; ")),
+            message: conflicting_candidates_message(&conflict_errors),
             error_code: "conflicting_dependency_candidates".into(),
             target_guid: (conflict_guids.len() == 1).then(|| conflict_guids[0].clone()),
             missing_guids: conflict_guids,

@@ -18,6 +18,7 @@ from semver import Version
 
 import unity_lock
 from unitypackage import (
+    ConflictingDependencyCandidates,
     ImportDependencyError,
     MissingDependencies,
     fail_walk,
@@ -686,6 +687,15 @@ def normalize_event_rows(rows):
 def current_events(unity, directory):
     # Share content reads between uploads that depend on the same assets. Do not
     # trust the old prefab hash to represent changed materials or base prefabs.
+    # Package-manager control manifests are rewritten when a workspace is moved,
+    # restored, or opened by VCC/Unity without changing the resolved package
+    # contents themselves. Keep them as snapshot completeness markers but do not
+    # invalidate historical upload confirmations when only they change.
+    mutable_control_files = {
+        "Packages/manifest.json",
+        "Packages/packages-lock.json",
+        "Packages/vpm-manifest.json",
+    }
     hashes = {}
 
     def current_hash(relative):
@@ -725,7 +735,13 @@ def current_events(unity, directory):
                     or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
                            for v in recorded.values())):
                     raise ValueError("Incomplete dependency snapshot")
-                comparisons = [{"expected": h, "actual": current_hash(p)} for p, h in recorded.items()]
+                comparisons = [
+                    {"expected": h, "actual": current_hash(p)}
+                    for p, h in sorted(recorded.items())
+                    if p not in mutable_control_files
+                ]
+                if not comparisons:
+                    raise ValueError("Incomplete dependency snapshot")
             except (OSError, ValueError, TypeError, KeyError):
                 comparisons = None
         row["dependency_hashes"] = comparisons
@@ -5288,7 +5304,7 @@ def classify_runtime_error(stage, exc, message):
             "resume_condition": "Face Emoの生成物（出力Prefab・ExMenu・FX・FaceEmoProject）の不合格項目を確認し、衣装やアバター設定を見直してから再実行してください。",
         }
     if isinstance(exc, ImportDependencyError):
-        return {
+        result = {
             "error_code": exc.error_code,
             "target_guid": exc.target_guid,
             "missing_guids": exc.missing_guids,
@@ -5297,6 +5313,9 @@ def classify_runtime_error(stage, exc, message):
             "missing_prerequisites": exc.missing_prerequisites,
             "resume_condition": exc.resume_condition,
         }
+        if exc.details:
+            result["details"] = exc.details
+        return result
     if isinstance(exc, CheckpointUserModifiedError):
         return {
             "error_code": "checkpoint_user_modified",
@@ -6236,26 +6255,31 @@ def run(
                         )
                 except (OSError, json.JSONDecodeError, ValueError):
                     pass
-            message = f"{stage}: {type(exc).__name__}: {exc}"
-            if isinstance(exc, subprocess.CalledProcessError):
-                message = f"{stage}: 終了コード {exc.returncode}"
-                if stage == "Unity Batchmode" and unity_log is not None:
-                    details = []
-                    if unity_log.is_file():
-                        try:
-                            with unity_log.open(encoding="utf-8", errors="replace") as log:
-                                for line in log:
-                                    if re.search(r"error CS[0-9]+|\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)|No valid Unity Editor license found|License is not active", line, re.I):
-                                        details.append(line.strip()[:500])
-                                        details = details[-3:]
-                        except OSError as log_error:
-                            details.append(f"ログを読めません: {log_error}")
-                    if details:
-                        message += " / " + " / ".join(details)
-                    if not unity_log.is_file():
-                        message += " / Unityログ未生成（起動時の出力を参照）"
-                else:
-                    message += f" / コマンド: {exc.cmd}"
+            is_conflict = isinstance(exc, ConflictingDependencyCandidates)
+            if is_conflict:
+                # Keep stderr/status concise; candidates and referrers stay in the detail event.
+                message = str(exc)
+            else:
+                message = f"{stage}: {type(exc).__name__}: {exc}"
+                if isinstance(exc, subprocess.CalledProcessError):
+                    message = f"{stage}: 終了コード {exc.returncode}"
+                    if stage == "Unity Batchmode" and unity_log is not None:
+                        details = []
+                        if unity_log.is_file():
+                            try:
+                                with unity_log.open(encoding="utf-8", errors="replace") as log:
+                                    for line in log:
+                                        if re.search(r"error CS[0-9]+|\b[A-Za-z]+Exception:|batchmode.*(?:abort|fail)|fatal error|compilation failed|executeMethod.*(?:not found|failed)|No valid Unity Editor license found|License is not active", line, re.I):
+                                            details.append(line.strip()[:500])
+                                            details = details[-3:]
+                            except OSError as log_error:
+                                details.append(f"ログを読めません: {log_error}")
+                        if details:
+                            message += " / " + " / ".join(details)
+                        if not unity_log.is_file():
+                            message += " / Unityログ未生成（起動時の出力を参照）"
+                    else:
+                        message += f" / コマンド: {exc.cmd}"
             print("stopped:", id_, message, file=sys.stderr, flush=True)
             if isinstance(exc, MissingDependencies) and exc.warning_guids:
                 record_import_warning(attempt, {
@@ -6293,6 +6317,13 @@ def run(
             cleanup_orphan_previews(unity, id_, result_path)
             error_details = classify_runtime_error(stage, exc, message)
             problem(attempt, "error", message, stage, **error_details)
+            if is_conflict:
+                print(
+                    "診断詳細の保存先:",
+                    f".kaihenfactory/events/{attempt['attempt_id']}.json",
+                    file=sys.stderr,
+                    flush=True,
+                )
             active.unlink(missing_ok=True)
             if stage == "VPM依存・Unity拡張の準備":
                 print("共通のVPM依存を復元できないため、残りの予約は未処理のまま保持します。", flush=True)

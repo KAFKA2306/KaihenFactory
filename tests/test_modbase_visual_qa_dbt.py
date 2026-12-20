@@ -1650,6 +1650,257 @@ class UploadResultReconciliationTests(unittest.TestCase):
                 self.assertIn("確認済み", req_md)
                 self.assertIn(request_specs[0][7], req_md)
 
+    def test_upload_confirmation_survives_workspace_relocation_and_control_manifest_rewrite(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            old_unity = root / "old" / "unity"
+            new_unity = root / "relocated" / "unity"
+            db_dir = root / "db"
+            sources = db_dir / "sources"
+            public = db_dir / "public"
+            sources.mkdir(parents=True)
+            public.mkdir(parents=True)
+
+            sid = "11111111-1111-4111-8111-111111111111"
+            req_hash = "A" * 64
+            out_guid = "1" * 32
+            blueprint = "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            attempt = "22222222-2222-4222-8222-222222222222"
+            prefab_rel = f"Assets/KaihenFactory/Prefabs/{sid}.prefab"
+            setting_rel = f"Assets/Uploader/KaihenFactory/{sid}.asset"
+            prefab_bytes = b"%YAML 1.1\nGameObject:\n  m_Name: Relocated\n"
+            prefab_sha = kaihen.hashlib.sha256(prefab_bytes).hexdigest()
+
+            files = {
+                prefab_rel: prefab_bytes,
+                f"{prefab_rel}.meta": f"fileFormatVersion: 2\nguid: {out_guid}\nPrefabImporter:\n".encode(),
+                setting_rel: b"%YAML 1.1\nMonoBehaviour:\n  m_Name: upload\n",
+                f"{setting_rel}.meta": b"fileFormatVersion: 2\nguid: " + (b"2" * 32) + b"\nTextScriptImporter:\n",
+                "Assets/Shared/Outfit.mat": b"%YAML 1.1\nMaterial:\n  m_Name: Outfit\n",
+                "Packages/manifest.json": b'{"dependencies": {}}\n',
+                "Packages/packages-lock.json": b'{"dependencies": {}}\n',
+                "Packages/vpm-manifest.json": b'{"dependencies": {}, "locked": {}}\n',
+                "ProjectSettings/ProjectVersion.txt": b"m_EditorVersion: 2022.3.22f1\n",
+            }
+            for relative, payload in files.items():
+                path = old_unity / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+            previews = old_unity / ".kaihenfactory" / "previews" / sid
+            previews.mkdir(parents=True)
+            preview_paths = []
+            for angle in ("front", "diagonal", "back", "feet"):
+                relative = f".kaihenfactory/previews/{sid}/{angle}.png"
+                preview_paths.append(relative)
+                (old_unity / relative).write_bytes(b"\x89PNG\r\n\x1a\n" + angle.encode())
+
+            dependencies = [
+                {
+                    "path": relative,
+                    "sha256": kaihen.hashlib.sha256(payload).hexdigest(),
+                }
+                for relative, payload in sorted(files.items())
+            ]
+            event = {
+                "event_id": "upload-relocated",
+                "event_type": "upload",
+                "attempt_id": attempt,
+                "selection_id": sid,
+                "stage": "upload",
+                "symptom": None,
+                "occurred_at": "2026-12-01T00:00:00Z",
+                "request_hash": req_hash.lower(),
+                "output_prefab_guid": out_guid,
+                "prefab_sha256": prefab_sha,
+                "upload_setting_id": setting_rel,
+                "platform": "windows",
+                "upload_result": "success",
+                "blueprint_id": blueprint,
+                "source": "cau_0_3_12",
+                "occurred_at_epoch_ms": 1764547200000,
+                "error_code": None,
+                "missing_guids": [],
+                "script_guids": [],
+                "target_guid": None,
+                "issue_id": None,
+                "occurrence_event_id": None,
+                "cause": None,
+                "resolution": None,
+                "evidence": None,
+                "resolution_result": None,
+                "resume_condition": None,
+                "condition_hash": None,
+                "referenced_by": [],
+                "missing_prerequisites": [],
+                "dependencies": dependencies,
+            }
+            event_path = old_unity / ".kaihenfactory" / "events" / "upload-relocated.json"
+            event_path.parent.mkdir(parents=True)
+            event_path.write_text(json.dumps(event), encoding="utf-8")
+            result = {
+                "selection_id": sid,
+                "request_hash": req_hash.lower(),
+                "state": "cau_registered",
+                "attempt_id": attempt,
+                "output_prefab_path": prefab_rel,
+                "output_prefab_guid": out_guid,
+                "upload_setting_id": setting_rel,
+                "fit_mode": "native",
+                "source_character": None,
+                "target_character": None,
+                "profile_id": None,
+                "mochifitter_stage1_config": None,
+                "mochifitter_stage2_config": None,
+                "converted_outfit_prefab_paths": [],
+                "converted_outfit_prefab_guids": [],
+                "requested_visibility": "private",
+                "visibility_note": "private",
+                "scale_compensation": None,
+                "retarget_max_pos_delta": None,
+                "retarget_max_rot_delta": None,
+                "sdk_autofix_applied": False,
+                "preview_status": "rendered",
+                "preview_reason": None,
+                "preview_paths": preview_paths,
+                "visual_qa_status": "passed",
+                "visual_qa_summary": "ok",
+                "visual_qa_checks": [],
+                "mod_base_applied_removals": [],
+                "mod_base_remaining_active": [],
+                "combination_rule_hits": [],
+                "auto_combination_adjustments": [],
+                "validation_warnings": [],
+                "validation_errors": [],
+            }
+            result_path = old_unity / ".kaihenfactory" / "results" / f"{sid}.json"
+            result_path.parent.mkdir(parents=True)
+            result_path.write_text(json.dumps(result), encoding="utf-8")
+
+            request = {
+                "selection_id": sid,
+                "origin": "manual",
+                "decision": "accepted",
+                "request_hash": req_hash.lower(),
+                "saved_at_ns": 1,
+                "avatar_name": "Relocated",
+                "compatibility_confirmed": True,
+                "compatibility_source": "manual",
+                "platforms": ["windows"],
+                "supersedes_selection_id": None,
+                "update_from_selection_id": None,
+                "upload_mode": "new",
+                "visibility": "private",
+                "public_confirmed": False,
+                "fit_mode": "native",
+                "source_character": None,
+                "target_character": None,
+                "profile_id": None,
+                "strip_base_clothing": False,
+                "mod_base_remove_objects": [],
+                "mod_base_keep_objects": [],
+                "remove_objects": [],
+                "floor_adjust_offset": None,
+                "overrides": [],
+                "avatar_product_key": "local:av",
+                "avatar_prefab_guid": out_guid,
+                "avatar_package": {"source": "av.unitypackage", "sha256": "a" * 64},
+                "items": [],
+                "proposal_key": None,
+                "proposal_score": None,
+                "proposal_budget_jpy": None,
+                "extra_cost_jpy": None,
+                "conversion_required": False,
+                "actionable_now": True,
+                "external_product_id": None,
+                "external_booth_url": None,
+                "external_thumbnail_url": None,
+                "caveats": [],
+                "proposal_reason": None,
+                "condition_hash": None,
+            }
+            product = {
+                "product_key": "local:av",
+                "booth_folder": "av",
+                "product_id": "100001",
+                "name": "Relocated Avatar",
+                "product_type": "3Dキャラクター",
+                "purchased": True,
+                "saved": True,
+                "image_uri": None,
+                "source": "synthetic",
+                "packages": [],
+            }
+
+            def publish(unity):
+                results = list(kaihen.current_results(unity, unity / ".kaihenfactory" / "results"))
+                events = list(kaihen.current_events(unity, unity / ".kaihenfactory" / "events"))
+                payloads = {
+                    "products": [product],
+                    "requests": [request],
+                    "results": results,
+                    "events": events,
+                    "assets": [],
+                    "combination_rules": [],
+                    "free_candidates": [],
+                    "local_mochifitter_configs": [],
+                    "mod_base_overrides": [],
+                    "mochifitter_profiles": [],
+                    "prefab_inspections": [],
+                    "public_knowledge": [],
+                }
+                for name, rows in payloads.items():
+                    (sources / f"{name}.ndjson").write_text(
+                        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + ("\n" if rows else ""),
+                        encoding="utf-8",
+                    )
+                self._run_dbt(db_dir, public)
+
+            shutil.copytree(old_unity, new_unity)
+            for relative, payload in {
+                "Packages/manifest.json": b'{"dependencies": {"reordered": true}}\n',
+                "Packages/packages-lock.json": b'{"dependencies": {"locked": true}}\n',
+                "Packages/vpm-manifest.json": b'{"dependencies": {"vpm": true}, "locked": {}}\n',
+            }.items():
+                (new_unity / relative).write_bytes(payload)
+
+            restored_results = list(kaihen.current_results(new_unity, new_unity / ".kaihenfactory" / "results"))
+            self.assertEqual(restored_results[0]["current_prefab_sha256"], prefab_sha)
+            restored_events = list(kaihen.current_events(new_unity, new_unity / ".kaihenfactory" / "events"))
+            hashes = restored_events[0]["dependency_hashes"]
+            self.assertIsNotNone(hashes)
+            self.assertEqual(len(hashes), len(dependencies) - 3)
+            self.assertTrue(all(pair["expected"] == pair["actual"] for pair in hashes))
+
+            publish(new_unity)
+            import duckdb
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                upload = con.execute(
+                    "select state, blueprint_id, confirmation_status from main.mart_uploads where selection_id = ?",
+                    [sid],
+                ).fetchone()
+                target = con.execute(
+                    "select blueprint_id, platforms, pending_updates from main.mart_update_targets where selection_id = ?",
+                    [sid],
+                ).fetchone()
+            self.assertEqual(upload, ("upload_confirmed_cau", blueprint, "confirmed"))
+            self.assertEqual(target, (blueprint, ["windows"], 0))
+
+            # Any real dependency content change still invalidates confirmation and update target.
+            (new_unity / "Assets/Shared/Outfit.mat").write_bytes(b"%YAML 1.1\nMaterial:\n  m_Name: Changed\n")
+            publish(new_unity)
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                upload = con.execute(
+                    "select state, blueprint_id from main.mart_uploads where selection_id = ?",
+                    [sid],
+                ).fetchone()
+                target = con.execute(
+                    "select count(*) from main.mart_update_targets where selection_id = ?",
+                    [sid],
+                ).fetchone()
+            self.assertEqual(upload[0], "upload_review_required")
+            self.assertIsNone(upload[1])
+            self.assertEqual(target[0], 0)
+
 
 class MixedMochiFitterRoutingTests(unittest.TestCase):
     def _base_request(self, items, **extra):

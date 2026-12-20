@@ -45,6 +45,7 @@
 ### サポート対象外（ご自身または各提供元での確認をお願いします）
 
 - 第三者クリエイターが販売・配布する個別アバターや衣装自体のデータ不備・破損・規約違反
+- Light Limit Changer 1.14.4 の NDMF ビルド時 `NullReferenceException`（`Editor/Utils.cs:13` の `EditorStyles.foldout`）など、上流 VPM パッケージ本体に起因する不具合。再現条件・根拠・回避策・上流への引き継ぎは [docs/light-limit-changer-batchmode-crash.md](docs/light-limit-changer-batchmode-crash.md) を参照してください。
 - MochiFitter プロファイル未提供の組み合わせに対する独自手動ウェイト調整・3D モデリング修正
 - VRChat アカウントのアップロード権限不足（Visitor 等）・VRChat サーバー障害・Unity ライセンス認証エラー・BOOTH 購入/ログイン障害
 - リポジトリソースの改変版や非推奨環境（Windows 11 64bit 以外、Unity 2022.3.22f1 以外のバージョン）での動作

@@ -14,7 +14,8 @@ with events as (
             when strpos(lower(coalesce(symptom, '')), 'no valid unity editor license') > 0
               or strpos(lower(coalesce(symptom, '')), 'license is not active') > 0 then 'unity_license_inactive'
             when strpos(lower(coalesce(symptom, '')), 'guid already exists at a different path') > 0 then 'guid_path_collision'
-            when strpos(lower(coalesce(symptom, '')), 'conflicting dependency candidates for guid') > 0 then 'conflicting_dependency_candidates'
+            when strpos(lower(coalesce(symptom, '')), 'conflicting dependency candidates for guid') > 0
+              or strpos(coalesce(symptom, ''), '依存アセットの候補が複数あり') > 0 then 'conflicting_dependency_candidates'
             when strpos(lower(coalesce(symptom, '')), 'manual import required for asset type') > 0 then 'unsupported_asset_type'
             when strpos(lower(coalesce(symptom, '')), 'existing asset content conflict') > 0 then 'existing_asset_content_conflict'
             when strpos(lower(coalesce(symptom, '')), 'existing importer mismatch') > 0 then 'existing_importer_mismatch'

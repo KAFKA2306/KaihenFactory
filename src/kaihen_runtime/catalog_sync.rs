@@ -613,10 +613,25 @@ pub fn current_events(unity: &Path, directory: &Path) -> Result<Vec<Value>, Stri
                     {
                         return Err("Incomplete dependency snapshot".into());
                     }
+                    // Package-manager control manifests are rewritten when a workspace is
+                    // moved, restored, or opened by VCC/Unity without changing the resolved
+                    // package contents. Keep them required for snapshot validation but do not
+                    // invalidate historical upload confirmations when only they change.
                     let mut cmp = Vec::with_capacity(recorded.len());
                     for (p, expected) in recorded {
+                        if matches!(
+                            p.as_str(),
+                            "Packages/manifest.json"
+                                | "Packages/packages-lock.json"
+                                | "Packages/vpm-manifest.json"
+                        ) {
+                            continue;
+                        }
                         let actual = current_hash(&p)?;
                         cmp.push(json!({ "expected": expected, "actual": actual }));
+                    }
+                    if cmp.is_empty() {
+                        return Err("Incomplete dependency snapshot".into());
                     }
                     Ok(cmp)
                 })();

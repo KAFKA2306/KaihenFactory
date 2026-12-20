@@ -5823,8 +5823,19 @@ pub fn run_create_avatar(
                         }
                     }
                 }
+                let conflict_detail = matches!(
+                    &exc,
+                    ActionError::ImportDependency(info)
+                        if info.error_code == "conflicting_dependency_candidates"
+                );
                 let mut message = if matches!(exc, ActionError::SubprocessFailed { .. }) {
                     exc.to_string()
+                } else if conflict_detail {
+                    // Keep stderr/status concise; candidates and referrers stay in the detail event.
+                    match &exc {
+                        ActionError::ImportDependency(info) => info.message.clone(),
+                        _ => unreachable!(),
+                    }
                 } else {
                     let kind_label = match &exc {
                         ActionError::ImportDependency(_) => "ImportDependencyError",
@@ -5887,6 +5898,13 @@ pub fn run_create_avatar(
                 let details = classify_runtime_error(&stage, &exc, &message);
                 cleanup_orphan_previews(unity, &id, &result_path);
                 problem(&attempt, "error", &message, Some(&stage), details)?;
+                if conflict_detail {
+                    let aid = attempt
+                        .get("attempt_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    eprintln!("診断詳細の保存先: .kaihenfactory/events/{aid}.json");
+                }
                 let _ = fs::remove_file(&active);
                 if stage == "VPM依存・Unity拡張の準備" {
                     println!(
