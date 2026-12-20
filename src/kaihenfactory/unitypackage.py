@@ -9,6 +9,7 @@ import shutil
 import stat
 import tarfile
 import tempfile
+import time
 import uuid
 import unity_lock
 from contextlib import ExitStack, closing, contextmanager
@@ -1382,18 +1383,183 @@ def import_archives(
         return warnings
 
 
+INSPECT_ROOT_REL = "Assets/__KaihenInspect__"
+INSPECT_ROOT_META_REL = "Assets/__KaihenInspect__.meta"
+INSPECT_MARKER_NAME = "inspect-staging-owner.json"
+
+
+def _retry_unlink(path):
+    """Remove an owned temporary file, tolerating short Windows handle release lag."""
+    for attempt in range(6):
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            transient = exc.errno in (5, 13, 32, 33) or getattr(exc, "winerror", None) in (5, 32, 33)
+            if not transient or attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _inspect_marker_path(unity, scratch_dir):
+    if scratch_dir is None:
+        return safe(unity, "Library/KaihenFactory/" + INSPECT_MARKER_NAME)
+    root = Path(scratch_dir)
+    if not no_links(root):
+        raise ValueError("検査管理情報の保存先にリンクが含まれています: " + str(root))
+    return root / INSPECT_MARKER_NAME
+
+
+def _inspect_unity_key(unity):
+    try:
+        resolved = Path(unity).resolve()
+    except OSError:
+        resolved = Path(unity)
+    return os.path.normcase(str(resolved))
+
+
+def _write_inspect_marker(marker_path, unity, created_root, created_root_meta,
+                          created_files, created_dirs):
+    payload = {
+        "schema_version": 1,
+        "unity_project": _inspect_unity_key(unity),
+        "root": INSPECT_ROOT_REL,
+        "root_meta": INSPECT_ROOT_META_REL,
+        "created_root": bool(created_root),
+        "created_root_meta": bool(created_root_meta),
+        "files": sorted({p.relative_to(unity).as_posix() for p in created_files}),
+        "dirs": sorted({p.relative_to(unity).as_posix() for p in created_dirs}),
+    }
+    parent = marker_path.parent
+    if not no_links(parent):
+        raise ValueError("検査管理情報の保存先にリンクが含まれています: " + str(parent))
+    tmp = marker_path.with_name(marker_path.name + ".tmp")
+    if not no_links(tmp):
+        raise ValueError("検査管理情報にリンクが含まれています: " + str(tmp))
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), encoding="utf-8")
+    os.replace(tmp, marker_path)
+
+
+def _cleanup_previous_inspect_staging(unity, marker_path):
+    """Recover only files explicitly recorded as ours by a prior inspection marker.
+
+    Any user/unknown entry under Assets/__KaihenInspect__ is preserved; the caller
+    fails closed if the directory is still non-empty afterwards.
+    """
+    marker_path = Path(marker_path)
+    if not marker_path.exists():
+        return
+    if not no_links(marker_path) or not marker_path.is_file():
+        raise ValueError("Assets/__KaihenInspect__ の管理情報が安全でないため保持してください")
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("Assets/__KaihenInspect__ の管理情報を読めないため保持してください: " + str(exc)) from exc
+    if (not isinstance(marker, dict)
+            or marker.get("schema_version") != 1
+            or marker.get("root") != INSPECT_ROOT_REL
+            or marker.get("root_meta") != INSPECT_ROOT_META_REL
+            or marker.get("unity_project") != _inspect_unity_key(unity)):
+        raise ValueError("Assets/__KaihenInspect__ の管理情報が一致しないため保持してください")
+
+    inspect_root = safe(unity, INSPECT_ROOT_REL)
+    inspect_meta = safe(unity, INSPECT_ROOT_META_REL)
+    marker_files_raw = marker.get("files")
+    marker_dirs_raw = marker.get("dirs")
+    if not isinstance(marker_files_raw, list) or not isinstance(marker_dirs_raw, list):
+        raise ValueError("Assets/__KaihenInspect__ の管理情報が不正なため保持してください")
+    prefix = INSPECT_ROOT_REL + "/"
+    owned_files = set()
+    owned_dirs = set()
+    for bucket, values in ((owned_files, marker_files_raw), (owned_dirs, marker_dirs_raw)):
+        for rel in values:
+            if not isinstance(rel, str) or not rel.startswith(prefix) or "\\" in rel:
+                raise ValueError("Assets/__KaihenInspect__ の管理情報が不正なため保持してください")
+            if any(part in ("", ".", "..") for part in rel.split("/")):
+                raise ValueError("Assets/__KaihenInspect__ の管理情報が不正なため保持してください")
+            candidate = safe(unity, rel)
+            if (not candidate.resolve().is_relative_to(inspect_root.resolve())
+                    or rel in (INSPECT_ROOT_REL, INSPECT_ROOT_META_REL)):
+                raise ValueError("Assets/__KaihenInspect__ の管理情報が不正なため保持してください")
+            bucket.add(rel)
+
+    # Remove only explicitly owned files. Unknown entries are never touched.
+    failed_owned = False
+    for rel in sorted(owned_files):
+        path = safe(unity, rel)
+        if not no_links(path):
+            failed_owned = True
+            continue
+        try:
+            if path.is_file():
+                _retry_unlink(path)
+        except OSError:
+            failed_owned = True
+    # Remove only owned directories when empty, deepest first.
+    for rel in sorted(owned_dirs, key=lambda r: (r.count("/"), len(r)), reverse=True):
+        path = safe(unity, rel)
+        if not path.exists():
+            continue
+        if not no_links(path) or not path.is_dir():
+            failed_owned = True
+            continue
+        try:
+            if not any(path.iterdir()):
+                path.rmdir()
+        except OSError:
+            failed_owned = True
+
+    root_present = inspect_root.exists()
+    if inspect_root.exists():
+        if not no_links(inspect_root) or not inspect_root.is_dir():
+            failed_owned = True
+        elif not any(inspect_root.iterdir()):
+            if marker.get("created_root"):
+                try:
+                    inspect_root.rmdir()
+                    root_present = False
+                except OSError:
+                    failed_owned = True
+        else:
+            root_present = True
+            # Keep any unknown entries; they make the caller fail closed.
+    if (not failed_owned and marker.get("created_root_meta")
+            and inspect_meta.is_file() and no_links(inspect_meta)
+            and not inspect_root.exists()):
+        try:
+            _retry_unlink(inspect_meta)
+        except OSError:
+            failed_owned = True
+    if not failed_owned and marker_path.is_file() and no_links(marker_path):
+        try:
+            _retry_unlink(marker_path)
+        except OSError:
+            pass
+    if failed_owned:
+        raise ValueError(
+            "Assets/__KaihenInspect__ の管理対象を完全に削除できないため保持しました"
+        )
+
+
 @contextmanager
 def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
     """Temporarily stage unimported non-script prefab closures with strict ownership tracking."""
     if not items:
         yield {}
         return
-    inspect_root = safe(unity, "Assets/__KaihenInspect__")
-    inspect_meta = safe(unity, "Assets/__KaihenInspect__.meta")
+    inspect_root = safe(unity, INSPECT_ROOT_REL)
+    inspect_meta = safe(unity, INSPECT_ROOT_META_REL)
+    marker_path = _inspect_marker_path(unity, scratch_dir)
 
     for check_path in (unity / "Assets", inspect_root, inspect_meta):
         if not no_links(check_path):
             raise ValueError("一時保存先のパスにリンクが含まれています: " + str(check_path))
+
+    # Recover managed leftovers from an interrupted/partially cleaned prior run
+    # before deciding whether the directory contains unmanaged user assets.
+    _cleanup_previous_inspect_staging(unity, marker_path)
 
     if inspect_root.exists():
         if not inspect_root.is_dir() or any(inspect_root.iterdir()):
@@ -1407,13 +1573,17 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
 
     def _cleanup():
         unknown = []
+        failed_owned = []
         root_resolved = inspect_root.resolve()
         for fpath in reversed(created_files):
             if not no_links(fpath):
                 unknown.append(str(fpath))
                 continue
-            if fpath.is_file() and fpath.resolve().is_relative_to(root_resolved):
-                fpath.unlink()
+            try:
+                if fpath.is_file() and fpath.resolve().is_relative_to(root_resolved):
+                    _retry_unlink(fpath)
+            except OSError:
+                failed_owned.append(str(fpath))
         for dpath in sorted(created_dirs, key=lambda p: len(p.parts), reverse=True):
             if not dpath.exists():
                 continue
@@ -1424,7 +1594,10 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
             if leftovers:
                 unknown.extend(p.relative_to(unity).as_posix() for p in leftovers)
                 continue
-            dpath.rmdir()
+            try:
+                dpath.rmdir()
+            except OSError:
+                failed_owned.append(str(dpath))
         if inspect_root.exists():
             if not no_links(inspect_root) or not inspect_root.is_dir():
                 unknown.append("Assets/__KaihenInspect__")
@@ -1433,14 +1606,26 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
                 if leftovers:
                     unknown.extend(p.relative_to(unity).as_posix() for p in leftovers)
                 elif created_root:
-                    inspect_root.rmdir()
-        if not unknown and created_root_meta and inspect_meta.is_file() and no_links(inspect_meta):
+                    try:
+                        inspect_root.rmdir()
+                    except OSError:
+                        failed_owned.append(str(inspect_root))
+        if not unknown and not failed_owned and created_root_meta and inspect_meta.is_file() and no_links(inspect_meta):
             if not inspect_root.exists():
-                inspect_meta.unlink()
-        if unknown:
+                try:
+                    _retry_unlink(inspect_meta)
+                except OSError:
+                    failed_owned.append(str(inspect_meta))
+        if not unknown and not failed_owned and marker_path.is_file() and no_links(marker_path):
+            try:
+                _retry_unlink(marker_path)
+            except OSError:
+                pass
+        if unknown or failed_owned:
+            remaining = sorted(set(unknown + failed_owned))[:10]
             raise ValueError(
                 "Assets/__KaihenInspect__ に不明な内容が残ったため保持しました: "
-                + ", ".join(sorted(set(unknown))[:10])
+                + ", ".join(remaining)
             )
 
     guids, _ = installed(unity)
@@ -1555,6 +1740,10 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
                         staged_guids[g] = rel_asset
                         if g == pg:
                             staged_paths[it["cache_key"]] = rel_asset
+        _write_inspect_marker(
+            marker_path, unity, created_root, created_root_meta,
+            created_files, created_dirs,
+        )
         yield staged_paths
     finally:
         _cleanup()

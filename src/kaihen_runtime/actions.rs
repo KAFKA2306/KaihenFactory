@@ -4446,6 +4446,182 @@ fn create_attempt_logs_dir(unity: &Path, attempt: &Value) -> Result<PathBuf, Str
     Ok(logs)
 }
 
+const PREVIEW_ANGLES: [&str; 4] = ["front", "diagonal", "back", "feet"];
+const SUCCESS_LOG_MARKER: &str = ".kaihen-success-cleanup.json";
+
+fn is_transient_remove_error(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5 | 13 | 32 | 33))
+}
+
+const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
+
+fn remove_file_with_retry(path: &Path) -> bool {
+    for attempt in 0..6usize {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) if is_transient_remove_error(&e) && attempt < 5 => {
+                std::thread::sleep(Duration::from_millis(
+                    RETRY_DELAYS_MS[attempt.min(4)],
+                ));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn remove_dir_with_retry(path: &Path) -> bool {
+    for attempt in 0..6usize {
+        match fs::remove_dir(path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) if is_transient_remove_error(&e) && attempt < 5 => {
+                std::thread::sleep(Duration::from_millis(
+                    RETRY_DELAYS_MS[attempt.min(4)],
+                ));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn cleanup_orphan_previews(unity: &Path, selection_id: &str, result_path: &Path) {
+    let Ok(sid) = validate_uuid_str(selection_id) else {
+        return;
+    };
+    if result_path.is_file() {
+        return;
+    }
+    let Ok(preview_dir) = safe_rel(unity, &format!(".kaihenfactory/previews/{sid}")) else {
+        return;
+    };
+    for angle in PREVIEW_ANGLES {
+        let Ok(preview) = safe_rel(&preview_dir, &format!("{angle}.png")) else {
+            continue;
+        };
+        if preview.is_file() && no_links(&preview) {
+            let _ = remove_file_with_retry(&preview);
+        }
+    }
+    if preview_dir.is_dir() && no_links(&preview_dir) {
+        let empty = fs::read_dir(&preview_dir)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = fs::remove_dir(&preview_dir);
+        }
+    }
+}
+
+fn mark_and_cleanup_success_logs(attempt: &Value, logs: &Path) {
+    if !logs.is_dir() || !no_links(logs) {
+        return;
+    }
+    if let Some(aid) = attempt
+        .get("attempt_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| validate_uuid_str(raw).ok())
+    {
+        if let Ok(marker) = safe_rel(logs, SUCCESS_LOG_MARKER) {
+            let _ = save_json(
+                &marker,
+                &json!({"schema_version": 1, "attempt_id": aid}),
+            );
+        }
+    }
+    for name in ["unity.log", "launcher.log"] {
+        let Ok(target) = safe_rel(logs, name) else {
+            return;
+        };
+        if !target.exists() {
+            continue;
+        }
+        if !target.is_file() || !no_links(&target) {
+            return;
+        }
+        if !remove_file_with_retry(&target) {
+            return;
+        }
+    }
+    if let Ok(marker) = safe_rel(logs, SUCCESS_LOG_MARKER) {
+        if marker.exists() {
+            let _ = remove_file_with_retry(&marker);
+        }
+    }
+    let _ = remove_dir_with_retry(logs);
+}
+
+fn cleanup_marked_success_logs(unity: &Path) {
+    let Ok(logs_root) = safe_rel(unity, ".kaihenfactory/logs") else {
+        return;
+    };
+    if !logs_root.is_dir() || !no_links(&logs_root) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&logs_root) else {
+        return;
+    };
+    let mut marked: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() || !no_links(&dir) {
+            continue;
+        }
+        let Some(name) = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|n| validate_uuid_str(n).is_ok())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Ok(marker) = safe_rel(&dir, SUCCESS_LOG_MARKER) else {
+            continue;
+        };
+        if !marker.is_file() || !no_links(&marker) {
+            continue;
+        }
+        let Ok(payload) = read_json(&marker) else {
+            continue;
+        };
+        if payload.get("schema_version").and_then(Value::as_i64) != Some(1)
+            || payload.get("attempt_id").and_then(Value::as_str) != Some(name.as_str())
+        {
+            continue;
+        }
+        marked.push((dir, marker));
+    }
+    marked.sort();
+    for (dir, marker) in marked {
+        let mut all_removed = true;
+        for name in ["unity.log", "launcher.log"] {
+            let Ok(target) = safe_rel(&dir, name) else {
+                all_removed = false;
+                continue;
+            };
+            if !target.exists() {
+                continue;
+            }
+            if !target.is_file() || !no_links(&target) {
+                all_removed = false;
+                continue;
+            }
+            if !remove_file_with_retry(&target) {
+                all_removed = false;
+            }
+        }
+        if !all_removed {
+            continue;
+        }
+        if marker.exists() && (!marker.is_file() || !no_links(&marker) || !remove_file_with_retry(&marker)) {
+            continue;
+        }
+        let _ = remove_dir_with_retry(&dir);
+    }
+}
+
 fn record_attempt_problem(
     root: &Path,
     unity: &Path,
@@ -4674,6 +4850,7 @@ pub fn recover_active_attempt(
                             outcome.mutated = true;
                         }
                         let _ = fs::remove_file(&active);
+                        cleanup_orphan_previews(unity, &old_sid, &result);
                         outcome.clean_ok = false;
                         return Ok(outcome);
                     }
@@ -4691,6 +4868,7 @@ pub fn recover_active_attempt(
             )? {
                 outcome.mutated = true;
             }
+            cleanup_orphan_previews(unity, &old_sid, &result);
         }
     } else {
         if read_json(&result)?.get("request_hash") != old.get("request_hash") {
@@ -4795,6 +4973,50 @@ pub fn record_writer_lock_busy_events(unity: &Path, selection_ids: &[String]) ->
     Ok(written)
 }
 
+pub fn validate_create_avatar_selection_ids(unity: &Path, selection_ids: &[String]) -> Result<(), String> {
+    if selection_ids.is_empty() {
+        return Ok(());
+    }
+    let mut normalized = Vec::new();
+    for raw in selection_ids {
+        let sid = validate_uuid_str(raw)
+            .map_err(|_| "選択内容の識別子が不正です。".to_owned())?;
+        if !normalized.contains(&sid) {
+            normalized.push(sid);
+        }
+    }
+    let requests = history_rows(&safe_rel(unity, ".kaihenfactory/requests")?, false)?;
+    let superseded: HashSet<String> = requests
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.get("decision").and_then(Value::as_str),
+                Some("accepted" | "cancelled" | "dismissed")
+            )
+        })
+        .filter_map(|r| {
+            r.get("supersedes_selection_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let current_accepted: HashSet<String> = requests
+        .iter()
+        .filter(|r| r.get("decision").and_then(Value::as_str) == Some("accepted"))
+        .filter_map(|r| r.get("selection_id").and_then(Value::as_str))
+        .filter(|id| !superseded.contains(*id))
+        .map(str::to_owned)
+        .collect();
+    for sid in &normalized {
+        if !current_accepted.contains(sid) {
+            return Err(format!(
+                "{sid} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_create_avatar(
     root: &Path,
     booth: &Path,
@@ -4808,6 +5030,11 @@ pub fn run_create_avatar(
     if unity_only && selection_ids.len() != 1 {
         return Err("2回目以降の再開では --selection-id を1つだけ指定してください".into());
     }
+    if let Err(msg) = validate_create_avatar_selection_ids(unity, selection_ids) {
+        eprintln!("stopped: {msg}");
+        return Ok((false, false));
+    }
+    cleanup_marked_success_logs(unity);
     let active = safe_rel(data, "active-attempt.json")?;
     let response = safe_rel(data, "batch-result.json")?;
     let mutated = std::cell::Cell::new(false);
@@ -5023,6 +5250,7 @@ pub fn run_create_avatar(
                 Some(&legacy_check),
             ) {
                 failed = true;
+                cleanup_orphan_previews(unity, &id, &result_path);
                 eprintln!("stopped: {id} {reason}");
                 continue;
             }
@@ -5116,6 +5344,7 @@ pub fn run_create_avatar(
                         .as_deref()
                         .unwrap_or("前提条件を解消してから同じ選択を再実行してください")
                 );
+                cleanup_orphan_previews(unity, &id, &result_path);
                 return Ok(());
             }
             if !open_issues.is_empty() {
@@ -5518,6 +5747,7 @@ pub fn run_create_avatar(
                     });
                 }
             }
+            drop(cmd);
 
             println!("KAIHEN_PROGRESS: 生成結果を確定中...");
             stage = "生成結果の確定".into();
@@ -5528,17 +5758,7 @@ pub fn run_create_avatar(
             cleanup_checkpoint(&cp_dir)?;
             let _ = resolve_previous(&attempt, &result_path)?;
             changed = true;
-            if let Err(e) = (|| -> std::io::Result<()> {
-                if ulog.exists() {
-                    fs::remove_file(&ulog)?;
-                }
-                if llog.exists() {
-                    fs::remove_file(&llog)?;
-                }
-                fs::remove_dir(&logs)
-            })() {
-                eprintln!("Unityログの削除に失敗: {e}");
-            }
+            mark_and_cleanup_success_logs(&attempt, &logs);
             println!("done: {id} CAU registered");
             Ok(())
         })();
@@ -5547,6 +5767,7 @@ pub fn run_create_avatar(
             Ok(()) => {}
             Err(ActionError::CompatibilityUnconfirmed(msg)) => {
                 failed = true;
+                cleanup_orphan_previews(unity, &id, &result_path);
                 eprintln!("stopped: {id} {msg}");
             }
             Err(mut exc) => {
@@ -5664,6 +5885,7 @@ pub fn run_create_avatar(
                     }
                 }
                 let details = classify_runtime_error(&stage, &exc, &message);
+                cleanup_orphan_previews(unity, &id, &result_path);
                 problem(&attempt, "error", &message, Some(&stage), details)?;
                 let _ = fs::remove_file(&active);
                 if stage == "VPM依存・Unity拡張の準備" {
@@ -6396,6 +6618,118 @@ mod faceemo_precheck_error_tests {
         );
         assert_eq!(fallback["missing_prerequisites"][0]["summary"], json!("FACEEMO_FALLBACK"));
         assert_eq!(fallback["missing_prerequisites"][0]["referrers"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_selection_fails_before_recovery_side_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let booth = temp.path().join("booth");
+        let unity = temp.path().join("unity");
+        let data = unity.join("Library/KaihenFactory");
+        let db_dir = temp.path().join("db");
+        fs::create_dir_all(unity.join(".kaihenfactory/requests")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&booth).unwrap();
+        fs::create_dir_all(&db_dir).unwrap();
+        let active = data.join("active-attempt.json");
+        let sentinel = "{\"attempt_id\":\"12345678-1234-1234-1234-123456789abc\"}";
+        fs::write(&active, sentinel).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        let stale = "00000000-0000-4000-8000-000000000001".to_owned();
+        let (ok, mutated) = run_create_avatar(
+            &root,
+            &booth,
+            &unity,
+            &data,
+            &db_dir,
+            &db,
+            &[stale],
+            false,
+        )
+        .unwrap();
+        assert!(!ok);
+        assert!(!mutated);
+        assert_eq!(fs::read_to_string(&active).unwrap(), sentinel);
+    }
+
+    #[test]
+    fn orphan_previews_are_removed_only_when_no_result_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path().join("unity");
+        let sid = "12345678-1234-1234-1234-123456789abc";
+        let preview_dir = unity.join(format!(".kaihenfactory/previews/{sid}"));
+        fs::create_dir_all(&preview_dir).unwrap();
+        for angle in PREVIEW_ANGLES {
+            fs::write(preview_dir.join(format!("{angle}.png")), b"preview").unwrap();
+        }
+        fs::write(preview_dir.join("keep.png"), b"user").unwrap();
+        let result = unity.join(format!(".kaihenfactory/results/{sid}.json"));
+        fs::create_dir_all(result.parent().unwrap()).unwrap();
+        cleanup_orphan_previews(&unity, sid, &result);
+        for angle in PREVIEW_ANGLES {
+            assert!(!preview_dir.join(format!("{angle}.png")).exists());
+        }
+        assert!(preview_dir.join("keep.png").is_file());
+
+        fs::write(&result, b"{}").unwrap();
+        for angle in PREVIEW_ANGLES {
+            fs::write(preview_dir.join(format!("{angle}.png")), b"preview").unwrap();
+        }
+        cleanup_orphan_previews(&unity, sid, &result);
+        for angle in PREVIEW_ANGLES {
+            assert!(preview_dir.join(format!("{angle}.png")).is_file());
+        }
+    }
+
+    #[test]
+    fn success_logs_defer_locked_cleanup_and_preserve_failure_logs() {
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path().join("unity");
+        let aid = "12345678-1234-1234-1234-123456789abc";
+        let attempt = json!({"attempt_id": aid, "selection_id": aid});
+        let logs = unity.join(format!(".kaihenfactory/logs/{aid}"));
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("unity.log"), b"done").unwrap();
+        // A directory at launcher.log stops deletion after the marker is written.
+        fs::create_dir(logs.join("launcher.log")).unwrap();
+        mark_and_cleanup_success_logs(&attempt, &logs);
+        assert!(!logs.join("unity.log").exists());
+        assert!(logs.join(SUCCESS_LOG_MARKER).is_file());
+        fs::remove_dir(logs.join("launcher.log")).unwrap();
+        fs::write(logs.join("launcher.log"), b"done").unwrap();
+        cleanup_marked_success_logs(&unity);
+        assert!(!logs.exists());
+
+        let failed_id = "22345678-1234-1234-1234-123456789abc";
+        let failed_logs = unity.join(format!(".kaihenfactory/logs/{failed_id}"));
+        fs::create_dir_all(&failed_logs).unwrap();
+        fs::write(failed_logs.join("unity.log"), b"failed").unwrap();
+        fs::write(failed_logs.join("launcher.log"), b"failed").unwrap();
+        cleanup_marked_success_logs(&unity);
+        assert!(failed_logs.join("unity.log").is_file());
+        assert!(failed_logs.join("launcher.log").is_file());
+
+        let unknown_id = "32345678-1234-1234-1234-123456789abc";
+        let unknown_logs = unity.join(format!(".kaihenfactory/logs/{unknown_id}"));
+        fs::create_dir_all(&unknown_logs).unwrap();
+        fs::write(unknown_logs.join("unity.log"), b"done").unwrap();
+        fs::write(unknown_logs.join("launcher.log"), b"done").unwrap();
+        fs::write(unknown_logs.join("notes.txt"), b"user").unwrap();
+        save_json(
+            &unknown_logs.join(SUCCESS_LOG_MARKER),
+            &json!({"schema_version": 1, "attempt_id": unknown_id}),
+        )
+        .unwrap();
+        cleanup_marked_success_logs(&unity);
+        assert!(!unknown_logs.join("unity.log").exists());
+        assert!(!unknown_logs.join("launcher.log").exists());
+        assert!(unknown_logs.join("notes.txt").is_file());
     }
 }
 
