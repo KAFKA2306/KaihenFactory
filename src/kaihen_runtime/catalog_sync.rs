@@ -1372,25 +1372,154 @@ fn folder_has_unitypackage(folder: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
+pub fn parse_booth_item_url(raw: &str) -> Result<(String, String), String> {
+    let cleaned = raw.trim();
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = URL_RE.get_or_init(|| {
+        Regex::new(r"^https://booth\.pm/(?:ja|en)/items/([0-9]+)/?$").unwrap()
+    });
+    let Some(caps) = re.captures(cleaned) else {
+        return Err(
+            "BOOTHの商品URLではありません。https://booth.pm/ja/items/<数字> の形式で入力してください。 次の操作: ブラウザのBOOTH商品ページのURLをコピーして入力し直してください。"
+                .into(),
+        );
+    };
+    let product_id = caps.get(1).expect("product id capture").as_str().to_owned();
+    Ok((product_id.clone(), format!("https://booth.pm/ja/items/{product_id}")))
+}
+
+fn reserved_download_progress(
+    booth: &Path,
+    meta: &BTreeMap<String, Value>,
+    product_id: &str,
+) -> (&'static str, &'static str, &'static str) {
+    let mut has_folder = false;
+    let mut has_package = false;
+    for (folder_name, rec) in meta {
+        if rec.get("product_id").and_then(Value::as_str) != Some(product_id) {
+            continue;
+        }
+        let folder = booth.join(folder_name);
+        if folder.is_dir() {
+            has_folder = true;
+            if no_links(&folder) && folder_has_unitypackage(&folder).unwrap_or(false) {
+                has_package = true;
+                break;
+            }
+        }
+    }
+    if has_package {
+        (
+            "downloaded",
+            "BOOTH保存先にダウンロード済みです。",
+            "「再同期」を押すと衣装として一覧へ反映されます。",
+        )
+    } else if has_folder {
+        (
+            "needs_repair",
+            "フォルダはありますが .unitypackage が見つかりません。",
+            "公式BOOTH Library Managerで再ダウンロードするか、.unitypackage を配置して「再同期」を押してください。",
+        )
+    } else {
+        (
+            "waiting_for_download",
+            "BOOTH保存先にまだダウンロードされていません。",
+            "公式BOOTH Library Managerで商品をダウンロードし、BOOTH保存先へ保存したあと「再同期」を押してください。",
+        )
+    }
+}
+
+fn normalize_reserved_downloads(
+    booth: &Path,
+    meta: &BTreeMap<String, Value>,
+    raw_reserved: &[Value],
+) -> Vec<Value> {
+    let mut by_pid: BTreeMap<u64, Value> = BTreeMap::new();
+    for row in raw_reserved {
+        let Some(pid) = row.get("product_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok((parsed_pid, canonical)) = parse_booth_item_url(
+            row.get("booth_url").and_then(Value::as_str).unwrap_or(""),
+        ) else {
+            continue;
+        };
+        if parsed_pid != pid {
+            continue;
+        }
+        let (state, reason, next_action) = reserved_download_progress(booth, meta, pid);
+        let title = row
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(pid);
+        let reserved_at = row
+            .get("reserved_at_utc")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        by_pid.insert(
+            pid.parse().unwrap_or(0),
+            json!({
+                "product_id": pid,
+                "title": title,
+                "booth_url": canonical,
+                "reserved_at_utc": reserved_at,
+                "state": state,
+                "reason": reason,
+                "next_action": next_action,
+            }),
+        );
+    }
+    by_pid.into_values().collect()
+}
+
+fn reserved_summary(reserved: &[Value]) -> (usize, usize, usize, usize) {
+    let waiting = reserved
+        .iter()
+        .filter(|row| row.get("state").and_then(Value::as_str) == Some("waiting_for_download"))
+        .count();
+    let repair = reserved
+        .iter()
+        .filter(|row| row.get("state").and_then(Value::as_str) == Some("needs_repair"))
+        .count();
+    let downloaded = reserved
+        .iter()
+        .filter(|row| row.get("state").and_then(Value::as_str) == Some("downloaded"))
+        .count();
+    (reserved.len(), waiting, repair, downloaded)
+}
+
 pub fn build_download_queue(
     root: &Path,
     booth: &Path,
     catalog: &Value,
+) -> Result<Value, String> {
+    build_download_queue_inner(root, booth, catalog, &[])
+}
+
+fn build_download_queue_inner(
+    root: &Path,
+    booth: &Path,
+    catalog: &Value,
+    reserved_downloads: &[Value],
 ) -> Result<Value, String> {
     let meta = booth_metadata(root)?;
     let mut unfetched_registered: Vec<(bool, bool, bool, u64, Value)> = Vec::new();
     static FOLDER_RE: OnceLock<Regex> = OnceLock::new();
     let folder_re = FOLDER_RE.get_or_init(|| Regex::new(r"^b[0-9]+$").unwrap());
 
-    for (folder_name, rec) in meta {
-        if !folder_re.is_match(&folder_name) {
+    for (folder_name, rec) in &meta {
+        if !folder_re.is_match(folder_name) {
             continue;
         }
         let pid_str = rec.get("product_id").and_then(Value::as_str).unwrap_or("");
         if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let folder = booth.join(&folder_name);
+        let folder = booth.join(folder_name.as_str());
         let reason = if !no_links(&folder) || !folder.is_dir() {
             "not_in_booth_dir"
         } else if !folder_has_unitypackage(&folder)? {
@@ -1408,7 +1537,7 @@ pub fn build_download_queue(
             .get("name")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&folder_name)
+            .unwrap_or(folder_name.as_str())
             .to_owned();
         let is_outfit = is_outfit_category(category.as_deref());
         let is_3d = is_3d_category(category.as_deref());
@@ -1486,18 +1615,26 @@ pub fn build_download_queue(
         .iter()
         .filter(|i| is_outfit_category(i["category"].as_str()))
         .count();
+    let reserved = normalize_reserved_downloads(booth, &meta, reserved_downloads);
+    let (reserved_total, reserved_waiting, reserved_repair, reserved_downloaded) =
+        reserved_summary(&reserved);
 
     Ok(json!({
         "schema_version": 1,
         "unfetched_registered": unfetched_items,
         "free_candidates": free_candidates,
         "mochifitter_recommended": mochifitter_recommended,
+        "reserved_downloads": reserved,
         "summary": {
             "unfetched_registered_total": unfetched_items.len(),
             "unfetched_registered_3d": three_d_count,
             "unfetched_registered_outfit": outfit_count,
             "free_candidates_total": free_candidates.len(),
             "mochifitter_recommended_total": mochifitter_recommended.len(),
+            "reserved_downloads_total": reserved_total,
+            "reserved_downloads_waiting": reserved_waiting,
+            "reserved_downloads_needs_repair": reserved_repair,
+            "reserved_downloads_downloaded": reserved_downloaded,
             "generated_at_utc": Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true),
         },
     }))
@@ -1509,8 +1646,16 @@ pub fn write_download_queue(
     data: &Path,
     catalog: &Value,
 ) -> Result<Value, String> {
-    let queue = build_download_queue(root, booth, catalog)?;
     let queue_path = safe_rel(data, "download-queue.json")?;
+    let reserved = if queue_path.is_file() {
+        read_json(&queue_path)
+            .ok()
+            .and_then(|v| v.get("reserved_downloads").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let queue = build_download_queue_inner(root, booth, catalog, &reserved)?;
     save_json(&queue_path, &queue)?;
     Ok(queue)
 }
@@ -1767,7 +1912,7 @@ pub fn refresh_locked(
             ("mochifitter_free_targets", "select profile_id, avatar_product_id, avatar_product_key, avatar_name, avatar_name_key, profile_version, download_product_id, download_url, download_host, url_kind, free, official, forward, reverse, owned_avatar, product_saved, installed_locally, missing_local, convertible_item_count, priority_score, priority_reason from main.mart_mochifitter_free_targets order by priority_score desc, avatar_name, profile_id"),
             ("outfit_suggestion_cards", OUTFIT_SUGGESTION_CARDS_SQL),
             ("free_booth_candidates", "select product_id, title, category, selection_role, discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url, matched_avatar_keys, matched_avatar_names, matched_count from main.mart_free_candidates order by discovery_priority, matched_count desc, like_count desc, product_id asc limit 120"),
-            ("update_targets", "select selection_id, avatar_product_key, avatar_name, platforms from main.mart_update_targets where pending_updates = 0 order by saved_at_ns desc nulls last, selection_id"),
+            ("update_targets", "select selection_id, avatar_product_key, avatar_name, platforms, blueprint_id, pending_updates from main.mart_update_targets order by saved_at_ns desc nulls last, selection_id"),
             ("uploads", "select * from main.mart_uploads order by selection_id, platform"),
             ("proposals", "select * from main.mart_proposals order by (decision = 'proposed') desc, proposal_score desc, selection_id"),
             ("issues", "select issue_id, event_type, state, selection_id, stage, stage_label, error_code, target_guid, symptom, symptom_summary, symptom_detail, occurrences, resolution, last_event_id, occurrence_source, missing_guids, referenced_by, missing_prerequisites, resume_condition, condition_hash, public_remedy_candidates from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
@@ -1911,4 +2056,147 @@ pub fn run_background_sync(root: &Path) -> Result<i32, String> {
     )?;
     println!("KAIHEN_SYNC_COMPLETE");
     Ok(0)
+}
+
+#[cfg(test)]
+mod download_reservation_tests {
+    use super::*;
+
+    fn create_booth_db(path: &Path) -> SqliteConnection {
+        let conn = SqliteConnection::open(path).unwrap();
+        conn.execute_batch(
+            "create table sub_categories (id integer primary key, name text);
+             create table booth_items (id integer primary key, name text, sub_category integer, thumbnail_url text);
+             create table registered_items (id text primary key, booth_item_id integer);",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "insert into sub_categories (id, name) values (1, '3D衣装'), (2, '3D髪型');
+             insert into booth_items (id, name, sub_category) values
+                 (100, 'Fetched Outfit', 1),
+                 (200, 'Pending Hair', 2),
+                 (300, 'Missing Outfit', 1),
+                 (400, 'Missing Outfit 2', 1);
+             insert into registered_items (id, booth_item_id) values
+                 ('b100', 100), ('b200', 200), ('b300', 300), ('b400', 400);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn parse_booth_item_url_accepts_only_item_urls_and_canonicalizes() {
+        assert_eq!(
+            parse_booth_item_url(" https://booth.pm/ja/items/12345/ ").unwrap(),
+            ("12345".to_owned(), "https://booth.pm/ja/items/12345".to_owned())
+        );
+        assert_eq!(
+            parse_booth_item_url("https://booth.pm/en/items/0099").unwrap(),
+            ("0099".to_owned(), "https://booth.pm/ja/items/0099".to_owned())
+        );
+        for bad in [
+            "",
+            "12345",
+            "http://booth.pm/ja/items/12345",
+            "https://booth.pm/ja/items/",
+            "https://booth.pm/ja/items/abc",
+            "https://booth.pm/ja/items/123/extra",
+            "https://booth.pm/ja/items/123?x=1",
+            "https://booth.pm/fr/items/123",
+            "https://evil.example/ja/items/123",
+        ] {
+            let err = parse_booth_item_url(bad).expect_err("invalid URL must fail");
+            assert!(err.contains("BOOTHの商品URLではありません"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn write_download_queue_preserves_and_reconciles_reserved_downloads_locally() {
+        let root = tempfile::tempdir().unwrap();
+        let booth = root.path().join("booth");
+        let data = root.path().join("unity/Library/KaihenFactory");
+        fs::create_dir_all(booth.join("b100")).unwrap();
+        fs::create_dir_all(booth.join("b200")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(booth.join("b100/outfit.unitypackage"), b"pkg").unwrap();
+        fs::write(booth.join("b200/README.txt"), b"docs").unwrap();
+        let db_path = root.path().join("booth.db");
+        let _conn = create_booth_db(&db_path);
+        fs::write(
+            root.path().join("config.json"),
+            json!({"booth_library_db": db_path.to_string_lossy()}).to_string(),
+        )
+        .unwrap();
+        let catalog = json!({});
+        let queue_path = data.join("download-queue.json");
+
+        let first = write_download_queue(root.path(), &booth, &data, &catalog).unwrap();
+        let unfetched_ids: Vec<&str> = first["unfetched_registered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["product_id"].as_str())
+            .collect();
+        assert_eq!(unfetched_ids.len(), 3, "fetched b100 must be excluded: {unfetched_ids:?}");
+        assert!(unfetched_ids.contains(&"200") && unfetched_ids.contains(&"300") && unfetched_ids.contains(&"400"));
+        assert_eq!(first["reserved_downloads"].as_array().unwrap().len(), 0);
+        assert_eq!(first["summary"]["reserved_downloads_total"], 0);
+
+        let mut queued = read_json(&queue_path).unwrap();
+        queued["reserved_downloads"] = json!([
+            {"product_id": "400", "title": "Waiting Outfit", "booth_url": "https://booth.pm/ja/items/400", "reserved_at_utc": "t4"},
+            {"product_id": "100", "title": "Fetched Outfit", "booth_url": "https://booth.pm/en/items/100/", "reserved_at_utc": "t1"},
+            {"product_id": "200", "title": "   ", "booth_url": "https://booth.pm/ja/items/200", "reserved_at_utc": "t2"},
+            {"product_id": "300", "title": "Pending Outfit", "booth_url": "https://booth.pm/ja/items/300", "reserved_at_utc": "t3"},
+            {"product_id": "bad", "title": "Bad PID", "booth_url": "https://booth.pm/ja/items/1"},
+            {"product_id": "555", "title": "Mismatch", "booth_url": "https://booth.pm/ja/items/999"}
+        ]);
+        save_json(&queue_path, &queued).unwrap();
+
+        let second = write_download_queue(root.path(), &booth, &data, &catalog).unwrap();
+        let saved = read_json(&queue_path).unwrap();
+        assert_eq!(second, saved);
+        let reserved = saved["reserved_downloads"].as_array().unwrap();
+        let ids: Vec<&str> = reserved
+            .iter()
+            .filter_map(|row| row["product_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["100", "200", "300", "400"], "reservations must be sorted and invalid rows ignored");
+        assert_eq!(reserved[0]["state"], "downloaded");
+        assert_eq!(reserved[0]["booth_url"], "https://booth.pm/ja/items/100");
+        assert_eq!(reserved[0]["title"], "Fetched Outfit");
+        assert_eq!(reserved[1]["state"], "needs_repair");
+        assert_eq!(reserved[1]["title"], "200");
+        assert!(reserved[1]["reason"].as_str().unwrap().contains(".unitypackage"));
+        assert_eq!(reserved[2]["state"], "waiting_for_download");
+        assert_eq!(reserved[3]["state"], "waiting_for_download");
+        let summary = &saved["summary"];
+        assert_eq!(summary["reserved_downloads_total"], 4);
+        assert_eq!(summary["reserved_downloads_waiting"], 2);
+        assert_eq!(summary["reserved_downloads_needs_repair"], 1);
+        assert_eq!(summary["reserved_downloads_downloaded"], 1);
+        let unfetched_after: Vec<&str> = saved["unfetched_registered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["product_id"].as_str())
+            .collect();
+        assert_eq!(unfetched_after.len(), 3, "unfetched queue must be rebuilt alongside preserved reservations");
+
+        // normalize_reserved_downloads directly ignores duplicate/invalid stored entries.
+        let meta = booth_metadata(root.path()).unwrap();
+        let normalized = normalize_reserved_downloads(
+            &booth,
+            &meta,
+            &[
+                json!({"product_id": "300", "title": "", "booth_url": "https://booth.pm/ja/items/300"}),
+                json!({"product_id": "300", "title": "Last Title", "booth_url": "https://booth.pm/ja/items/300"}),
+                json!({"product_id": "not-digits", "title": "x", "booth_url": "https://booth.pm/ja/items/1"}),
+            ],
+        );
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0]["product_id"], "300");
+        assert_eq!(normalized[0]["title"], "Last Title");
+        assert_eq!(normalized[0]["state"], "waiting_for_download");
+    }
 }
