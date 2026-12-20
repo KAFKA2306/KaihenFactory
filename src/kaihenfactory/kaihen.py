@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import closing, contextmanager
 from functools import cache
@@ -5511,6 +5512,180 @@ def check_unity_resume_prerequisites(
     return None
 
 
+class InvalidCreateSelectionError(ValueError):
+    pass
+
+
+def validate_create_avatar_selection_ids(unity, selection_ids):
+    """Fail closed before create-avatar side effects when an explicit ID is stale/invalid."""
+    if not selection_ids:
+        return
+    normalized = []
+    for raw in selection_ids:
+        try:
+            normalized.append(identity({"selection_id": raw}))
+        except (ValueError, TypeError):
+            raise InvalidCreateSelectionError("選択内容の識別子が不正です。")
+    requests_dir = safe(unity, ".kaihenfactory/requests")
+    requests = list(history_rows(requests_dir)) if requests_dir.exists() else []
+    superseded = {
+        r.get("supersedes_selection_id")
+        for r in requests
+        if r.get("decision") in ("accepted", "cancelled", "dismissed")
+    }
+    current_accepted = {
+        identity(r)
+        for r in requests
+        if r.get("decision") == "accepted" and identity(r) not in superseded
+    }
+    for sid in normalized:
+        if sid not in current_accepted:
+            raise InvalidCreateSelectionError(
+                f"{sid} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）"
+            )
+
+
+PREVIEW_ANGLES = ("front", "diagonal", "back", "feet")
+SUCCESS_LOG_MARKER = ".kaihen-success-cleanup.json"
+
+
+def cleanup_orphan_previews(unity, selection_id, result_path):
+    """Remove only the known preview PNGs of a failed attempt that has no result."""
+    try:
+        sid = identity({"selection_id": selection_id})
+    except (ValueError, TypeError):
+        return False
+    if Path(result_path).is_file():
+        return False
+    removed = False
+    try:
+        preview_dir = safe(unity, ".kaihenfactory/previews/" + sid)
+    except (OSError, ValueError):
+        return False
+    for angle in PREVIEW_ANGLES:
+        try:
+            preview = safe(unity, f".kaihenfactory/previews/{sid}/{angle}.png")
+        except (OSError, ValueError):
+            continue
+        if preview.is_file() and no_links(preview):
+            try:
+                preview.unlink(missing_ok=True)
+                removed = True
+            except OSError:
+                pass
+    if preview_dir.is_dir() and no_links(preview_dir):
+        try:
+            preview_dir.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
+def _remove_file_with_retry(path, attempts=6):
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+    for attempt in range(attempts):
+        try:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError as exc:
+            transient = exc.errno in (5, 13, 32, 33) or getattr(exc, "winerror", None) in (5, 32, 33)
+            if not transient or attempt >= attempts - 1:
+                return False
+            time.sleep(delays[min(attempt, len(delays) - 1)])
+    return False
+
+
+def _remove_dir_with_retry(path, attempts=6):
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+    for attempt in range(attempts):
+        try:
+            path.rmdir()
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            transient = exc.errno in (5, 13, 32, 33) or getattr(exc, "winerror", None) in (5, 32, 33)
+            if not transient or attempt >= attempts - 1:
+                return False
+            time.sleep(delays[min(attempt, len(delays) - 1)])
+    return False
+
+
+def _marked_success_log_dirs(unity):
+    try:
+        logs_root = safe(unity, ".kaihenfactory/logs")
+    except (OSError, ValueError):
+        return []
+    if not logs_root.is_dir() or not no_links(logs_root):
+        return []
+    out = []
+    for entry in sorted(logs_root.iterdir()):
+        if not entry.is_dir() or not no_links(entry):
+            continue
+        marker = entry / SUCCESS_LOG_MARKER
+        if not marker.is_file() or not no_links(marker):
+            continue
+        try:
+            payload = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema_version") != 1
+            or payload.get("attempt_id") != entry.name
+        ):
+            continue
+        out.append((entry, marker))
+    return out
+
+
+def cleanup_marked_success_logs(unity):
+    """Safely finish deferred cleanup of successful attempt logs only."""
+    for logs_dir, marker in _marked_success_log_dirs(unity):
+        all_removed = True
+        for name in ("unity.log", "launcher.log"):
+            target = safe(logs_dir, name)
+            if target.exists() and (not target.is_file() or not no_links(target)):
+                all_removed = False
+                continue
+            if target.exists() and not _remove_file_with_retry(target):
+                all_removed = False
+        if all_removed:
+            if marker.exists() and not _remove_file_with_retry(marker):
+                continue
+            _remove_dir_with_retry(logs_dir)
+
+
+def mark_and_cleanup_success_logs(unity, attempt, logs_dir):
+    """Mark a durable successful attempt's logs disposable and remove them with retry."""
+    try:
+        if not logs_dir.is_dir() or not no_links(logs_dir):
+            return
+        marker = safe(logs_dir, SUCCESS_LOG_MARKER)
+    except (OSError, ValueError):
+        return
+    try:
+        save(marker, {
+            "schema_version": 1,
+            "attempt_id": str(uuid.UUID(str(attempt["attempt_id"]))),
+        })
+    except (OSError, ValueError):
+        pass
+    for name in ("unity.log", "launcher.log"):
+        try:
+            target = safe(logs_dir, name)
+            if not target.exists():
+                continue
+            if not target.is_file() or not no_links(target):
+                return
+        except (OSError, ValueError):
+            return
+        if not _remove_file_with_retry(target):
+            return
+    _remove_file_with_retry(marker)
+    _remove_dir_with_retry(logs_dir)
+
+
 def run(
     booth,
     unity,
@@ -5535,6 +5710,16 @@ def run(
         raise ValueError("--unity-only requires exactly one --selection-id")
     active = safe(data, "active-attempt.json")
     response = safe(data, "batch-result.json")
+    # Validate explicit selection IDs before any recovery/rollback side effects.
+    try:
+        validate_create_avatar_selection_ids(unity, selection_ids or ())
+    except InvalidCreateSelectionError as exc:
+        print(f"stopped: {exc}", file=sys.stderr, flush=True)
+        return False
+    try:
+        cleanup_marked_success_logs(unity)
+    except (OSError, ValueError):
+        pass
     def mark_mutated():
         if isinstance(mutated_out, dict):
             mutated_out["mutated"] = True
@@ -5664,8 +5849,10 @@ def run(
                             "前回の中断処理を安全停止しました（対象ファイルが手動変更されています）: " + str(cp_exc),
                             **classify_runtime_error(old.get("stage", "kaihen"), cp_exc, str(cp_exc)),
                         )
+                        cleanup_orphan_previews(unity, identity(old), result)
                         active.unlink()
                         return False
+                    cleanup_orphan_previews(unity, identity(old), result)
                     problem(
                         old,
                         "crash",
@@ -5674,6 +5861,7 @@ def run(
                         resume_condition="中断前の未完了変更を復元しました。内容を確認してから「保存済みを再開」で再試行してください。",
                     )
                 else:
+                    cleanup_orphan_previews(unity, identity(old), result)
                     problem(old, "crash", "前回の中断処理の部分生成物を保持しています: " + str(exc))
         else:
             if read_json(result).get("request_hash") != old["request_hash"]:
@@ -5748,6 +5936,7 @@ def run(
                 )
                 if reason is not None:
                     failed = True
+                    cleanup_orphan_previews(unity, id_, result_path)
                     print(f"stopped: {id_} {reason}", file=sys.stderr, flush=True)
                     continue
             else:
@@ -5779,6 +5968,7 @@ def run(
                         file=sys.stderr,
                         flush=True,
                     )
+                    cleanup_orphan_previews(unity, id_, result_path)
                     continue
                 if open_issues:
                     print(
@@ -6014,16 +6204,12 @@ def run(
             resolve_previous(attempt, result_path)
             changed = True
             # The durable result is authoritative; successful diagnostics are disposable.
-            try:
-                unity_log.unlink(missing_ok=True)
-                launcher_log.unlink(missing_ok=True)
-                logs.rmdir()
-            except OSError as cleanup_error:
-                print("Unityログの削除に失敗:", cleanup_error, file=sys.stderr)
+            mark_and_cleanup_success_logs(unity, attempt, logs)
             print("done:", id_, "CAU registered")
         except CompatibilityUnconfirmed as exc:
             # The immutable request already records this state; do not create another failure event.
             failed = True
+            cleanup_orphan_previews(unity, id_, result_path)
             print("stopped:", id_, str(exc), file=sys.stderr, flush=True)
         except Exception as exc:
             failed = True
@@ -6104,6 +6290,7 @@ def run(
                         f"{stage}: {type(exc).__name__}: {exc}; "
                         f"checkpoint cleanup safely refused: {cp_exc}"
                     )
+            cleanup_orphan_previews(unity, id_, result_path)
             error_details = classify_runtime_error(stage, exc, message)
             problem(attempt, "error", message, stage, **error_details)
             active.unlink(missing_ok=True)
@@ -6573,11 +6760,21 @@ def main(argv=None):
         unity_only = False
         raw_command = " ".join(args)
         if args[0] == "create-avatar":
-            review, selection_ids, unity_only = parse_create_avatar_request_args(args)
+            try:
+                review, selection_ids, unity_only = parse_create_avatar_request_args(args)
+            except ValueError as exc:
+                print(f"stopped: {exc}", file=sys.stderr, flush=True)
+                return 2
             args = ["create-avatar"]
         if args == ["refresh-catalog"]:
             print("KAIHEN_PROGRESS: Unity・Vaultの保存先を準備中", flush=True)
         booth, unity, db_dir, target = paths(create=args == ["refresh-catalog"])
+        if args == ["create-avatar"] and selection_ids:
+            try:
+                validate_create_avatar_selection_ids(unity, selection_ids)
+            except InvalidCreateSelectionError as exc:
+                print(f"stopped: {exc}", file=sys.stderr, flush=True)
+                return 2
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock"), command=raw_command):

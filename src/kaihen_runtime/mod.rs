@@ -10,7 +10,7 @@ use actions::{
     approve_visual_review, archive_stopped_requests, cancel_pending, dismiss_generated,
     parse_create_avatar_request_args, propose_edit, record_writer_lock_busy_events,
     recover_active_attempt, resolve_cancelled_issues, run_create_avatar, run_propose,
-    save_combination_rule,
+    save_combination_rule, validate_create_avatar_selection_ids,
 };
 use catalog_sync::{refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
@@ -173,7 +173,13 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     let mut unity_only = false;
     let raw_command = args.join(" ");
     if cmd == "create-avatar" {
-        let parsed = parse_create_avatar_request_args(&args).map_err(Err)?;
+        let parsed = match parse_create_avatar_request_args(&args) {
+            Ok(parsed) => parsed,
+            Err(msg) => {
+                eprintln!("stopped: {msg}");
+                return Ok(2);
+            }
+        };
         review = parsed.0;
         selection_ids = parsed.1;
         unity_only = parsed.2;
@@ -192,6 +198,12 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
         return Err(Err("Usage: kaihenfactory --task recover-attempt".into()));
     }
     let paths = resolve_paths(root, is_refresh).map_err(Err)?;
+    if is_create && !selection_ids.is_empty() {
+        if let Err(msg) = validate_create_avatar_selection_ids(&paths.unity, &selection_ids) {
+            eprintln!("stopped: {msg}");
+            return Ok(2);
+        }
+    }
     let data = safe_rel(&paths.unity, "Library/KaihenFactory").map_err(Err)?;
     fs::create_dir_all(&data).map_err(|e| Err(e.to_string()))?;
     let lock_path = safe_rel(&data, "writer.lock").map_err(Err)?;

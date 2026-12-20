@@ -660,6 +660,12 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             booth, unity, db_dir, target, _data = self._make_workspace(Path(tmp))
             (db_dir / "kaihen.duckdb").write_bytes(b"stub")
             sid = str(uuid.uuid4())
+            reqs = unity / ".kaihenfactory" / "requests"
+            reqs.mkdir(parents=True, exist_ok=True)
+            (reqs / f"{sid}.json").write_text(
+                json.dumps({"selection_id": sid, "decision": "accepted"}),
+                encoding="utf-8",
+            )
 
             class FakeDuckConn:
                 def close(self):
