@@ -27,6 +27,10 @@ run_windows = '''
 powershell.exe -NoProfile -Command "& { $ErrorActionPreference = 'Stop'; $hasCargo = $null -ne (Get-Command cargo -ErrorAction SilentlyContinue); if (-not $hasCargo) { foreach ($cand in @('.\kaihenfactory.exe', '.\target\release\kaihenfactory.exe')) { if (Test-Path -LiteralPath $cand) { & $cand; exit $LASTEXITCODE } } }; cargo run --release; exit $LASTEXITCODE }"
 '''
 
+[tasks.reconcile-uploads]
+description = "VRChat送信結果とBlueprint IDを保存済みコーデへ再送なしで再照合する"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} reconcile-uploads"
+
 [tasks.refresh-catalog]
 description = "BOOTH商品一覧・改変履歴・DuckDB・Obsidianを更新し、Unityを準備する"
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} refresh-catalog"

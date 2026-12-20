@@ -1386,6 +1386,42 @@ fn open_review_task_args(selection_ids: &[String]) -> Vec<String> {
     args
 }
 
+fn upload_card_display_name(row: &Value, fallback: &str) -> String {
+    row["display_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| row["avatar_name"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn upload_confirmation_summary(row: &Value) -> Option<(String, theme::Tone)> {
+    let status = row["confirmation_status"].as_str().unwrap_or("");
+    if status == "confirmed" {
+        if let Some(bp) = row["blueprint_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some((format!("Blueprint ID: {bp}"), theme::Tone::Success));
+        }
+    }
+    if matches!(status, "pending" | "ambiguous") {
+        return Some(("確認中".to_owned(), theme::Tone::Warning));
+    }
+    if let Some(label) = row["confirmation_label"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if label == "確認中" {
+            return Some(("確認中".to_owned(), theme::Tone::Warning));
+        }
+        if label.starts_with("avtr_") {
+            return Some((format!("Blueprint ID: {label}"), theme::Tone::Success));
+        }
+        return Some((label.to_owned(), theme::Tone::Neutral));
+    }
+    row["blueprint_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|bp| (format!("Blueprint ID: {bp}"), theme::Tone::Success))
+}
+
 fn format_upload_guidance(row: &Value, prefer_stop_reason: bool) -> Option<String> {
     let raw = if prefer_stop_reason {
         row["stop_reason"]
@@ -2072,6 +2108,7 @@ fn should_clear_input_watch_after_task(task: &str) -> bool {
     matches!(
         task,
         "refresh-catalog"
+            | "reconcile-uploads"
             | "create-avatar"
             | "recover-attempt"
             | "propose"
@@ -7312,6 +7349,7 @@ impl App {
                         let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
                         let mut open_review_requested = false;
+                        let mut reconcile_requested = false;
                         let mut review_selection_toggle: Option<String> = None;
                         let llm_ready = local_llm_configured();
 
@@ -7340,6 +7378,14 @@ impl App {
                                     {
                                         open_review_requested = true;
                                     }
+                                }
+                                if ui
+                                    .add_enabled(self.ready && idle, egui::Button::new("送信結果を再照合"))
+                                    .on_hover_text("VRChat の送信結果と CAU の完了記録を、保存済みコーデへ再送なしで照合し直します。")
+                                    .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                    .clicked()
+                                {
+                                    reconcile_requested = true;
                                 }
                             });
                         });
@@ -7467,7 +7513,7 @@ impl App {
                                         let st = row["state"].as_str().unwrap_or("");
                                         theme::card_frame(false).show(ui, |ui| {
                                             ui.horizontal_wrapped(|ui| {
-                                                ui.label(egui::RichText::new(row["avatar_name"].as_str().unwrap_or("要対応の予約")).strong());
+                                                ui.label(egui::RichText::new(upload_card_display_name(row, "要対応の予約")).strong());
                                                 theme::badge(
                                                     ui,
                                                     upload_state_tone(Some(st)),
@@ -7481,6 +7527,9 @@ impl App {
                                                         .small()
                                                         .color(theme::MUTED_FOREGROUND),
                                                 );
+                                                if let Some((label, tone)) = upload_confirmation_summary(row) {
+                                                    theme::badge(ui, tone, &label);
+                                                }
                                             });
                                             if let Some(text) = format_upload_guidance(row, true) {
                                                 ui.label(
@@ -7575,8 +7624,9 @@ impl App {
                             let img_size = ((ui.available_width() - 56.0) / 4.0).clamp(112.0, 176.0);
                             for row in &rendered_rows {
                                 theme::card_frame(row["state"].as_str() == Some("cau_registered")).show(ui, |ui| {
-                                    ui.add(egui::Label::new(egui::RichText::new(row["avatar_name"].as_str().unwrap_or("試着アバター")).strong()).truncate())
-                                        .on_hover_text(row["avatar_name"].as_str().unwrap_or("試着アバター"));
+                                    let card_title = upload_card_display_name(row, "試着アバター");
+                                    ui.add(egui::Label::new(egui::RichText::new(&card_title).strong()).truncate())
+                                        .on_hover_text(&card_title);
                                     ui.horizontal_wrapped(|ui| {
                                         theme::badge(
                                             ui,
@@ -7603,6 +7653,9 @@ impl App {
                                                 .small()
                                                 .color(theme::MUTED_FOREGROUND),
                                         );
+                                        if let Some((label, tone)) = upload_confirmation_summary(row) {
+                                            theme::badge(ui, tone, &label);
+                                        }
                                     });
 
                                     if let Some(sel_id) = row["selection_id"].as_str() {
@@ -7836,7 +7889,8 @@ impl App {
                                     for row in other_rows {
                                         theme::card_frame(false).show(ui, |ui| {
                                             ui.horizontal_wrapped(|ui| {
-                                                ui.label(egui::RichText::new(row["avatar_name"].as_str().unwrap_or("履歴")).strong());
+                                                let card_title = upload_card_display_name(row, "履歴");
+                                                ui.label(egui::RichText::new(&card_title).strong()).on_hover_text(&card_title);
                                                 theme::badge(
                                                     ui,
                                                     upload_state_tone(row["state"].as_str()),
@@ -7845,6 +7899,9 @@ impl App {
                                                         .or_else(|| row["progress_label"].as_str())
                                                         .unwrap_or("状態不明"),
                                                 );
+                                                if let Some((label, tone)) = upload_confirmation_summary(row) {
+                                                    theme::badge(ui, tone, &label);
+                                                }
                                             });
                                             if let Some(hint) = format_upload_guidance(row, false) {
                                                 ui.label(egui::RichText::new(hint).small().color(theme::MUTED_FOREGROUND));
@@ -7904,6 +7961,12 @@ impl App {
                         if open_review_requested {
                             self.review_confirm_open = true;
                             ctx.request_repaint();
+                        }
+                        if reconcile_requested {
+                            match self.start_task("reconcile-uploads", &[]) {
+                                Ok(()) => self.status = "VRChat送信結果を再照合中（再送なし）...".into(),
+                                Err(e) => self.status = e,
+                            }
                         }
                         if let Some(id) = approve_visual_requested {
                             match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
@@ -9911,6 +9974,7 @@ mod tests {
         assert!(changes.changed_at.is_some());
 
         assert!(should_clear_input_watch_after_task("refresh-catalog"));
+        assert!(should_clear_input_watch_after_task("reconcile-uploads"));
         assert!(should_clear_input_watch_after_task("create-avatar"));
         assert!(should_clear_input_watch_after_task("propose"));
         assert!(should_clear_input_watch_after_task("cancel-avatar-request"));
@@ -9987,6 +10051,149 @@ mod tests {
             root.path().join("logs/last-failed-task.log").is_file(),
             "failed task log must be persisted"
         );
+    }
+
+    #[test]
+    fn current_events_deduplicates_and_excludes_conflicting_event_ids() {
+        let unity = tempfile::tempdir().unwrap();
+        let events = unity.path().join(".kaihenfactory/events");
+        fs::create_dir_all(&events).unwrap();
+        let write = |name: &str, value: Value| {
+            fs::write(events.join(name), value.to_string()).unwrap();
+        };
+        write("a.json", json!({"event_id": "dup", "event_type": "error", "symptom": "same"}));
+        write("b.json", json!({"event_id": "dup", "event_type": "error", "symptom": "same"}));
+        write("c.json", json!({"event_id": "conflict", "event_type": "error", "symptom": "one"}));
+        write("d.json", json!({"event_id": "conflict", "event_type": "error", "symptom": "two"}));
+        write("e.json", json!({"event_id": "unique", "event_type": "error", "symptom": "only"}));
+        let rows = crate::kaihen_runtime::catalog_sync::current_events(unity.path(), &events).unwrap();
+        let ids: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| r.get("event_id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, vec!["dup", "unique"]);
+    }
+
+    #[test]
+    fn gallery_upload_labels_use_rule_based_display_name_and_confirmation_state() {
+        let confirmed = json!({
+            "selection_id": "11111111-1111-4111-8111-111111111111",
+            "display_name": "Aster / Dress A (WINDOWS)",
+            "avatar_name": "Aster",
+            "confirmation_status": "confirmed",
+            "confirmation_label": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "blueprint_id": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        });
+        assert_eq!(upload_card_display_name(&confirmed, "fallback"), "Aster / Dress A (WINDOWS)");
+        assert_eq!(
+            upload_confirmation_summary(&confirmed),
+            Some((
+                "Blueprint ID: avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_owned(),
+                theme::Tone::Success
+            ))
+        );
+        let pending = json!({
+            "display_name": "Aster / Dress B (WINDOWS)",
+            "confirmation_status": "pending",
+            "confirmation_label": "確認中",
+            "blueprint_id": null
+        });
+        assert_eq!(
+            upload_confirmation_summary(&pending),
+            Some(("確認中".to_owned(), theme::Tone::Warning))
+        );
+        let ambiguous = json!({
+            "confirmation_status": "ambiguous",
+            "confirmation_label": "確認中",
+            "blueprint_id": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        });
+        assert_eq!(
+            upload_confirmation_summary(&ambiguous),
+            Some(("確認中".to_owned(), theme::Tone::Warning))
+        );
+        // Older catalog fixtures without the new columns keep the legacy display.
+        let legacy = json!({"avatar_name": "Legacy Avatar"});
+        assert_eq!(upload_card_display_name(&legacy, "fallback"), "Legacy Avatar");
+        assert_eq!(upload_confirmation_summary(&legacy), None);
+    }
+
+    #[test]
+    fn gallery_shows_reconcile_button_and_confirmation_labels() {
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.ready = true;
+        app.center_tab = CenterTab::Gallery;
+        app.catalog.uploads = vec![
+            json!({
+                "selection_id": "11111111-1111-4111-8111-111111111111",
+                "display_name": "Aster / Dress A (WINDOWS)",
+                "avatar_name": "Aster",
+                "state": "upload_confirmed_cau",
+                "platform": "windows",
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "confirmation_status": "confirmed",
+                "confirmation_label": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "blueprint_id": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            }),
+            json!({
+                "selection_id": "33333333-3333-4333-8333-333333333333",
+                "display_name": "Aster / Dress B (WINDOWS)",
+                "avatar_name": "Aster",
+                "state": "cau_registered",
+                "platform": "windows",
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "confirmation_status": "pending",
+                "confirmation_label": "確認中",
+                "blueprint_id": null
+            })
+        ];
+        app.refresh_cached_flags();
+        fn collect_shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_shape_texts(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let frame = |app: &mut App, ctx: &egui::Context| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0))),
+                    ..Default::default()
+                },
+                |ctx| app.draw_ui(ctx),
+            )
+        };
+        let _ = frame(&mut app, &ctx);
+        let output = frame(&mut app, &ctx);
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_texts(&clipped.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|l| l == "送信結果を再照合"), "missing reconcile button: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("Blueprint ID: avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")), "missing blueprint label: {labels:?}");
+        assert!(labels.iter().any(|l| l == "確認中"), "missing pending label: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Aster / Dress A (WINDOWS)"), "missing display name: {labels:?}");
     }
 
     #[test]

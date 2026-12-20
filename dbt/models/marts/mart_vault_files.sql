@@ -408,12 +408,14 @@ req_page_docs as (
         '## プラットフォーム別 Upload 状態' || chr(10) || chr(10) ||
         '> [!note]' || chr(10) ||
         '> Blueprint ID は秘密境界規則により [アバター台帳](../avatars.md) のみに表示します。' || chr(10) || chr(10) ||
-        '| Platform | 状態 | UploadSetting ID | 出力Prefab GUID | 停止理由 |' || chr(10) ||
-        '| --- | --- | --- | --- | --- |' || chr(10) ||
+        '| Platform | 状態 | 確認 | 試行 (attempt) | UploadSetting ID | 出力Prefab GUID | 停止理由 |' || chr(10) ||
+        '| --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
         coalesce((
             select string_agg(
                 '| `' || u.platform || '`' ||
                 ' | `' || u.state || '`' ||
+                ' | ' || case when u.confirmation_status = 'confirmed' then '確認済み' else '確認中' end ||
+                ' | `' || coalesce(nullif(u.attempt_id, ''), '-') || '`' ||
                 ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
                 ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
                 ' | ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(u.stop_reason, ''), '-')")) }} || ' |',
@@ -421,7 +423,7 @@ req_page_docs as (
             )
             from {{ ref('mart_uploads') }} u
             where u.selection_id = rp.selection_id
-        ), '| - | 未記録 | - | - | - |') || chr(10) || chr(10) ||
+        ), '| - | 未記録 | - | - | - | - | - |') || chr(10) || chr(10) ||
         case when coalesce(nullif(trim(coalesce(res.fit_mode, '')), ''), nullif(trim(coalesce(rp.fit_mode, '')), ''), case when rp.has_mf_item then 'mochifitter' else '' end) = 'mochifitter' then
             '## MochiFitter 変換来歴' || chr(10) || chr(10) ||
             '- 変換方向: `' || coalesce(nullif(trim(coalesce(res.source_character, '')), ''), nullif(trim(coalesce(rp.source_character, '')), ''), rp.items_mf_source_character, '-') || ' → ' || coalesce(nullif(trim(coalesce(res.target_character, '')), ''), nullif(trim(coalesce(rp.target_character, '')), ''), rp.items_mf_target_character, '-') || '`' ||
@@ -854,15 +856,17 @@ select
         from upload_summary_by_state
     ), '| 記録なし | 0 |') || chr(10) || chr(10) ||
     '## アバター別 Upload 管理一覧' || chr(10) || chr(10) ||
-    '| Selection | アバター名 | Platform | 状態 | Blueprint ID | UploadSetting | 出力Prefab | 停止理由 |' || chr(10) ||
-    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    '| 表示名 | Platform | 状態 | 確認 | 試行 (attempt) | Blueprint ID / 状態 | UploadSetting | 出力Prefab | 停止理由 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
     coalesce((
         select string_agg(
-            '| ' || case when rp.slug is not null then '[`' || u.selection_id || '`](requests/' || rp.slug || '.md)' else '`' || coalesce(nullif(u.selection_id, ''), '-') || '`' end ||
-            ' | ' || {{ vault_table_cell('u.avatar_name') }} ||
+            '| ' || {{ vault_table_cell("coalesce(nullif(u.display_name, ''), u.avatar_name, '-')") }} ||
+            case when rp.slug is not null then ' ([詳細](requests/' || rp.slug || '.md))' else '' end ||
             ' | `' || coalesce(nullif(u.platform, ''), '-') || '`' ||
             ' | ' || {{ vault_table_cell("coalesce(nullif(u.progress_label, ''), '状態不明')") }} ||
-            ' | `' || coalesce(nullif(u.blueprint_id, ''), '-') || '`' ||
+            ' | ' || case when u.confirmation_status = 'confirmed' then '確認済み' else '確認中' end ||
+            ' | `' || coalesce(nullif(u.attempt_id, ''), '-') || '`' ||
+            ' | `' || coalesce(nullif(u.confirmation_label, ''), '確認中') || '`' ||
             ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
             ' | ' || {{ vault_table_cell('u.stop_reason') }} || ' |',
@@ -870,7 +874,7 @@ select
         )
         from {{ ref('mart_uploads') }} u
         left join request_pages rp on rp.selection_id = u.selection_id
-    ), '| - | Upload対象はまだありません | - | - | - | - | - | - |') || chr(10) || chr(10) ||
+    ), '| - | Upload対象はまだありません | - | - | - | - | - | - | - |') || chr(10) || chr(10) ||
     '## 更新候補アバター（Blueprint 確認済み）' || chr(10) || chr(10) ||
     '| 最新Selection | アバター名 | Blueprint ID | プラットフォーム | 進行中Update |' || chr(10) ||
     '| --- | --- | --- | --- | ---: |' || chr(10) ||

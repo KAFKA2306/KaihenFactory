@@ -29,6 +29,7 @@ fn print_help() {
          \x20 refresh-catalog                 Refresh the local catalog and Vault\n\
          \x20 background-sync                 Zero-token catalog/queue refresh (noop if Unity/GUI/lock is busy)\n\
          \x20 background-sync-install         Register Windows Task Scheduler periodic background-sync task\n\
+         \x20 reconcile-uploads               Re-reconcile VRChat upload results with saved selections (no upload, no Unity launch)\n\
          \x20 check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n\
          \x20 install-vrc-get                 Install vrc-get via Windows package manager (winget)\n\
          \x20 recover-attempt                 Safely recover or roll back an interrupted avatar attempt\n\
@@ -141,6 +142,10 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
         return Ok(0);
     }
 
+    if cmd == "reconcile-uploads" && args != ["reconcile-uploads"] {
+        return Err(Err("Usage: kaihenfactory --task reconcile-uploads".into()));
+    }
+
     if cmd == "unity-init" {
         if args != ["unity-init"] {
             return Err(Err("Usage: kaihenfactory --task unity-init".into()));
@@ -179,6 +184,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     }
 
     let is_refresh = args == ["refresh-catalog"];
+    let is_reconcile = args == ["reconcile-uploads"];
     let is_create = args == ["create-avatar"];
     let is_recover = args == ["recover-attempt"];
     if is_recover && args != ["recover-attempt"] {
@@ -222,8 +228,11 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             approve_visual_review(&paths.unity, &data, &args[1]).map_err(Err)?;
         } else if args.len() == 2 && args[0] == "save-combination-rule" {
             save_combination_rule(&paths.unity, &data, &args[1]).map_err(Err)?;
-        } else if !is_propose && !is_create && !is_refresh && !is_recover {
+        } else if !is_propose && !is_create && !is_refresh && !is_recover && !is_reconcile {
             return Err(Err("Unknown command".into()));
+        }
+        if is_reconcile {
+            println!("KAIHEN_PROGRESS: VRChat送信結果を再照合中（再送・Unity起動なし）...");
         }
 
         if is_propose {

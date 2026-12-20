@@ -169,7 +169,7 @@ namespace KaihenFactory {
             public DependencyFile[] dependencies;
             public int schema_version = 1;
             public string event_id, event_type = "upload", selection_id, request_hash,
-                output_prefab_guid, prefab_sha256, upload_setting_id, platform = "windows",
+                attempt_id, output_prefab_guid, prefab_sha256, upload_setting_id, platform = "windows",
                 upload_result = "success", blueprint_id, occurred_at, source = "manual_content_manager";
         }
         // CAU 0.3.12 calls its finished event even after a continued error.
@@ -761,6 +761,7 @@ namespace KaihenFactory {
             var evt = new UploadEvent {
                 dependencies = dependencies,
                 event_id = Guid.NewGuid().ToString(), selection_id = result.selection_id, request_hash = result.request_hash,
+                attempt_id = result.attempt_id,
                 output_prefab_guid = result.output_prefab_guid, prefab_sha256 = hash,
                 upload_setting_id = result.upload_setting_id, blueprint_id = blueprint,
                 occurred_at = DateTime.UtcNow.ToString("O"), source = source, platform = platform

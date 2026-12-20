@@ -1278,6 +1278,277 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(payload_present["unipeek"]["optional"], True)
 
 
+class UploadResultReconciliationTests(unittest.TestCase):
+    def test_normalize_event_rows_dedupes_and_excludes_conflicting_event_ids(self):
+        rows = [
+            {"event_id": "dup", "event_type": "error", "symptom": "same"},
+            {"symptom": "same", "event_type": "error", "event_id": "dup"},
+            {"event_id": "conflict", "event_type": "error", "symptom": "one"},
+            {"event_id": "conflict", "event_type": "error", "symptom": "two"},
+            {"event_id": "unique", "event_type": "error", "symptom": "only"},
+            {"event_type": "error", "symptom": "no id"},
+        ]
+        normalized = list(kaihen.normalize_event_rows(rows))
+        self.assertEqual(
+            [r.get("event_id") for r in normalized],
+            ["dup", "unique", None],
+        )
+
+    def _run_dbt(self, db_dir: Path, public: Path) -> None:
+        try:
+            import duckdb  # noqa: F401
+            from dbt.cli.main import dbtRunner
+            from dbt.adapters.factory import reset_adapters
+        except ImportError:
+            self.skipTest("duckdb/dbt-duckdb not installed in current test python")
+        old_env = os.environ.copy()
+        try:
+            os.environ.update({
+                "KAIHEN_DATA_ROOT": db_dir.as_posix(),
+                "KAIHEN_VRCATALOGUE_ROOT": public.as_posix(),
+                "KAIHEN_VRCATALOGUE_READY": "0",
+                "KAIHEN_COMPATIBILITY_READY": "0",
+                "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
+                "DBT_USE_COLORS": "false",
+                "DBT_TARGET_PATH": str(db_dir / "target"),
+                "DBT_LOG_PATH": str(db_dir / "logs"),
+            })
+            res = dbtRunner().invoke([
+                "run", "--project-dir", str(ROOT / "dbt"), "--profiles-dir", str(ROOT / "dbt"),
+            ])
+            reset_adapters()
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+        self.assertTrue(res.success, str(res.exception))
+
+    def _upload_rows(self, db_dir: Path) -> dict:
+        import duckdb
+        with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+            cur = con.execute(
+                "select selection_id, display_name, state, attempt_id, confirmation_status, "
+                "confirmation_label, blueprint_id, matched_upload_event_count, confirmed_event_count "
+                "from main.mart_uploads order by selection_id"
+            )
+            cols = [c[0] for c in cur.description]
+            return {row[0]: dict(zip(cols, row)) for row in cur.fetchall()}
+
+    def test_upload_reconciliation_is_order_independent_idempotent_and_relinks_late_events(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            db_dir = root / "db"
+            sources = db_dir / "sources"
+            public = db_dir / "public"
+            sources.mkdir(parents=True)
+            public.mkdir(parents=True)
+
+            avatar_guid = "0" * 32
+            request_specs = [
+                ("11111111-1111-4111-8111-111111111111", "local:item-a", "Dress A", "A" * 64, "1" * 32, "p" * 64, "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "22222222-2222-4222-8222-222222222222"),
+                ("33333333-3333-4333-8333-333333333333", "local:item-b", "Dress B", "B" * 64, "2" * 32, "q" * 64, "avtr_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "44444444-4444-4444-8444-444444444444"),
+                ("55555555-5555-4555-8555-555555555555", "local:item-c", "Dress C", "C" * 64, "3" * 32, "r" * 64, "avtr_cccccccc-cccc-4ccc-8ccc-cccccccccccc", "66666666-6666-4666-8666-666666666666"),
+            ]
+            products = [{
+                "product_key": "local:av", "booth_folder": "av", "product_id": "100001",
+                "name": "Aster", "product_type": "3Dキャラクター",
+                "purchased": True, "saved": True, "image_uri": None, "source": "synthetic", "packages": [],
+            }]
+            requests = []
+            results = []
+            for sid, item_key, item_name, req_hash, out_guid, prefab_sha, _bp, attempt in request_specs:
+                products.append({
+                    "product_key": item_key, "booth_folder": item_key, "product_id": item_key,
+                    "name": item_name, "product_type": "3D衣装",
+                    "purchased": True, "saved": True, "image_uri": None, "source": "synthetic", "packages": [],
+                })
+                setting = f"Assets/Uploader/KaihenFactory/{sid}.asset"
+                requests.append({
+                    "selection_id": sid, "origin": "manual", "decision": "accepted",
+                    "request_hash": req_hash.lower(), "saved_at_ns": 1,
+                    "avatar_name": "Aster", "compatibility_confirmed": True, "compatibility_source": "manual",
+                    "platforms": ["windows"], "supersedes_selection_id": None, "update_from_selection_id": None,
+                    "upload_mode": "new", "visibility": "private", "public_confirmed": False,
+                    "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                    "strip_base_clothing": False, "mod_base_remove_objects": [], "mod_base_keep_objects": [],
+                    "remove_objects": [], "floor_adjust_offset": None, "overrides": [],
+                    "avatar_product_key": "local:av", "avatar_prefab_guid": avatar_guid,
+                    "avatar_package": {"source": "av.unitypackage", "sha256": "a" * 64},
+                    "items": [{
+                        "product_key": item_key, "prefab_guid": "9" * 32, "fit_mode": "native",
+                        "source_character": None, "target_character": None, "profile_id": None,
+                        "remove_objects": [], "attach_target": None,
+                        "package": {"source": "item.unitypackage", "sha256": "b" * 64},
+                    }],
+                    "proposal_key": None, "proposal_score": None, "proposal_budget_jpy": None,
+                    "extra_cost_jpy": None, "conversion_required": False, "actionable_now": True,
+                    "external_product_id": None, "external_booth_url": None, "external_thumbnail_url": None,
+                    "caveats": [], "proposal_reason": None, "condition_hash": None,
+                })
+                results.append({
+                    "selection_id": sid, "request_hash": req_hash.lower(), "state": "cau_registered",
+                    "attempt_id": attempt, "output_prefab_guid": out_guid, "upload_setting_id": setting,
+                    "current_prefab_sha256": prefab_sha, "current_cau_present": True,
+                    "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                    "mochifitter_stage1_config": None, "mochifitter_stage2_config": None,
+                    "converted_outfit_prefab_paths": [], "converted_outfit_prefab_guids": [],
+                    "requested_visibility": "private", "visibility_note": "private",
+                    "scale_compensation": None, "retarget_max_pos_delta": None, "retarget_max_rot_delta": None,
+                    "sdk_autofix_applied": False, "preview_status": "rendered", "preview_reason": None,
+                    "preview_paths": [
+                        f"sources/previews/variants/{sid}/front.png",
+                        f"sources/previews/variants/{sid}/diagonal.png",
+                        f"sources/previews/variants/{sid}/back.png",
+                        f"sources/previews/variants/{sid}/feet.png",
+                    ],
+                    "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok",
+                    "visual_qa_checks": [], "mod_base_applied_removals": [], "mod_base_remaining_active": [],
+                    "combination_rule_hits": [], "auto_combination_adjustments": [],
+                    "validation_warnings": [], "validation_errors": [],
+                })
+
+            def event(event_id, index, blueprint=None, attempt=None, prefab_sha=None):
+                sid, _item_key, _name, req_hash, out_guid, default_sha, default_bp, default_attempt = request_specs[index]
+                return {
+                    "event_id": event_id, "event_type": "upload",
+                    "attempt_id": attempt or default_attempt, "selection_id": sid,
+                    "stage": "upload", "symptom": None, "occurred_at": "2026-12-01T00:00:00Z",
+                    "request_hash": req_hash.lower(), "output_prefab_guid": out_guid,
+                    "prefab_sha256": prefab_sha or default_sha,
+                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
+                    "platform": "windows", "upload_result": "success",
+                    "blueprint_id": blueprint or default_bp, "source": "cau_0_3_12",
+                    "occurred_at_epoch_ms": 1764547200000, "error_code": None, "missing_guids": [],
+                    "script_guids": [], "target_guid": None, "issue_id": None, "occurrence_event_id": None,
+                    "cause": None, "resolution": None, "evidence": None, "resolution_result": None,
+                    "resume_condition": None, "condition_hash": None,
+                    "referenced_by": [], "missing_prerequisites": [],
+                    "dependency_hashes": [{"expected": "h", "actual": "h"}],
+                }
+
+            e1, e2, e3 = event("e1", 0), event("e2", 1), event("e3", 2)
+            for name, rows in {
+                "products": products, "requests": requests, "results": results,
+                "events": [], "assets": [], "combination_rules": [],
+                "free_candidates": [], "local_mochifitter_configs": [],
+                "mod_base_overrides": [], "mochifitter_profiles": [],
+                "prefab_inspections": [], "public_knowledge": [],
+            }.items():
+                (sources / f"{name}.ndjson").write_text(
+                    "\n".join(json.dumps(row) for row in rows) + ("\n" if rows else ""),
+                    encoding="utf-8",
+                )
+
+            def publish(rows):
+                (sources / "events.ndjson").write_text(
+                    "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+                )
+                self._run_dbt(db_dir, public)
+                return self._upload_rows(db_dir)
+
+            # Order reversal 3 -> 1 -> 2: every upload still lands on its own selection/attempt.
+            rows = publish([e3, e1, e2])
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[request_specs[0][0]]["display_name"], "Aster / Dress A (WINDOWS)")
+            for sid, _item_key, _name, _rh, _og, _sha, bp, attempt in request_specs:
+                row = rows[sid]
+                self.assertEqual(row["state"], "upload_confirmed_cau")
+                self.assertEqual(row["attempt_id"], attempt)
+                self.assertEqual(row["confirmation_status"], "confirmed")
+                self.assertEqual(row["blueprint_id"], bp)
+                self.assertEqual(row["confirmation_label"], bp)
+                self.assertEqual(row["confirmed_event_count"], 1)
+
+            # Missing e2: two confirmed, B stays pending ("確認中") with no leaked blueprint id.
+            rows = publish([e1, e3])
+            pending = rows[request_specs[1][0]]
+            self.assertEqual(pending["attempt_id"], request_specs[1][7])
+            self.assertEqual(pending["confirmation_status"], "pending")
+            self.assertEqual(pending["confirmation_label"], "確認中")
+            self.assertIsNone(pending["blueprint_id"])
+            self.assertEqual(pending["state"], "cau_registered")
+            self.assertEqual(pending["confirmed_event_count"], 0)
+            self.assertEqual(rows[request_specs[0][0]]["confirmation_status"], "confirmed")
+            self.assertEqual(rows[request_specs[2][0]]["confirmation_status"], "confirmed")
+            import duckdb
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                pending_ledger, = con.execute(
+                    "select content from main.mart_vault_files where path = 'wiki/avatars.md'"
+                ).fetchone()
+            pending_line = next(line for line in pending_ledger.splitlines() if "Aster / Dress B (WINDOWS)" in line)
+            self.assertIn("確認中", pending_line)
+            self.assertNotIn(request_specs[1][6], pending_ledger)
+
+            # Exact duplicates count once; conflicting copies of one event_id are ignored.
+            conflict_a = event("conflict-1", 0, blueprint="avtr_dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+            conflict_b = event("conflict-1", 0, blueprint="avtr_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+            rows = publish([e3, e1, e1, e1, conflict_a, conflict_b, e2])
+            confirmed_a = rows[request_specs[0][0]]
+            self.assertEqual(confirmed_a["confirmation_status"], "confirmed")
+            self.assertEqual(confirmed_a["blueprint_id"], request_specs[0][6])
+            self.assertEqual(confirmed_a["blueprint_id"] not in ("avtr_dddddddd-dddd-4ddd-8ddd-dddddddddddd", "avtr_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), True)
+            self.assertEqual(confirmed_a["matched_upload_event_count"], 1)
+            self.assertEqual(confirmed_a["confirmed_event_count"], 1)
+
+            # Persist events as files, restore through Python current_events (restart), then append a late event.
+            unity = root / "unity"
+            events_dir = unity / ".kaihenfactory" / "events"
+            events_dir.mkdir(parents=True)
+            required_snapshot = lambda sid: [{"path": path, "sha256": ""} for path in (
+                "Packages/manifest.json", "Packages/packages-lock.json", "Packages/vpm-manifest.json",
+                "ProjectSettings/ProjectVersion.txt",
+                f"Assets/KaihenFactory/Prefabs/{sid}.prefab.meta",
+                f"Assets/Uploader/KaihenFactory/{sid}.asset",
+                f"Assets/Uploader/KaihenFactory/{sid}.asset.meta",
+            )]
+
+            def persist(filename, ev):
+                stored = dict(ev)
+                stored.pop("dependency_hashes", None)
+                stored["dependencies"] = required_snapshot(ev["selection_id"])
+                (events_dir / filename).write_text(json.dumps(stored), encoding="utf-8")
+
+            persist("e1.json", e1)
+            persist("e1-duplicate.json", e1)
+            persist("e3.json", e3)
+            restored_before = list(kaihen.current_events(unity, events_dir))
+            self.assertEqual(sorted(r["event_id"] for r in restored_before), ["e1", "e3"])
+            self.assertTrue(all(r["dependency_hashes"] for r in restored_before))
+            rows = publish(restored_before)
+            self.assertEqual(rows[request_specs[1][0]]["confirmation_status"], "pending")
+
+            persist("e2-late.json", e2)
+            restored_after = list(kaihen.current_events(unity, events_dir))
+            self.assertEqual(sorted(r["event_id"] for r in restored_after), ["e1", "e2", "e3"])
+            rows = publish(restored_after)
+            relinked = rows[request_specs[1][0]]
+            self.assertEqual(relinked["confirmation_status"], "confirmed")
+            self.assertEqual(relinked["confirmation_label"], request_specs[1][6])
+            self.assertEqual(relinked["blueprint_id"], request_specs[1][6])
+            self.assertEqual(relinked["attempt_id"], request_specs[1][7])
+            self.assertEqual(relinked["state"], "upload_confirmed_cau")
+
+            # Vault ledger uses display_name + blueprint/確認中, and request pages never leak blueprint ids.
+            import duckdb
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                avatars_md, = con.execute(
+                    "select content from main.mart_vault_files where path = 'wiki/avatars.md'"
+                ).fetchone()
+                self.assertIn("Aster / Dress A (WINDOWS)", avatars_md)
+                self.assertIn(request_specs[0][6], avatars_md)
+                ledger_line = next(
+                    line for line in avatars_md.splitlines() if "Aster / Dress A (WINDOWS)" in line
+                )
+                self.assertTrue(ledger_line.startswith("| Aster / Dress A (WINDOWS)"))
+                self.assertNotIn(f"| `{request_specs[0][0]}` |", avatars_md)
+                req_md, = con.execute(
+                    "select content from main.mart_vault_files where path = ?",
+                    [f"wiki/requests/{request_specs[0][0]}.md"],
+                ).fetchone()
+                self.assertNotIn(request_specs[0][6], req_md)
+                self.assertIn("確認済み", req_md)
+                self.assertIn(request_specs[0][7], req_md)
+
+
 class MixedMochiFitterRoutingTests(unittest.TestCase):
     def _base_request(self, items, **extra):
         req = {
