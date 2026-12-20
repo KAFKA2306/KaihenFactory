@@ -358,7 +358,7 @@ pub fn find_in_path(bin: &str) -> Option<PathBuf> {
 pub fn unity_package_json_bytes(root: &Path) -> Result<Vec<u8>, String> {
     let on_disk = root.join("unity/package.json");
     if on_disk.is_file() {
-        return fs::read(&on_disk).map_err(|e| format!("Failed to read unity/package.json: {e}"));
+        return fs::read(&on_disk).map_err(|e| format!("unity/package.json を読めませんでした: {e}"));
     }
     Ok(EMBEDDED_UNITY_PACKAGE_JSON.as_bytes().to_vec())
 }
@@ -366,16 +366,16 @@ pub fn unity_package_json_bytes(root: &Path) -> Result<Vec<u8>, String> {
 pub fn vpm_package_specs(root: &Path) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), String> {
     let raw = unity_package_json_bytes(root)?;
     let pkg: Value = serde_json::from_slice(&raw)
-        .map_err(|e| format!("Invalid unity/package.json: {e}"))?;
+        .map_err(|e| format!("unity/package.json の形式が不正です: {e}"))?;
     let mut core = BTreeMap::new();
     let core_raw = pkg
         .get("vpmDependencies")
         .and_then(Value::as_object)
-        .ok_or("unity/package.json missing vpmDependencies")?;
+        .ok_or("unity/package.json に vpmDependencies がありません")?;
     if let Some(avatars_ver) = core_raw.get("com.vrchat.avatars").and_then(Value::as_str) {
         core.insert("com.vrchat.base".to_owned(), avatars_ver.to_owned());
     } else {
-        return Err("unity/package.json missing com.vrchat.avatars".into());
+        return Err("unity/package.json に com.vrchat.avatars がありません".into());
     }
     for (k, v) in core_raw {
         if let Some(vs) = v.as_str() {
@@ -502,7 +502,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
         }
         let ver = conditional_expected
             .get(name)
-            .ok_or_else(|| format!("Unknown conditional VPM package: {name}"))?;
+            .ok_or_else(|| format!("不明な条件付きVPMパッケージです: {name}"))?;
         expected.insert(name.clone(), ver.clone());
         extra_list.push(name.clone());
     }
@@ -532,7 +532,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
     println!("KAIHEN_PROGRESS: VPM依存を準備中: {}", missing.join(", "));
     let (reg_rc, registered) = vrc_get(unity, &["repo", "list"], false)?;
     if reg_rc != 0 && registered.trim().is_empty() {
-        return Err("vrc-get repo list failed".into());
+        return Err("VPMの依存一覧 (vrc-get repo list) を取得できませんでした".into());
     }
     let mut repos_to_ensure: Vec<&str> = CORE_VPM_REPOSITORIES.to_vec();
     for name in &extra_list {
@@ -549,7 +549,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
         {
             let (rc, out) = vrc_get(unity, &["repo", "add", url], false)?;
             if rc != 0 && !out.contains("already repository added") {
-                return Err(format!("vrc-get repo add {url} 失敗: {}", out.trim()));
+                return Err(format!("vrc-get repo add {url} に失敗しました: {}", out.trim()));
             }
             if !out.trim().is_empty() {
                 println!("{}", out.trim());
@@ -571,7 +571,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
     if !unlocked.is_empty() {
         let deps = manifest
             .as_object_mut()
-            .ok_or("Invalid vpm-manifest.json")?
+            .ok_or("vpm-manifest.json の形式が不正です")?
             .entry("dependencies")
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(deps_obj) = deps.as_object_mut() {
@@ -662,7 +662,7 @@ pub fn deploy(
                 files.insert(format!("{rel}.meta"), meta_bytes(&rel, true));
             } else if rel.ends_with(".cs") || rel.ends_with(".asmdef") {
                 let bytes = fs::read(&disk_path)
-                    .map_err(|e| format!("Failed to read {}: {e}", disk_path.display()))?;
+                    .map_err(|e| format!("設定ファイルを読み込めませんでした: {e}"))?;
                 files.insert(rel.clone(), bytes);
                 files.insert(format!("{rel}.meta"), meta_bytes(&rel, false));
             }
@@ -691,13 +691,13 @@ pub fn deploy(
         let target = safe_rel(&dest, relative)?;
         if target.exists() {
             let current = fs::read(&target)
-                .map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+                .map_err(|e| format!("既存ファイルを読み込めませんでした: {e}"))?;
             if current == *payload {
                 continue;
             }
             let prev_hash = previous.get(relative).and_then(Value::as_str);
             if relative.ends_with(".meta") || prev_hash != Some(sha256_hex(&current).as_str()) {
-                return Err(format!("Local package conflict: {relative}"));
+                return Err(format!("ローカルの埋め込みパッケージと競合しています: {relative}"));
             }
         }
         changes.insert(relative.clone(), payload.clone());
@@ -722,7 +722,7 @@ fn collect_editor_entries(
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         if !no_links(&path) {
-            return Err("Link in public package".into());
+            return Err("公開パッケージ内にリンクが含まれています".into());
         }
         let rel = path
             .strip_prefix(unity_src_root)
@@ -749,7 +749,7 @@ fn check_unknown_embedded_files(
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         if !no_links(&path) {
-            return Err("Unknown embedded package file; preserve it".into());
+            return Err("埋め込みパッケージに不明なファイルがあります。上書きせず保持してください".into());
         }
         if path.is_file() {
             let rel = path
@@ -760,7 +760,7 @@ fn check_unknown_embedded_files(
                 .collect::<Vec<_>>()
                 .join("/");
             if !expected_files.contains_key(&rel) {
-                return Err("Unknown embedded package file; preserve it".into());
+                return Err("埋め込みパッケージに不明なファイルがあります。上書きせず保持してください".into());
             }
         } else if path.is_dir() {
             check_unknown_embedded_files(&path, dest_root, expected_files)?;
@@ -1482,7 +1482,7 @@ pub fn open_review(
         }
     }
     if unity_project_is_open(unity) {
-        println!("KAIHEN_REVIEW_NOTICE: Unity is already open. Close it and retry from the GUI so only the selected outfit is confirmed.");
+        println!("KAIHEN_REVIEW_NOTICE: Unity Editorが既に開いています。選択した衣装だけを確認するため、Unity Editorを閉じてからGUIで再試行してください。");
         return Ok("already_open");
     }
     let manifest_bytes = review_selection_manifest(&catalog_bytes, &targets)?;
@@ -1508,7 +1508,7 @@ pub fn open_review(
     }
     cmd.spawn()
         .map_err(|e| format!("Failed to launch Unity Editor: {e}"))?;
-    println!("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.");
+    println!("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。");
     Ok("launched")
 }
 
@@ -1545,7 +1545,7 @@ pub fn build_windows_task_xml(
     interval_minutes: u32,
 ) -> Result<String, String> {
     if interval_minutes < 1 {
-        return Err("interval_minutes must be >= 1".into());
+        return Err("定期同期の間隔は1分以上にしてください".into());
     }
     let user_id = current_windows_user_id()?;
     let start_dt = Local::now() + ChronoDuration::minutes(interval_minutes as i64);
@@ -1630,10 +1630,10 @@ pub fn build_windows_task_xml(
 
 pub fn install_background_sync_task(root: &Path, interval_minutes: u32) -> Result<(), String> {
     if !cfg!(windows) {
-        return Err("background-sync-install is supported on Windows only".into());
+        return Err("定期同期の自動登録はWindowsのみ対応しています".into());
     }
     let exe_path = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate kaihenfactory executable: {e}"))?;
+        .map_err(|e| format!("kaihenfactory 実行ファイルの場所を確認できませんでした: {e}"))?;
     let xml_text = build_windows_task_xml(root, &exe_path, interval_minutes)?;
     let mut utf16_bytes = Vec::with_capacity(2 + xml_text.len() * 2);
     utf16_bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16 LE BOM
@@ -1644,7 +1644,7 @@ pub fn install_background_sync_task(root: &Path, interval_minutes: u32) -> Resul
         .prefix("kaihen-task-")
         .suffix(".xml")
         .tempfile()
-        .map_err(|e| format!("Failed to create temp XML: {e}"))?;
+        .map_err(|e| format!("一時ファイルを作成できませんでした: {e}"))?;
     fs::write(tmp.path(), &utf16_bytes).map_err(|e| e.to_string())?;
     let out = hidden_command("schtasks.exe")
         .args([
@@ -1656,7 +1656,7 @@ pub fn install_background_sync_task(root: &Path, interval_minutes: u32) -> Resul
             "/F",
         ])
         .output()
-        .map_err(|e| format!("Failed to run schtasks.exe: {e}"))?;
+        .map_err(|e| format!("Windowsのタスク登録を実行できませんでした: {e}"))?;
     if !out.status.success() {
         let code = out.status.code().unwrap_or(-1);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1666,7 +1666,7 @@ pub fn install_background_sync_task(root: &Path, interval_minutes: u32) -> Resul
         } else {
             std.trim()
         };
-        return Err(format!("schtasks.exe /Create failed (exit {code}): {detail}"));
+        return Err(format!("定期同期の登録に失敗しました（終了コード {code}）: {detail}"));
     }
     println!(
         "Registered Windows Task Scheduler task: {BACKGROUND_SYNC_TASK_NAME} (at logon + every {interval_minutes}m, Hidden)"

@@ -469,7 +469,7 @@ pub fn resolve_combination_adjustments(
             for t in arr {
                 let s = t
                     .as_str()
-                    .ok_or_else(|| "Invalid item remove_objects entry".to_owned())?;
+                    .ok_or_else(|| "衣装の非表示対象リストが不正です".to_owned())?;
                 explicit_item_removals.push(json!({
                     "item_index": idx,
                     "target": validate_target_path(Some(s), false)?,
@@ -483,13 +483,13 @@ pub fn resolve_combination_adjustments(
     let mut explicit_floor_offset: Option<f64> = None;
     if let Some(raw_off) = row.get("floor_adjust_offset").filter(|v| !v.is_null()) {
         if raw_off.is_boolean() {
-            return Err("floor_adjust_offset must be a finite number in [-2.0, 2.0]".into());
+            return Err("足元高さ調整は -2.0m から 2.0m の範囲の数値で指定してください".into());
         }
         let num = raw_off
             .as_f64()
-            .ok_or_else(|| "floor_adjust_offset must be a finite number in [-2.0, 2.0]".to_owned())?;
+            .ok_or_else(|| "足元高さ調整は -2.0m から 2.0m の範囲の数値で指定してください".to_owned())?;
         if !num.is_finite() || num.abs() > 2.0 {
-            return Err("floor_adjust_offset must be a finite number in [-2.0, 2.0]".into());
+            return Err("足元高さ調整は -2.0m から 2.0m の範囲の数値で指定してください".into());
         }
         explicit_floor_offset = Some(num);
     }
@@ -498,7 +498,7 @@ pub fn resolve_combination_adjustments(
     if let Some(v) = row.get("strip_base_clothing").filter(|v| !v.is_null()) {
         let b = v
             .as_bool()
-            .ok_or_else(|| "strip_base_clothing must be a boolean".to_owned())?;
+            .ok_or_else(|| "ベース衣装の自動除去設定は true / false で指定してください".to_owned())?;
         explicit_strip = Some(b);
     }
 
@@ -506,10 +506,10 @@ pub fn resolve_combination_adjustments(
     if let Some(v) = row.get("mod_base_remove_objects").filter(|v| !v.is_null()) {
         let arr = v
             .as_array()
-            .ok_or_else(|| "mod_base_remove_objects must be a list".to_owned())?;
+            .ok_or_else(|| "ベース衣装の除去対象はリストで指定してください".to_owned())?;
         let mut parsed = Vec::new();
         for t in arr {
-            let s = t.as_str().ok_or_else(|| "Invalid target path".to_owned())?;
+            let s = t.as_str().ok_or_else(|| "対象パスが不正です".to_owned())?;
             parsed.push(validate_target_path(Some(s), false)?);
         }
         explicit_mb_rem = Some(parsed);
@@ -522,7 +522,7 @@ pub fn resolve_combination_adjustments(
             .ok_or_else(|| "mod_base_keep_objects must be a list".to_owned())?;
         let mut parsed = Vec::new();
         for t in arr {
-            let s = t.as_str().ok_or_else(|| "Invalid target path".to_owned())?;
+            let s = t.as_str().ok_or_else(|| "対象パスが不正です".to_owned())?;
             parsed.push(validate_target_path(Some(s), false)?);
         }
         explicit_mb_keep = Some(parsed);
@@ -937,9 +937,9 @@ pub fn job_for(
     let items = row
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| ActionError::Other("Invalid item list".into()))?;
+        .ok_or_else(|| ActionError::Other("衣装リストがありません".into()))?;
     if items.iter().any(|i| !i.is_object()) {
-        return Err(ActionError::Other("Invalid item list".into()));
+        return Err(ActionError::Other("衣装リストがありません".into()));
     }
     let raw_fit_mode = row
         .get("fit_mode")
@@ -953,7 +953,7 @@ pub fn job_for(
     };
     if fit_mode != "native" && fit_mode != "mochifitter" {
         return Err(ActionError::Other(format!(
-            "Unsupported fit_mode: {fit_mode:?}"
+            "未対応の適用方式です: {fit_mode:?}"
         )));
     }
     let source_character = row
@@ -980,7 +980,7 @@ pub fn job_for(
         && row.get("compatibility_confirmed").and_then(Value::as_bool) == Some(false);
     if avatar_only && fit_mode != "native" {
         return Err(ActionError::Other(
-            "MochiFitter requires at least one outfit item".into(),
+            "MochiFitterを使うには衣装を1つ以上選んでください".into(),
         ));
     }
     let compat_src = row
@@ -1018,14 +1018,14 @@ pub fn job_for(
                 {
                     "native".into()
                 }
-                _ => return Err(ActionError::Other("Unsupported item fit_mode".into())),
+                _ => return Err(ActionError::Other("未対応の衣装の適用方式です".into())),
             }
         } else {
             fit_mode.clone()
         };
         if it_fit != "native" && it_fit != "mochifitter" {
             return Err(ActionError::Other(format!(
-                "Unsupported item fit_mode: {it_fit:?}"
+                "未対応の衣装の適用方式です: {it_fit:?}"
             )));
         }
         if it_fit == "mochifitter" {
@@ -1056,7 +1056,7 @@ pub fn job_for(
             };
             if it_src.is_empty() || it_dst.is_empty() {
                 return Err(ActionError::Other(format!(
-                    "Item #{} with fit_mode='mochifitter' requires source_character and target_character",
+                    "衣装 #{} はMochiFitter指定ですが、変換元と変換先のキャラクターが未設定です",
                     idx + 1
                 )));
             }
@@ -1096,7 +1096,7 @@ pub fn job_for(
     if any_mochifitter {
         if !matches!(compat_src, "mochifitter" | "manual" | "previous_upload") {
             return Err(ActionError::Other(
-                "Invalid compatibility_source for MochiFitter request".into(),
+                "MochiFitter予約の互換性情報が不正です".into(),
             ));
         }
         if !has_per_item_fit
@@ -1104,12 +1104,12 @@ pub fn job_for(
             && (source_character.is_empty() || target_character.is_empty())
         {
             return Err(ActionError::Other(
-                "MochiFitter fit_mode requires non-empty source_character and target_character".into(),
+                "MochiFitterでは変換元と変換先のキャラクターを設定してください".into(),
             ));
         }
     } else if compat_src == "mochifitter" {
         return Err(ActionError::Other(
-            "compatibility_source='mochifitter' requires at least one mochifitter item".into(),
+            "MochiFitterの衣装が1つも選ばれていません".into(),
         ));
     }
 
@@ -1133,10 +1133,10 @@ pub fn job_for(
     let platforms = row
         .get("platforms")
         .and_then(Value::as_array)
-        .ok_or_else(|| ActionError::Other("Choose at least one supported platform".into()))?;
+        .ok_or_else(|| ActionError::Other("対応するプラットフォームを1つ以上選んでください".into()))?;
     if platforms.is_empty() {
         return Err(ActionError::Other(
-            "Choose at least one supported platform".into(),
+            "対応するプラットフォームを1つ以上選んでください".into(),
         ));
     }
     let mut plat_set = HashSet::new();
@@ -1145,10 +1145,10 @@ pub fn job_for(
         let s = p
             .as_str()
             .filter(|s| matches!(*s, "windows" | "quest" | "ios"))
-            .ok_or_else(|| ActionError::Other("Choose at least one supported platform".into()))?;
+            .ok_or_else(|| ActionError::Other("対応するプラットフォームを1つ以上選んでください".into()))?;
         if !plat_set.insert(s) {
             return Err(ActionError::Other(
-                "Choose at least one supported platform".into(),
+                "対応するプラットフォームを1つ以上選んでください".into(),
             ));
         }
         plat_list.push(s.to_owned());
@@ -1165,7 +1165,7 @@ pub fn job_for(
     let public_confirmed = row.get("public_confirmed").and_then(Value::as_bool) == Some(true);
     if visibility == "public" && !public_confirmed {
         return Err(ActionError::Other(
-            "Public upload requires explicit pre-upload confirmation (public_confirmed=true)".into(),
+            "公開アップロードには事前確認が必要です。確認してから再実行してください".into(),
         ));
     }
 
@@ -1208,7 +1208,7 @@ pub fn job_for(
         })
     {
         return Err(ActionError::Other(
-            "Invalid request fields or unsupported upload mode/visibility".into(),
+            "予約内容に不正な項目があるか、未対応のアップロード方法・公開範囲です".into(),
         ));
     }
 
@@ -1249,14 +1249,14 @@ pub fn job_for(
     }
     if id_set.len() != ids.len() || id_set.contains(&avatar_prefab_guid.to_ascii_lowercase()) {
         return Err(ActionError::Other(
-            "Duplicate or self-referential outfit".into(),
+            "同じ衣装が重複しているか、アバター自身が衣装に含まれています".into(),
         ));
     }
 
     let mut out = attempt
         .as_object()
         .cloned()
-        .ok_or_else(|| ActionError::Other("Attempt must be an object".into()))?;
+        .ok_or_else(|| ActionError::Other("処理情報が不正です".into()))?;
     out.insert("avatar_name".into(), json!(avatar_name));
     out.insert("avatar_prefab_guid".into(), json!(avatar_prefab_guid));
     out.insert("item_guids".into(), json!(ids));
@@ -1309,7 +1309,7 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
             .map(|g| guid32_lower_re().is_match(g))
             .unwrap_or(false)
     {
-        return Err("No matching completed Unity batch".into());
+        return Err("選択内容と一致する完了済みUnity処理の結果が見つかりません".into());
     }
     let out_meta = format!("{output}.meta");
     let cau_meta = format!("{cau}.meta");
@@ -1323,7 +1323,7 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
         let hex = super::fs_guard::hash_file_hex(&p)?;
         if Some(hex.as_str()) != result.get(field).and_then(Value::as_str) {
             return Err(format!(
-                "Completed batch output changed; preserve it: {relative}"
+                "完了済みの出力が変更されています。上書きせず保持してください: {relative}"
             ));
         }
     }
@@ -1331,9 +1331,9 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
         .map_err(|e| format!("Failed to read {out_meta}: {e}"))?;
     let cap = meta_guid_line_re()
         .captures(&meta_text)
-        .ok_or_else(|| "Completed batch prefab GUID changed".to_owned())?;
+        .ok_or_else(|| "完了済みPrefabの識別子が変更されています".to_owned())?;
     if Some(&cap[1]) != result.get("output_prefab_guid").and_then(Value::as_str) {
-        return Err("Completed batch prefab GUID changed".into());
+        return Err("完了済みPrefabの識別子が変更されています".into());
     }
     Ok(result)
 }
@@ -1353,7 +1353,7 @@ pub fn cancel_pending(
     if originals.len() != 1
         || originals[0].get("decision").and_then(Value::as_str) != Some("accepted")
     {
-        return Err("Choose an accepted selection".into());
+        return Err("採用済みのコーデを選んでください".into());
     }
     let successors: Vec<&Value> = rows
         .iter()
@@ -1376,13 +1376,13 @@ pub fn cancel_pending(
                 .to_owned();
             return Ok((id, request_hash(originals[0])?, succ_id));
         }
-        return Err("Selection already superseded; refresh catalog".into());
+        return Err("このコーデは置換・取消済みです。再同期して選び直してください".into());
     }
     let active = safe_rel(data, "active-attempt.json")?;
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("Recover interrupted operation before cancelling".into());
+        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
     }
     let (out_p, cau_p) = output_paths(&id);
     for relative in [
@@ -1393,7 +1393,7 @@ pub fn cancel_pending(
         let p = safe_rel(unity, &relative)?;
         let m = safe_rel(unity, &(relative + ".meta"))?;
         if p.exists() || m.exists() {
-            return Err("Generated or partial output exists; preserve it".into());
+            return Err("生成済みまたは途中の出力が残っています。上書きせず内容を確認してください。".into());
         }
     }
     let events_dir = safe_rel(unity, ".kaihenfactory/events")?;
@@ -1401,7 +1401,7 @@ pub fn cancel_pending(
         if ev.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
             && ev.get("event_type").and_then(Value::as_str) == Some("upload")
         {
-            return Err("Upload history exists; preserve the selection".into());
+            return Err("アップロード履歴が残っているため、このコーデは保持してください。".into());
         }
     }
     let cancel_id = Uuid::new_v4().to_string();
@@ -1455,8 +1455,8 @@ pub fn resolve_cancelled_issues(
             "request_hash": selection_hash,
             "issue_id": issue_id,
             "occurrence_event_id": occurrence_event_id,
-            "cause": "The unstarted selection was withdrawn through an explicit cancellation record.",
-            "resolution": "The selection is no longer eligible for execution. No asset repair, retry, or upload was performed; the failure remains in history.",
+            "cause": "開始前のコーデが取消記録によって取り下げられました。",
+            "resolution": "このコーデは実行対象ではなくなりました。資産の修復・再試行・アップロードは行っておらず、失敗記録は履歴に残しています。",
             "resolution_result": "success",
             "source": "cancelled_unstarted_selection",
             "evidence": format!(".kaihenfactory/requests/{cancellation_id}.json supersedes {selection_id}; occurrence {occurrence_event_id}"),
@@ -1501,9 +1501,9 @@ pub fn archive_stopped_requests(
         let (sel_id, sel_hash, cancel_id) = match cancel_pending(unity, data, &sid) {
             Ok(v) => v,
             Err(e)
-                if e.contains("already superseded")
-                    || e.contains("Generated or partial output exists")
-                    || e.contains("Upload history exists") =>
+                if e.contains("置換・取消済み")
+                    || e.contains("生成済みまたは途中の出力が残っています")
+                    || e.contains("アップロード履歴が残っている") =>
             {
                 continue
             }
@@ -1530,7 +1530,7 @@ pub fn dismiss_generated(
     if originals.len() != 1
         || originals[0].get("decision").and_then(Value::as_str) != Some("accepted")
     {
-        return Err("Choose an accepted selection".into());
+        return Err("採用済みのコーデを選んでください".into());
     }
     let successors: Vec<&Value> = rows
         .iter()
@@ -1553,13 +1553,13 @@ pub fn dismiss_generated(
                 .to_owned();
             return Ok((id, request_hash(originals[0])?, succ_id));
         }
-        return Err("Selection already superseded; refresh catalog".into());
+        return Err("このコーデは置換・取消済みです。再同期して選び直してください".into());
     }
     let active = safe_rel(data, "active-attempt.json")?;
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("Recover interrupted operation before dismissing".into());
+        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
     }
     let dismiss_id = Uuid::new_v4().to_string();
     let mut rec = originals[0]
@@ -1590,7 +1590,7 @@ pub fn approve_visual_review(
     if originals.len() != 1
         || originals[0].get("decision").and_then(Value::as_str) != Some("accepted")
     {
-        return Err("Choose an accepted selection".into());
+        return Err("採用済みのコーデを選んでください".into());
     }
     let superseded = rows.iter().any(|r| {
         r.get("supersedes_selection_id").and_then(Value::as_str) == Some(id.as_str())
@@ -1600,27 +1600,27 @@ pub fn approve_visual_review(
             )
     });
     if superseded {
-        return Err("Selection already superseded or dismissed".into());
+        return Err("このコーデは置換・取消・除外済みです。再同期して選び直してください".into());
     }
     let active = safe_rel(data, "active-attempt.json")?;
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("Recover interrupted operation before approving visual review".into());
+        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
     }
 
     let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json"))?;
     if !result_path.is_file() {
-        return Err(format!("Generated result missing for selection: {id}"));
+        return Err("選択したコーデの生成結果が見つかりません。".into());
     }
     let result = read_json(&result_path)?;
     if result.get("state").and_then(Value::as_str) != Some("cau_registered")
         || result.get("visual_qa_status").and_then(Value::as_str) == Some("failed")
     {
-        return Err("Selection is not eligible for visual review approval".into());
+        return Err("このコーデは外観確認を承認できる状態ではありません".into());
     }
     if !has_complete_previews(unity, &result) {
-        return Err("4-angle Unity previews are incomplete; rebuild before approving".into());
+        return Err("4アングルのプレビューが揃っていません。作り直してから承認してください".into());
     }
     let (output, _) = output_paths(&id);
     let prefab_file = safe_rel(unity, &output)?;
@@ -1630,20 +1630,20 @@ pub fn approve_visual_review(
         || !meta_file.is_file()
         || !current_cau_present(unity, &result)
     {
-        return Err("Generated prefab or CAU setting missing or modified".into());
+        return Err("生成済みのPrefabまたはCAU設定が見つからないか、変更されています".into());
     }
     let meta_text =
         fs::read_to_string(&meta_file).map_err(|e| format!("Failed to read meta: {e}"))?;
     let cap = meta_guid_line_re()
         .captures(&meta_text)
-        .ok_or_else(|| "Generated prefab GUID mismatch".to_owned())?;
+        .ok_or_else(|| "生成済みPrefabの識別子が一致しません".to_owned())?;
     let guid = result
         .get("output_prefab_guid")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
     if cap[1].to_ascii_lowercase() != guid {
-        return Err("Generated prefab GUID mismatch".into());
+        return Err("生成済みPrefabの識別子が一致しません".into());
     }
     let prefab_sha256 = super::fs_guard::hash_file_hex(&prefab_file)?;
 
@@ -1719,13 +1719,13 @@ pub fn save_combination_rule(
             }
         }
     }
-    let req_row = req_row.ok_or_else(|| format!("Selection request not found: {id}"))?;
+    let req_row = req_row.ok_or_else(|| "選択内容の記録が見つかりません。".to_owned())?;
     let items = req_row
         .get("items")
         .and_then(Value::as_array)
         .filter(|arr| !arr.is_empty())
         .ok_or_else(|| {
-            "Cannot save combination rule for avatar-only selection without items".to_owned()
+            "衣装が選ばれていないため、組合せルールを保存できません。".to_owned()
         })?;
     let av_pk = req_row
         .get("avatar_product_key")
@@ -1740,10 +1740,10 @@ pub fn save_combination_rule(
         .trim()
         .to_ascii_lowercase();
     if !av_guid.is_empty() && !guid32_lower_re().is_match(&av_guid) {
-        return Err(format!("Invalid avatar_prefab_guid on selection: {id}"));
+        return Err("選択内容のアバター識別子が不正です。".into());
     }
     if av_pk.is_empty() && av_guid.is_empty() {
-        return Err(format!("Selection is missing avatar identifiers: {id}"));
+        return Err("選択内容にアバターの識別情報がありません。".into());
     }
 
     let rules_path = safe_rel(unity, ".kaihenfactory/combination_rules.json")?;
@@ -1800,7 +1800,7 @@ pub fn save_combination_rule(
             "item_remove_objects": it_obj.get("remove_objects").cloned().unwrap_or(Value::Null),
             "overrides": req_row.get("overrides").cloned().unwrap_or_else(|| json!([])),
             "floor_adjust_offset": req_row.get("floor_adjust_offset").cloned().unwrap_or(Value::Null),
-            "note": format!("Saved from selection {id}"),
+            "note": "選択内容から保存",
             "source": "user_saved",
             "updated_at": now_iso,
         });
@@ -1810,7 +1810,7 @@ pub fn save_combination_rule(
         saved_ids.push(nrid);
     }
     if saved_ids.is_empty() {
-        return Err(format!("No valid items found on selection: {id}"));
+        return Err("選択内容に有効な衣装がありません。".into());
     }
     let map_val = Value::Object(rules_map.into_iter().collect());
     save_json(&rules_path, &map_val)?;
@@ -2035,7 +2035,7 @@ pub fn propose_edit(
             "blendshape" => "value",
             "toggle" => "enabled",
             "material_color" => "rgba",
-            _ => return Err("Unsupported candidate kind".into()),
+            _ => return Err("未対応の編集候補の種類です".into()),
         };
         let mut raw_ov = Map::new();
         raw_ov.insert("kind".into(), json!(kind));
@@ -2135,9 +2135,9 @@ pub fn checkpoint_dir(unity: &Path, attempt_id: &str) -> Result<PathBuf, String>
 pub fn cleanup_checkpoint(cp_dir: &Path) -> Result<(), String> {
     if cp_dir.exists() {
         if !no_links(cp_dir) {
-            return Err("Linked checkpoint directory".into());
+            return Err("チェックポイントの保存先が不正です".into());
         }
-        fs::remove_dir_all(cp_dir).map_err(|e| format!("Failed to remove checkpoint dir: {e}"))?;
+        fs::remove_dir_all(cp_dir).map_err(|e| format!("チェックポイントを削除できませんでした: {e}"))?;
     }
     Ok(())
 }
@@ -2146,7 +2146,7 @@ fn entry_disk_state(unity: &Path, relative_path: &str) -> Result<Value, String> 
     let target = safe_rel(unity, relative_path)?;
     for ancestor in target.ancestors() {
         if !no_links(ancestor) {
-            return Err(format!("Link in checkpoint target path: {relative_path}"));
+            return Err(format!("チェックポイント対象のパスにリンクが含まれています: {relative_path}"));
         }
         if ancestor == unity {
             break;
@@ -2204,7 +2204,7 @@ pub fn create_checkpoint(
     };
     let entries_arr = manifest["entries"]
         .as_array_mut()
-        .ok_or_else(|| "Corrupt checkpoint manifest entries".to_owned())?;
+        .ok_or_else(|| "チェックポイントの記録が壊れています".to_owned())?;
     let mut seen: HashSet<String> = entries_arr
         .iter()
         .filter_map(|e| e.get("relative_path").and_then(Value::as_str).map(str::to_owned))
@@ -2213,7 +2213,7 @@ pub fn create_checkpoint(
         let rel = target
             .get("relative_path")
             .and_then(Value::as_str)
-            .ok_or_else(|| "Checkpoint target missing relative_path".to_owned())?;
+            .ok_or_else(|| "チェックポイント対象のパスがありません".to_owned())?;
         if !seen.insert(rel.to_owned()) {
             continue;
         }
@@ -2226,7 +2226,7 @@ pub fn create_checkpoint(
             fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
             let brel = format!("files/{}.bin", entries_arr.len());
             fs::copy(safe_rel(unity, rel)?, safe_rel(cp_dir, &brel)?)
-                .map_err(|e| format!("Failed to backup {rel}: {e}"))?;
+                .map_err(|e| format!("{rel} をバックアップできませんでした: {e}"))?;
             backup_rel = Some(brel);
         }
         entries_arr.push(json!({
@@ -2289,12 +2289,12 @@ fn unity_output_dir_files(unity: &Path, selection_id: &str) -> Result<Vec<String
         }
         let mut stack = vec![root_dir.clone()];
         while let Some(dir) = stack.pop() {
-            let rd = fs::read_dir(&dir).map_err(|e| format!("Failed to walk {}: {e}", dir.display()))?;
+            let rd = fs::read_dir(&dir).map_err(|e| format!("フォルダを確認できません {}: {e}", dir.display()))?;
             for entry in rd {
-                let entry = entry.map_err(|e| format!("Walk entry error: {e}"))?;
+                let entry = entry.map_err(|e| format!("ファイル情報を取得できません: {e}"))?;
                 let p = entry.path();
                 if !no_links(&p) {
-                    return Err(format!("Link in derived output path: {}", p.display()));
+                    return Err(format!("生成物のパスにリンクが含まれています: {}", p.display()));
                 }
                 rels.push(posix_rel(&p, unity)?);
                 if p.is_dir() {
@@ -2538,9 +2538,7 @@ pub fn restore_checkpoint(
                 continue;
             }
             if !no_links(&target) {
-                return Err(ActionError::Other(format!(
-                    "Link in checkpoint restore target: {rel}"
-                )));
+                return Err(ActionError::Other(format!("チェックポイント復元先のパスにリンクが含まれています: {rel}")));
             }
             if entry.get("is_dir").and_then(Value::as_bool) == Some(true) && target.is_dir() {
                 let _ = fs::remove_dir(&target);
@@ -2899,7 +2897,9 @@ pub fn classify_runtime_error(stage: &str, err: &ActionError, message: &str) -> 
         }
         _ => {
             let low = message.to_ascii_lowercase();
-            if low.contains("close unity editor first") {
+            if low.contains("close unity editor first")
+                || low.contains("unity editorが開いている")
+            {
                 json!({
                     "error_code": "unity_editor_open",
                     "missing_prerequisites": [{
@@ -2934,7 +2934,10 @@ pub fn classify_runtime_error(stage: &str, err: &ActionError, message: &str) -> 
                     }],
                     "resume_condition": "Unity 2022.3.22f1 を導入するか config.json の unity_editor を設定してから再実行してください。",
                 })
-            } else if low.contains("existing partial output") || low.contains("existing output") {
+            } else if low.contains("existing partial output")
+                || low.contains("existing output")
+                || message.contains("既存の部分生成物")
+            {
                 json!({
                     "error_code": "output_conflict",
                     "missing_prerequisites": [{
@@ -3005,9 +3008,9 @@ fn mochifitter_local_paths(unity: &Path) -> Result<BTreeMap<String, String>, Str
     }
     let mut stack = vec![folder];
     while let Some(dir) = stack.pop() {
-        let rd = fs::read_dir(&dir).map_err(|e| format!("Failed to walk {}: {e}", dir.display()))?;
+        let rd = fs::read_dir(&dir).map_err(|e| format!("フォルダを確認できません {}: {e}", dir.display()))?;
         for entry in rd {
-            let entry = entry.map_err(|e| format!("Walk entry error: {e}"))?;
+            let entry = entry.map_err(|e| format!("ファイル情報を取得できません: {e}"))?;
             let p = entry.path();
             if !no_links(&p) {
                 continue;
@@ -4201,11 +4204,11 @@ fn db_lookup_update(db: &Connection, row: &Value) -> Result<String, String> {
     let target = row
         .get("update_from_selection_id")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Choose a confirmed local avatar update target".to_owned())?;
+        .ok_or_else(|| "更新先のローカルアバターを確認して選んでください。".to_owned())?;
     let target_id = validate_uuid_str(target)?;
     let row_sid = validate_uuid_str(row.get("selection_id").and_then(Value::as_str).unwrap_or(""))?;
     if target_id == row_sid {
-        return Err("An update cannot target itself".into());
+        return Err("更新先に自分自身は指定できません。".into());
     }
     let av_pk = row.get("avatar_product_key").and_then(Value::as_str).unwrap_or("");
     let targets = query_json_rows(
@@ -4217,13 +4220,13 @@ fn db_lookup_update(db: &Connection, row: &Value) -> Result<String, String> {
         &[&target_id, av_pk],
     )?;
     if targets.len() != 1 || targets[0].get("pending_updates").and_then(Value::as_i64) != Some(1) {
-        return Err("Update target is unconfirmed, stale or has conflicting reservations".into());
+        return Err("更新先の候補が未確認か古いか、他の予約と競合しています。更新先を確認してから再実行してください。".into());
     }
     targets[0]
         .get("blueprint_id")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| "Update target missing blueprint_id".into())
+        .ok_or_else(|| "更新先のアップロード情報 (Blueprint) がありません。再同期して確認してください。".into())
 }
 
 fn db_lookup_mod_base(db: &Connection, req_row: &Value) -> Result<Value, String> {
@@ -4583,7 +4586,7 @@ pub fn recover_active_attempt(
         return Ok(outcome);
     }
     if unity_project_is_open(unity) {
-        eprintln!("blocked: close Unity before recovering the interrupted operation");
+        eprintln!("blocked: Unity Editorが開いているため、前回の中断状態を復元できません。Unity Editorを閉じてから再実行してください。");
         outcome.blocked_by_unity = true;
         outcome.clean_ok = false;
         return Ok(outcome);
@@ -4605,7 +4608,7 @@ pub fn recover_active_attempt(
             if req.get("decision").and_then(Value::as_str) != Some("accepted")
                 || Some(request_hash(&req)?.as_str()) != old.get("request_hash").and_then(Value::as_str)
             {
-                return Err("Original selection changed".into());
+                return Err("元の選択内容が変更されています。再同期して確認してください。".into());
             }
             let batch_res = completed_batch(unity, &response, &old)?;
             save_json(&result, &batch_res)?;
@@ -4640,7 +4643,7 @@ pub fn recover_active_attempt(
                             db,
                             &old,
                             "crash",
-                            &format!("Interrupted operation; incomplete changes restored from checkpoint: {exc_msg}"),
+                            &format!("前回の中断処理から未完了の変更を復元しました: {exc_msg}"),
                             None,
                             json!({
                                 "error_code": "interrupted_attempt",
@@ -4664,7 +4667,7 @@ pub fn recover_active_attempt(
                             db,
                             &old,
                             "crash",
-                            &format!("Interrupted operation stopped fail-closed; user modified target files: {cp_msg}"),
+                            &format!("前回の中断処理を安全停止しました（対象ファイルが手動変更されています）: {cp_msg}"),
                             None,
                             details,
                         )? {
@@ -4682,7 +4685,7 @@ pub fn recover_active_attempt(
                 db,
                 &old,
                 "crash",
-                &format!("Interrupted operation; preserve partial output: {exc_msg}"),
+                &format!("前回の中断処理の部分生成物を保持しています: {exc_msg}"),
                 None,
                 json!({}),
             )? {
@@ -4698,7 +4701,7 @@ pub fn recover_active_attempt(
                 db,
                 &old,
                 "crash",
-                "Recorded result does not match interrupted operation; preserve output",
+                "記録済みの結果が前回の中断処理と一致しません。出力を保持しています。",
                 None,
                 json!({}),
             )? {
@@ -4712,6 +4715,86 @@ pub fn recover_active_attempt(
     Ok(outcome)
 }
 
+/// Append read-only lock-contention events for create-avatar targets.
+/// Never acquires the writer lock or opens DuckDB: the caller only lost the lock.
+pub fn record_writer_lock_busy_events(unity: &Path, selection_ids: &[String]) -> Result<usize, String> {
+    let requests_dir = safe_rel(unity, ".kaihenfactory/requests")?;
+    let requests = history_rows(&requests_dir, false)?;
+    if requests.is_empty() {
+        return Ok(0);
+    }
+    let superseded: HashSet<String> = requests
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.get("decision").and_then(Value::as_str),
+                Some("accepted" | "cancelled" | "dismissed")
+            )
+        })
+        .filter_map(|r| {
+            r.get("supersedes_selection_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut current: BTreeMap<String, &Value> = BTreeMap::new();
+    for row in &requests {
+        if row.get("decision").and_then(Value::as_str) != Some("accepted") {
+            continue;
+        }
+        let Some(sid) = row.get("selection_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if superseded.contains(sid) {
+            continue;
+        }
+        current.insert(sid.to_owned(), row);
+    }
+    let mut targets: Vec<&Value> = Vec::new();
+    if selection_ids.is_empty() {
+        targets.extend(current.values().copied());
+    } else {
+        let mut seen = HashSet::new();
+        for raw in selection_ids {
+            let sid = validate_uuid_str(raw)?;
+            if seen.insert(sid.clone()) {
+                if let Some(row) = current.get(&sid) {
+                    targets.push(*row);
+                }
+            }
+        }
+    }
+    let mut written = 0usize;
+    for row in targets {
+        let event_id = Uuid::new_v4().to_string();
+        let attempt_id = Uuid::new_v4().to_string();
+        let sid = row
+            .get("selection_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "選択内容の識別子がありません。".to_owned())?;
+        let payload = json!({
+            "schema_version": 1,
+            "event_id": event_id,
+            "event_type": "error",
+            "attempt_id": attempt_id,
+            "selection_id": sid,
+            "request_hash": request_hash(row)?,
+            "occurred_at": now_utc_iso(),
+            "stage": "入力確認",
+            "symptom": "別の処理が実行中のため、改変を開始できませんでした。",
+            "error_code": "writer_lock_busy",
+            "resume_condition": "実行中の処理が完了してから「保存済みを実行」で再開してください。",
+            "source": "writer_lock",
+        });
+        save_json(
+            &safe_rel(unity, &format!(".kaihenfactory/events/{event_id}.json"))?,
+            &payload,
+        )?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 pub fn run_create_avatar(
     root: &Path,
     booth: &Path,
@@ -4723,7 +4806,7 @@ pub fn run_create_avatar(
     unity_only: bool,
 ) -> Result<(bool, bool), String> {
     if unity_only && selection_ids.len() != 1 {
-        return Err("--unity-only requires exactly one --selection-id".into());
+        return Err("2回目以降の再開では --selection-id を1つだけ指定してください".into());
     }
     let active = safe_rel(data, "active-attempt.json")?;
     let response = safe_rel(data, "batch-result.json")?;
@@ -4778,7 +4861,7 @@ pub fn run_create_avatar(
                 })
                 .collect::<Vec<_>>()
                 .join("; ");
-            format!("Missing dependency GUIDs ({}): {details}", missing.len())
+            format!("非スクリプト依存のデータが見つかりません ({}件): {details}", missing.len())
         } else if error_code == "existing_yaml_asset_reused" {
             let reused = warning
                 .get("reused_assets")
@@ -4802,7 +4885,7 @@ pub fn run_create_avatar(
                 reused.len()
             )
         } else {
-            return Err(format!("Unknown import warning: {error_code}"));
+            return Err(format!("不明な取り込み警告です: {error_code}"));
         };
         let path = safe_rel(unity, &format!(".kaihenfactory/events/{event_id}.json"))?;
         let mut payload = json!({
@@ -4959,7 +5042,7 @@ pub fn run_create_avatar(
                     || !current_cau_present(unity, &result)
                 {
                     return Err(ActionError::Other(
-                        "Recorded output changed or missing; reconcile manually".into(),
+                        "記録済みの出力が変更または欠落しています。再同期して確認してください。".into(),
                     ));
                 }
                 let r_aid = validate_uuid_str(
@@ -5026,10 +5109,9 @@ pub fn run_create_avatar(
             }
             if !blocking.is_empty() {
                 failed = true;
-                let (err_code, cond_hash, resume_cond) = &blocking[0];
-                let short_ch: String = cond_hash.chars().take(8).collect();
+                let (err_code, _cond_hash, resume_cond) = &blocking[0];
                 eprintln!(
-                    "blocked: {id} unresolved prerequisite unchanged ({err_code}, {short_ch}): {}",
+                    "blocked: 前提条件が変わっていないため停止しています（{err_code}）: {}",
                     resume_cond
                         .as_deref()
                         .unwrap_or("前提条件を解消してから同じ選択を再実行してください")
@@ -5064,12 +5146,12 @@ pub fn run_create_avatar(
                 let meta_t = safe_rel(unity, &(relative.clone() + ".meta"))?;
                 if target.exists() || meta_t.exists() {
                     return Err(ActionError::Other(
-                        "Existing partial output; reconcile manually, never overwrite".into(),
+                        "既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。".into(),
                     ));
                 }
             }
             if unity_project_is_open(unity) {
-                return Err(ActionError::Other("Close Unity Editor first".into()));
+                return Err(ActionError::Other("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。".into()));
             }
 
             stage = "Unityの起動条件".into();
@@ -5105,7 +5187,7 @@ pub fn run_create_avatar(
                 return Err(ActionError::ImportDependency(ImportErrorInfo {
                     error_code: "missing_unity_build_support".into(),
                     message: format!(
-                        "Missing Unity Build Support for platform(s): {}",
+                        "次のプラットフォーム用の Unity Build Support が未導入です: {}",
                         missing_platforms.join(", ")
                     ),
                     missing_prerequisites: prereqs,
@@ -5124,6 +5206,7 @@ pub fn run_create_avatar(
                 .collect();
             if !deployed || !needed_extra.is_subset(&deployed_extra) {
                 stage = "VPM依存・Unity拡張の準備".into();
+                println!("KAIHEN_PROGRESS: VPM依存・Unity拡張を準備中...");
                 let combined: Vec<String> = deployed_extra.union(&needed_extra).cloned().collect();
                 deploy(root, unity, data, &combined)?;
                 deployed = true;
@@ -5133,6 +5216,7 @@ pub fn run_create_avatar(
             let mut resolved_paths: Vec<String> = Vec::new();
             if !unity_only {
             stage = "BOOTH資産の取り込み".into();
+            println!("KAIHEN_PROGRESS: BOOTH資産を取り込み中...");
             let mut imports: Vec<(String, String, String)> = Vec::new();
             let mut refs: Vec<(&str, &str, Option<&Value>)> = vec![(
                 row.get("avatar_product_key").and_then(Value::as_str).unwrap_or(""),
@@ -5169,7 +5253,7 @@ pub fn run_create_avatar(
                     || has_parent
                 {
                     return Err(ActionError::Other(
-                        "Selected package does not belong to its product".into(),
+                        "選択したパッケージが対応する商品に属していません。再同期してください。".into(),
                     ));
                 }
                 imports.push((source.to_owned(), guid.to_owned(), expected.to_owned()));
@@ -5304,6 +5388,7 @@ pub fn run_create_avatar(
             stage = "Unity Batchmode".into();
             attempt["stage"] = json!(stage);
             save_json(&active, &attempt)?;
+            println!("KAIHEN_PROGRESS: Unity Batchmode / 4アングル試着生成中");
 
             let mut unity_targets = vec![
                 json!({"relative_path": "Assets/KaihenFactory", "is_dir": true}),
@@ -5373,7 +5458,7 @@ pub fn run_create_avatar(
             if is_mf {
                 let mut child = cmd
                     .spawn()
-                    .map_err(|e| format!("Failed to launch Unity: {e}"))?;
+                    .map_err(|e| format!("Unityを起動できませんでした: {e}"))?;
                 let deadline = Instant::now() + Duration::from_secs(360);
                 let mut aborted_reason: Option<String> = None;
                 let mut exit_code: Option<i32> = None;
@@ -5383,7 +5468,7 @@ pub fn run_create_avatar(
                         break;
                     }
                     if Instant::now() > deadline {
-                        aborted_reason = Some("Unity Batchmode MochiFitter timed out (360s)".into());
+                        aborted_reason = Some("Unity Batchmode MochiFitter の処理がタイムアウトしました（360秒）".into());
                         break;
                     }
                     if ulog.is_file() {
@@ -5398,7 +5483,7 @@ pub fn run_create_avatar(
                                     exit_code = status.code();
                                 } else {
                                     aborted_reason = Some(
-                                        "Unity Batchmode aborted during MochiFitter launch".into(),
+                                        "MochiFitter起動中にUnity Batchmodeが中断されました".into(),
                                     );
                                 }
                                 break;
@@ -5423,7 +5508,7 @@ pub fn run_create_avatar(
             } else {
                 let status = cmd
                     .status()
-                    .map_err(|e| format!("Failed to launch Unity: {e}"))?;
+                    .map_err(|e| format!("Unityを起動できませんでした: {e}"))?;
                 if !status.success() {
                     return Err(ActionError::SubprocessFailed {
                         stage: stage.clone(),
@@ -5434,6 +5519,7 @@ pub fn run_create_avatar(
                 }
             }
 
+            println!("KAIHEN_PROGRESS: 生成結果を確定中...");
             stage = "生成結果の確定".into();
             save_json(&result_path, &completed_batch(unity, &response, &attempt)?)?;
             mutated.set(true);

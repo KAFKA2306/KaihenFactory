@@ -84,8 +84,11 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 self.assertEqual(busy.owner.get("command"), "refresh-catalog")
                 self.assertTrue(busy.owner.get("started_at_utc"))
                 self.assertTrue(busy.alive)
-                self.assertIn(f"pid={holder_pid} (running)", str(busy))
-                self.assertIn("command=refresh-catalog", str(busy))
+                self.assertEqual(str(busy), "別の処理が実行中です。完了してから再試行してください。")
+                self.assertNotIn("pid=", str(busy))
+                self.assertNotIn("command=", str(busy))
+                self.assertNotIn("refresh-catalog", str(busy))
+                self.assertNotIn(str(holder_pid), str(busy))
             finally:
                 release_file.write_text("go", encoding="utf-8")
                 proc.wait(timeout=10)
@@ -94,6 +97,127 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
             with kaihen.writer_lock(lock_path, command="check-setup"):
                 self.assertGreater(lock_path.stat().st_size, 1)
             self.assertEqual(lock_path.stat().st_size, 1)
+
+    def test_create_avatar_lock_loss_records_event_and_winner_completes(self):
+        import time
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            target = root / "vault"
+            data = unity / "Library/KaihenFactory"
+            req_dir = unity / ".kaihenfactory/requests"
+            ev_dir = unity / ".kaihenfactory/events"
+            for d in (booth, unity, db_dir, target, data, req_dir, ev_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            (db_dir / "kaihen.duckdb").write_bytes(b"stub")
+            sid = str(uuid.uuid4())
+            req = {
+                "selection_id": sid,
+                "decision": "accepted",
+                "avatar_product_key": "local:b1",
+                "avatar_prefab_guid": "a" * 32,
+                "avatar_package": None,
+                "items": [],
+                "avatar_name": "Lock Race Avatar",
+                "platforms": ["windows"],
+                "upload_mode": "new",
+                "visibility": "private",
+                "public_confirmed": False,
+                "fit_mode": "native",
+                "compatibility_confirmed": False,
+                "compatibility_source": "avatar_only",
+            }
+            (req_dir / f"{sid}.json").write_text(json.dumps(req), encoding="utf-8")
+
+            lock_path = data / "writer.lock"
+            ready_file = root / "ready.txt"
+            release_file = root / "release.txt"
+            holder_code = (
+                "import os, sys, time\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(SRC_PKG)!r})\n"
+                "import kaihen\n"
+                f"lock_path = Path({str(lock_path)!r})\n"
+                f"ready = Path({str(ready_file)!r})\n"
+                f"release = Path({str(release_file)!r})\n"
+                "with kaihen.writer_lock(lock_path, command='refresh-catalog'):\n"
+                "    ready.write_text(str(os.getpid()), encoding='utf-8')\n"
+                "    deadline = time.monotonic() + 20.0\n"
+                "    while not release.exists() and time.monotonic() < deadline:\n"
+                "        time.sleep(0.05)\n"
+            )
+            holder = subprocess.Popen(
+                [sys.executable, "-c", holder_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 10.0
+                while not ready_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready_file.exists(), "lock holder did not acquire lock")
+                holder_pid = ready_file.read_text(encoding="utf-8").strip()
+
+                err = StringIO()
+                out = StringIO()
+                with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                     mock.patch.object(sys, "stderr", err), \
+                     mock.patch.object(sys, "stdout", out):
+                    rc_blocked = kaihen.main(["create-avatar", "--selection-id", sid, "--unity-only"])
+                self.assertEqual(rc_blocked, 75)
+                self.assertIn("blocked:", err.getvalue())
+                self.assertIn("別の処理が実行中", err.getvalue())
+                self.assertNotIn("pid=", err.getvalue())
+                self.assertNotIn("command=", err.getvalue())
+                self.assertNotIn(holder_pid, err.getvalue())
+
+                events = [json.loads(p.read_text(encoding="utf-8")) for p in ev_dir.glob("*.json")]
+                self.assertEqual(len(events), 1)
+                event = events[0]
+                self.assertEqual(event["event_type"], "error")
+                self.assertEqual(event["error_code"], "writer_lock_busy")
+                self.assertEqual(event["selection_id"], sid)
+                self.assertEqual(event["request_hash"], kaihen.request_hash(req))
+                self.assertNotIn("condition_hash", event)
+                self.assertEqual(event["stage"], "入力確認")
+                self.assertIn("別の処理が実行中", event["symptom"])
+                self.assertIn("保存済みを実行", event["resume_condition"])
+                self.assertEqual(len(list(req_dir.glob("*.json"))), 1)
+                self.assertFalse((unity / ".kaihenfactory/results" / f"{sid}.json").exists())
+            finally:
+                release_file.write_text("go", encoding="utf-8")
+                holder.wait(timeout=10)
+            self.assertEqual(holder.returncode, 0)
+
+            class FakeDuckConn:
+                def close(self):
+                    pass
+
+            fake_duckdb = mock.MagicMock()
+            fake_duckdb.connect.return_value = FakeDuckConn()
+            winner_calls = []
+
+            def fake_run(*_args, **kwargs):
+                winner_calls.append(kwargs.get("selection_ids"))
+                kwargs["mutated_out"]["mutated"] = True
+                return True
+
+            out_ok = StringIO()
+            with mock.patch.dict(sys.modules, {"duckdb": fake_duckdb}), \
+                 mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
+                 mock.patch.object(kaihen, "refresh_locked") as mock_refresh, \
+                 mock.patch.object(kaihen, "run", side_effect=fake_run), \
+                 mock.patch.object(sys, "stdout", out_ok):
+                rc_winner = kaihen.main(["create-avatar", "--selection-id", sid, "--unity-only"])
+            self.assertEqual(rc_winner, 0)
+            self.assertIn("KAIHEN_SYNC_COMPLETE", out_ok.getvalue())
+            self.assertEqual(winner_calls, [[sid]])
+            mock_refresh.assert_not_called()
 
     def test_parse_create_avatar_args_supports_review_and_selection_ids(self):
         id1 = str(uuid.uuid4())

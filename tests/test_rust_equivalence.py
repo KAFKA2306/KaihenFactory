@@ -362,8 +362,11 @@ class RustEquivalenceTests(unittest.TestCase):
                 )
                 self.assertEqual(blocked.returncode, 75, blocked.stderr)
                 self.assertIn("blocked:", blocked.stderr)
-                self.assertIn(f"pid={holder_pid}", blocked.stderr)
-                self.assertIn("command=py-holder", blocked.stderr)
+                self.assertIn("別の処理が実行中", blocked.stderr)
+                self.assertNotIn("pid=", blocked.stderr)
+                self.assertNotIn("command=", blocked.stderr)
+                self.assertNotIn("py-holder", blocked.stderr)
+                self.assertNotIn(holder_pid, blocked.stderr)
             finally:
                 release_file.write_text("go", encoding="utf-8")
                 holder.wait(timeout=10)

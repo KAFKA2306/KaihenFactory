@@ -174,10 +174,10 @@ def no_links(path):
 def safe(root, relative):
     path = root / relative
     if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError("Path outside local root")
+        raise ValueError("安全な場所の外にあるパスです")
     for part in (path, *path.parents):
         if not no_links(part):
-            raise ValueError("Link in managed path")
+            raise ValueError("管理対象のパスにリンクが含まれています")
         if part == root:
             break
     return path
@@ -191,28 +191,28 @@ def pathname(raw):
     value = raw.decode("utf-8-sig").rstrip("\r\n")
     parts = value.split("/")
     if len(parts) < 2 or parts[0] != "Assets":
-        raise ValueError("Package pathname outside Assets")
+        raise ValueError("パッケージ内のパスが Assets 配下にありません")
     for p in parts:
         if (not p or p in {".", ".."} or p.endswith((".", " "))
                 or any(ord(c) < 32 or c in '\\/:*?"<>|' for c in p)
                 or re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", p)):
-            raise ValueError("Unsafe package pathname")
+            raise ValueError("安全でないパッケージ内パスです")
     if value.lower().endswith(".meta"):
-        raise ValueError("Unexpected asset named .meta")
+        raise ValueError(".meta という名前のアセットは取り込めません")
     return value
 
 
 def meta_guid(data):
     m = META.search(data)
     if not m:
-        raise ValueError("Missing meta GUID")
+        raise ValueError("アセットのメタ情報にGUIDがありません")
     return m.group(1).decode().lower()
 
 
 def importer(data):
     m = re.search(rb"^([A-Za-z][A-Za-z0-9]*Importer):\s*$", data, re.M)
     if not m:
-        raise ValueError("Unknown importer")
+        raise ValueError("未対応のインポーター種別です")
     return m.group(1)
 
 
@@ -280,17 +280,17 @@ def _asset_pairs(unity, by_path=None):
             for entry in it:
                 st = entry.stat(follow_symlinks=False)
                 if _entry_is_link(entry, st):
-                    raise ValueError("Linked asset path")
+                    raise ValueError("アセットのパスにリンクが含まれています")
                 key = entry.name.casefold()
                 if key in names:
-                    raise ValueError("Case-insensitive installed path collision")
+                    raise ValueError("大文字・小文字だけが異なるパスの衝突があります")
                 names.add(key)
                 if by_path is not None or seen_paths is not None:
                     path = Path(entry.path)
                     rel = path.relative_to(unity).as_posix().casefold()
                     index = by_path if by_path is not None else seen_paths
                     if rel in index:
-                        raise ValueError("Case-insensitive installed path collision")
+                        raise ValueError("大文字・小文字だけが異なるパスの衝突があります")
                     if by_path is not None:
                         by_path[rel] = path
                     else:
@@ -306,14 +306,14 @@ def _asset_pairs(unity, by_path=None):
                 if asset is None:
                     if scope in ("packages", "package_cache"):
                         continue
-                    raise ValueError("Orphan meta: " + (root / asset_name).relative_to(unity).as_posix())
+                    raise ValueError("対応するアセットがないメタ情報があります: " + (root / asset_name).relative_to(unity).as_posix())
                 ordered.append((asset_name.casefold(), False, (scope, entry, st, *asset)))
         ordered.sort(key=lambda item: item[0])
         return iter(ordered)
 
     def walk(scope, root):
         if not root.is_dir() or not no_links(root):
-            raise ValueError("Missing or linked asset root")
+            raise ValueError("アセットの保存先が欠落しているかリンクになっています")
         stack = [actions(scope, root)]
         while stack:
             for _, is_dir, value in stack[-1]:
@@ -336,7 +336,7 @@ def installed(unity):
     for _, meta_entry, _, asset_entry, _, _ in _asset_pairs(unity, by_path):
         guid = meta_guid(Path(meta_entry.path).read_bytes())
         if guid in by_guid:
-            raise ValueError("Duplicate installed GUID: " + guid)
+            raise ValueError("同じGUIDのアセットが重複しています: " + guid)
         by_guid[guid] = Path(asset_entry.path)
     return by_guid, by_path
 
@@ -354,7 +354,7 @@ def installed_package_controller_scripts(unity):
                     continue
                 path = parent / name
                 if not no_links(path):
-                    raise ValueError("Linked asset path")
+                    raise ValueError("アセットのパスにリンクが含まれています")
                 data = path.read_bytes()
                 if data.startswith(b"%YAML"):
                     scripts.update(script_references(data))
@@ -529,14 +529,14 @@ def scan_unity_assets(unity, previous_assets_path=None):
                 }
             guid = row["guid"]
             if guid in seen_guids:
-                raise ValueError("Duplicate installed GUID: " + guid)
+                raise ValueError("同じGUIDのアセットが重複しています: " + guid)
             seen_guids.add(guid)
             yield row
 
 
 def read_member(tf, member, limit=16 * 1024 * 1024):
     if member.size > limit:
-        raise ValueError("Unsupported metadata or text asset size")
+        raise ValueError("メタ情報またはテキストアセットのサイズが未対応です")
     with tf.extractfile(member) as f:
         return f.read()
 
@@ -548,10 +548,10 @@ def inspect_archive(tf, *, retain_meta=True):
         if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
             continue
         if not member.isfile() or not re.fullmatch(r"[0-9a-fA-F]{32}/(?:asset|asset\.meta|pathname|preview\.png)", name):
-            raise ValueError("Unsafe or unsupported archive member")
+            raise ValueError("安全でないか未対応のアーカイブ項目です")
         name = name.lower()
         if name in members:
-            raise ValueError("Duplicate archive member")
+            raise ValueError("アーカイブ内の項目が重複しています")
         members[name] = member
         # Read small records while the gzip stream is already at their offset.
         # Seeking backward for every pathname/meta repeatedly decompresses the archive.
@@ -560,7 +560,7 @@ def inspect_archive(tf, *, retain_meta=True):
         elif name.endswith("/asset.meta"):
             meta = read_member(tf, member)
             if meta_guid(meta) != name.split("/")[0]:
-                raise ValueError("Archive GUID mismatch")
+                raise ValueError("アーカイブ内のGUIDが一致しません")
             is_folder = re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M) is not None
             # Catalog discovery needs only the folder flag after checking the GUID.
             # Retain raw metadata only for the import path that writes assets.
@@ -572,18 +572,18 @@ def inspect_archive(tf, *, retain_meta=True):
         guid = name.split("/")[0]
         path = paths[name]
         if path.casefold() in archive_paths:
-            raise ValueError("Duplicate package path")
+            raise ValueError("パッケージ内のパスが重複しています")
         meta_member = members.get(guid + "/asset.meta")
         if meta_member is None:
-            raise ValueError("Missing archive meta")
+            raise ValueError("アーカイブに対応するメタ情報がありません")
         meta, is_folder = metas[guid + "/asset.meta"]
         asset = members.get(guid + "/asset")
         if asset is None and not is_folder:
-            raise ValueError("Missing archive asset")
+            raise ValueError("アーカイブに対応するアセットがありません")
         entries[guid] = (path, meta, asset)
         archive_paths[path.casefold()] = guid
     if any(name.split("/")[0] not in entries for name in members):
-        raise ValueError("Archive member without pathname")
+        raise ValueError("パス情報のないアーカイブ項目があります")
     prefabs = {g: p for g, (p, _, a) in entries.items() if a and p.lower().endswith(".prefab")}
     return entries, archive_paths, prefabs
 
@@ -643,10 +643,10 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
             if member.isdir() and re.fullmatch(r"[0-9a-fA-F]{32}", name):
                 continue
             if not member.isfile() or not re.fullmatch(r"[0-9a-fA-F]{32}/(?:asset|asset\.meta|pathname|preview\.png)", name):
-                raise ValueError("Unsafe or unsupported archive member")
+                raise ValueError("安全でないか未対応のアーカイブ項目です")
             name = name.lower()
             if name in members:
-                raise ValueError("Duplicate archive member")
+                raise ValueError("アーカイブ内の項目が重複しています")
             members[name] = member
             guid, _, leaf = name.partition("/")
             if leaf == "pathname":
@@ -654,7 +654,7 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
             elif leaf == "asset.meta":
                 meta = read_member(tf, member)
                 if meta_guid(meta) != guid:
-                    raise ValueError("Archive GUID mismatch")
+                    raise ValueError("アーカイブ内のGUIDが一致しません")
                 is_folder = re.search(rb"^folderAsset:\s*yes\s*$", meta, re.M) is not None
                 metas[name] = (None, is_folder)
             elif leaf == "asset" and member.size <= 16 * 1024 * 1024:
@@ -690,18 +690,18 @@ def list_prefabs(package, preview_dir=None, asset_index=None):
             guid = name.split("/")[0]
             path = paths[name]
             if path.casefold() in archive_paths:
-                raise ValueError("Duplicate package path")
+                raise ValueError("パッケージ内のパスが重複しています")
             meta_member = members.get(guid + "/asset.meta")
             if meta_member is None:
-                raise ValueError("Missing archive meta")
+                raise ValueError("アーカイブに対応するメタ情報がありません")
             meta, is_folder = metas[guid + "/asset.meta"]
             asset = members.get(guid + "/asset")
             if asset is None and not is_folder:
-                raise ValueError("Missing archive asset")
+                raise ValueError("アーカイブに対応するアセットがありません")
             entries[guid] = (path, meta, asset)
             archive_paths[path.casefold()] = guid
         if any(name.split("/")[0] not in entries for name in members):
-            raise ValueError("Archive member without pathname")
+            raise ValueError("パス情報のないアーカイブ項目があります")
         prefabs = {g: p for g, (p, _, a) in entries.items() if a and p.lower().endswith(".prefab")}
         if asset_index is not None:
             asset_index.extend({"guid": guid, "path": entry[0]} for guid, entry in sorted(entries.items()))
@@ -734,7 +734,7 @@ def package_path(booth, filename):
     relative = package.relative_to(booth)
     if (len(relative.parts) < 2 or not re.fullmatch(r"b[0-9]+", relative.parts[0])
             or package.suffix.lower() != ".unitypackage" or not package.is_file()):
-        raise ValueError("Choose a saved .unitypackage beneath BOOTH_ROOT/b<number>")
+        raise ValueError("BOOTH_ROOT/b<番号> 配下の保存済み .unitypackage を選んでください")
     return package
 
 
@@ -757,7 +757,7 @@ def _open_verified_archive(stack, package, expected, scratch_dir):
         shutil.copyfileobj(compressed, raw, length=1024 * 1024)
     after = os.fstat(stream.fileno())
     if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
-        raise ValueError("Package changed during decompression")
+        raise ValueError("展開中にパッケージの内容が変更されました")
     raw.seek(0)
     tf = stack.enter_context(tarfile.open(fileobj=raw, mode="r:"))
     return stream, before, tf, inspect_archive(tf)
@@ -773,11 +773,11 @@ def _open_selected_packages(booth, stack, package_specs, scratch_dir):
         if package in archives:
             _, _, original_expected, _ = archives[package]
             if expected != original_expected:
-                raise ValueError("Different package versions selected")
+                raise ValueError("異なるバージョンのパッケージが同時に選ばれています")
             continue
         opened = _open_verified_archive(stack, package, expected, scratch_dir)
         if opened is None:
-            raise ValueError("Selected BOOTH package changed; refresh and reselect")
+            raise ValueError("選択したBOOTHパッケージが変更されました。再同期して選び直してください")
         stream, before, tf, (items, local_paths, prefabs) = opened
         if is_mochifitter_package(local_paths):
             mochifitter_sources.add(pkg_source)
@@ -827,7 +827,7 @@ def _make_dependency_resolver(
             if package not in supplemental:
                 opened = _open_verified_archive(stack, package, expected, scratch_dir)
                 if opened is None:
-                    raise ValueError("Dependency BOOTH package changed; refresh catalog: " + source)
+                    raise ValueError("依存するBOOTHパッケージが変更されました。再同期してください: " + source)
                 stream, before, tf, (items, paths, prefabs) = opened
                 if is_mochifitter_package(paths):
                     mochifitter_sources.add(source)
@@ -835,7 +835,7 @@ def _make_dependency_resolver(
                 supplemental[package] = (items, paths, tf)
             items, paths, tf = supplemental[package]
             if archives[package][2] != expected or guid not in items:
-                raise ValueError("Dependency catalog no longer matches package; refresh catalog: " + source)
+                raise ValueError("依存関係の対応情報がパッケージと一致しません。再同期してください: " + source)
             matches.append((items[guid], tf, paths, items, package, expected))
         if not matches:
             return False
@@ -926,7 +926,7 @@ def import_prefabs(
         return []
     if unity_lock.unity_project_is_open(unity):
         raise ImportDependencyError(
-            "Close Unity Editor first",
+            "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。",
             error_code="unity_editor_open",
             resume_condition="Unity Editor を閉じてから再実行してください。",
         )
@@ -940,7 +940,7 @@ def import_prefabs(
             _, _, _, prefabs = archives[package]
             guid = guid.lower()
             if guid not in prefabs:
-                raise ValueError("Selected GUID is not a prefab in its package")
+                raise ValueError("選択したGUIDはパッケージ内のPrefabではありません")
             selected.add(guid)
         resolve_missing = _make_dependency_resolver(
             booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies, data
@@ -977,7 +977,7 @@ def import_mochifitter_packages(
         return []
     if unity_lock.unity_project_is_open(unity):
         raise ImportDependencyError(
-            "Close Unity Editor first",
+            "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。",
             error_code="unity_editor_open",
             resume_condition="Unity Editor を閉じてから再実行してください。",
         )
@@ -1074,7 +1074,7 @@ def import_archives(
             # Reuse installed packages rather than copying their code into Assets.
             if guid in guids and package_asset(unity, guids[guid]):
                 if guid in selected:
-                    raise ValueError("Selected prefab is not an Assets prefab")
+                    raise ValueError("選択したPrefabはAssets配下のPrefabではありません")
                 continue
             enqueue(references(meta) - {guid}, path + ".meta")
             if asset:
@@ -1082,7 +1082,7 @@ def import_archives(
                 if suffix in YAML:
                     payload = read_member(tf, asset, 128 * 1024 * 1024)
                     if not payload.startswith(b"%YAML"):
-                        raise ValueError("Unsupported non-text Unity asset: " + path)
+                        raise ValueError("未対応の非テキストUnityアセットです: " + path)
                     enqueue(references(payload) - {guid}, path, script_references(payload))
                     # Reuse this payload instead of decompressing the same YAML again.
                     if guid in guids:
@@ -1199,10 +1199,10 @@ def import_archives(
             dest = safe(unity, relative)
             dest_meta = safe(unity, Path(str(dest) + ".meta"))
             if dest.exists() or dest_meta.exists():
-                raise ValueError("Unowned ancestor folder collision: " + relative)
+                raise ValueError("管理外の親フォルダと競合しています: " + relative)
             guid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, relative.casefold()).hex
             if guid in guids or guid in entries:
-                raise ValueError("Generated ancestor folder GUID collision: " + relative)
+                raise ValueError("生成した親フォルダのGUIDが競合しています: " + relative)
             folder_meta = (
                 f"fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\n"
                 "DefaultImporter:\n  externalObjects: {}\n  userData: \n"
@@ -1297,7 +1297,7 @@ def import_archives(
                     resolved_paths.append(dest_meta.relative_to(unity).as_posix())
                 continue
             if dest.exists() or dest_meta.exists():
-                raise ValueError("Unowned destination collision: " + path)
+                raise ValueError("管理外の保存先と競合しています: " + path)
             source = None
             if asset is not None:
                 source = staged / guid
@@ -1338,14 +1338,14 @@ def import_archives(
             )
         if unity_lock.unity_project_is_open(unity):
             raise ImportDependencyError(
-                "Close Unity Editor first",
+                "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。",
                 error_code="unity_editor_open",
                 resume_condition="Unity Editor を閉じてから再実行してください。",
             )
         for stream, before, _, _ in archives.values():
             after = os.fstat(stream.fileno())
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
-                raise ValueError("Package changed during import")
+                raise ValueError("取り込み中にパッケージの内容が変更されました")
         # Preflight is complete. No replacement, deletion, or automatic script import.
         sorted_plan = sorted(
             plan, key=lambda entry: (len(entry[0].parts), entry[0].as_posix())
@@ -1393,11 +1393,11 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
 
     for check_path in (unity / "Assets", inspect_root, inspect_meta):
         if not no_links(check_path):
-            raise ValueError("Unsafe link in staging path: " + str(check_path))
+            raise ValueError("一時保存先のパスにリンクが含まれています: " + str(check_path))
 
     if inspect_root.exists():
         if not inspect_root.is_dir() or any(inspect_root.iterdir()):
-            raise ValueError("Unmanaged content exists inside Assets/__KaihenInspect__; preserve it")
+            raise ValueError("Assets/__KaihenInspect__ に管理外の内容があります。上書きせず保持してください")
 
     created_root = not inspect_root.exists()
     created_root_meta = not inspect_meta.exists()
@@ -1439,7 +1439,7 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
                 inspect_meta.unlink()
         if unknown:
             raise ValueError(
-                "Unrecognized content remained in Assets/__KaihenInspect__ and was preserved: "
+                "Assets/__KaihenInspect__ に不明な内容が残ったため保持しました: "
                 + ", ".join(sorted(set(unknown))[:10])
             )
 
@@ -1463,15 +1463,15 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
         for part in target_dir.relative_to(inspect_root).parts:
             current = current / part
             if not no_links(current):
-                raise ValueError("Unsafe link in staging subdirectory: " + str(current))
+                raise ValueError("一時保存先のサブフォルダにリンクが含まれています: " + str(current))
             if not current.exists():
                 current.mkdir(exist_ok=False)
                 created_dirs.append(current)
                 mpath = Path(str(current) + ".meta")
                 if not no_links(mpath):
-                    raise ValueError("Unsafe link in staging folder meta: " + str(mpath))
+                    raise ValueError("一時保存先のフォルダメタ情報にリンクが含まれています: " + str(mpath))
                 if mpath.exists():
-                    raise ValueError("Preexisting folder meta in staging path: " + str(mpath))
+                    raise ValueError("一時保存先に既存のフォルダメタ情報があります: " + str(mpath))
                 fguid = uuid.uuid5(IMPLICIT_FOLDER_NAMESPACE, current.relative_to(unity).as_posix().casefold()).hex
                 with mpath.open("xb") as out:
                     created_files.append(mpath)
@@ -1539,7 +1539,7 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
                         _ensure_dir_chain(dest.parent)
                         dest_meta = safe(inspect_root, f"{scope_tag}/{rel_inside}.meta")
                         if dest.exists() or dest_meta.exists():
-                            raise ValueError("Preexisting file or meta in staging path; preserve it: " + str(dest))
+                            raise ValueError("一時保存先に既存のファイルまたはメタ情報があります。上書きせず保持してください: " + str(dest))
                         if payload is not None:
                             with dest.open("xb") as out:
                                 created_files.append(dest)

@@ -8,7 +8,7 @@ import sys
 
 # Keep the internal process probe independent from caller subprocess monkeypatches.
 _POPEN = subprocess.Popen
-MESSAGE = "Close Unity Editor first"
+MESSAGE = "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。"
 
 if os.name == "nt":
     from ctypes import wintypes

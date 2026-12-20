@@ -3054,6 +3054,7 @@ namespace KaihenFactory {
 
             var errorShaders = new List<string>();
             var ignoredNonRenderingMaterials = new List<string>();
+            var materialIssueDetails = new List<KaihenVisualQa.MaterialIssueDetail>();
             var nullBoneRenderers = new List<string>();
             var activeRenderers = instance.GetComponentsInChildren<Renderer>(true)
                 .Where(r => IsRenderableMesh(r, requireActive: true)).ToArray();
@@ -3077,6 +3078,41 @@ namespace KaihenFactory {
                     hasInvalidShader: hasInvalidShader);
                 if (verdict == KaihenVisualQa.MaterialIssueVerdict.Critical) {
                     errorShaders.Add(rel);
+                    var materialNames = new List<string>();
+                    var shaderNames = new List<string>();
+                    var materialAssetPaths = new List<string>();
+                    var packageHints = new List<string>();
+                    if (mats == null || mats.Length == 0) {
+                        materialNames.Add("未設定");
+                        shaderNames.Add("未設定");
+                    } else {
+                        foreach (var m in mats) {
+                            if (m == null) {
+                                materialNames.Add("未設定");
+                                shaderNames.Add("未設定");
+                                continue;
+                            }
+                            materialNames.Add(string.IsNullOrWhiteSpace(m.name) ? "名称未設定" : m.name);
+                            shaderNames.Add(m.shader == null ? "シェーダーなし" : (m.shader.name ?? "シェーダーなし"));
+                            var matPath = AssetDatabase.GetAssetPath(m);
+                            if (!string.IsNullOrWhiteSpace(matPath)) {
+                                materialAssetPaths.Add(matPath);
+                                var hint = KaihenVisualQa.PackageHintFromAssetPath(matPath);
+                                if (!string.IsNullOrWhiteSpace(hint)) packageHints.Add(hint);
+                            }
+                        }
+                    }
+                    if (packageHints.Count == 0) {
+                        var hint = KaihenVisualQa.PackageHintFromAssetPath(rel);
+                        if (!string.IsNullOrWhiteSpace(hint)) packageHints.Add(hint);
+                    }
+                    materialIssueDetails.Add(new KaihenVisualQa.MaterialIssueDetail {
+                        RendererPath = rel,
+                        MaterialNames = materialNames.ToArray(),
+                        ShaderNames = shaderNames.ToArray(),
+                        MaterialAssetPaths = materialAssetPaths.ToArray(),
+                        PackageHint = string.Join(" / ", packageHints.Distinct().ToArray()),
+                    });
                 } else if (verdict == KaihenVisualQa.MaterialIssueVerdict.IgnoredNonRendering) {
                     ignoredNonRenderingMaterials.Add(rel);
                 }
@@ -3089,9 +3125,12 @@ namespace KaihenFactory {
                 nullBoneRenderers.Add("Animator(missing_or_non_humanoid)");
             }
             if (errorShaders.Count > 0 || (qaMetrics.has_data && qaMetrics.max_magenta_ratio > 0.002f)) {
+                var materialSummary = KaihenVisualQa.FormatMaterialIssueMessage(
+                    materialIssueDetails.ToArray(),
+                    errorShaders.Count,
+                    qaMetrics.has_data ? qaMetrics.max_magenta_ratio : 0f);
                 AddCheck("error_shader_or_missing_material", "critical",
-                    "MissingマテリアルまたはError Shaderが検出されました: " +
-                    (errorShaders.Count > 0 ? string.Join(", ", errorShaders.Take(5)) : $"magenta={qaMetrics.max_magenta_ratio:P1}"),
+                    materialSummary,
                     $"renderers={errorShaders.Count};magenta={qaMetrics.max_magenta_ratio:F4}");
             }
             if (ignoredNonRenderingMaterials.Count > 0) {

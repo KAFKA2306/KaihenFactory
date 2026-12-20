@@ -852,17 +852,71 @@ fn parse_progress_step(raw: &str) -> Option<(u8, u8, String)> {
     Some((cur, tot, rest.trim().to_owned()))
 }
 
+fn strip_internal_identifiers(raw: &str) -> String {
+    let uuid_re = regex::Regex::new(
+        r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    )
+    .expect("uuid regex");
+    let mut cleaned = uuid_re.replace_all(raw, "（ID省略）").into_owned();
+    let vr_re = regex::Regex::new(r"(?i)\b(?:avtr|usr)_[0-9a-f-]{36}\b").expect("vr id regex");
+    cleaned = vr_re.replace_all(&cleaned, "（VRChat ID省略）").into_owned();
+    let owner_re = regex::Regex::new(
+        r"(?i)\b(?:pid|command|started_at_utc|condition_hash)=[^,\)\n]*",
+    )
+    .expect("owner regex");
+    cleaned = owner_re.replace_all(&cleaned, "").into_owned();
+    let hash_re = regex::Regex::new(r"(?i)\b[0-9a-f]{32,64}\b").expect("hash regex");
+    cleaned = hash_re.replace_all(&cleaned, "（ID省略）").into_owned();
+    cleaned
+        .replace("()", "")
+        .replace("（, ", "（")
+        .replace(", ）", "）")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn humanize_user_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
     let low = trimmed.to_ascii_lowercase();
-    if low.contains("close unity editor first") {
-        return "Unityが開いているため処理を進められません。Unity Editorを閉じてからもう一度お試しください。".to_owned();
+    if low.contains("close unity editor first") || trimmed.contains("Unity Editorが開いている") {
+        return "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再試行してください。".to_owned();
     }
-    if low.contains("recover interrupted operation") {
-        return "前回の中断状態が残っています。上の「安全に中断を取り消して再開」を押してください。".to_owned();
+    if low.contains("recover interrupted operation") || trimmed.contains("前回の中断状態を復元できません") {
+        return "前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".to_owned();
+    }
+    if low.contains("update target is unconfirmed") || trimmed.contains("更新先の候補が未確認") {
+        return "更新先の候補が未確認か古いか、他の予約と競合しています。更新先を確認してから再試行してください。".to_owned();
+    }
+    if low.contains("choose a confirmed local avatar update target") || trimmed.contains("更新先のローカルアバター") {
+        return "更新先のローカルアバターを確認して選んでください。".to_owned();
+    }
+    if low.contains("an update cannot target itself") || trimmed.contains("更新先に自分自身") {
+        return "更新先に自分自身は指定できません。別のアバターを選んでください。".to_owned();
+    }
+    if low.contains("update target missing blueprint_id") || trimmed.contains("更新先のアップロード情報") {
+        return "更新先のアップロード情報がありません。再同期してから選び直してください。".to_owned();
+    }
+    if low.contains("unresolved prerequisite") || trimmed.contains("前提条件が変わっていない") {
+        return "前提条件が変わっていないため停止しています。表示された再開条件を確認してください。".to_owned();
+    }
+    if low.contains("another local writer holds the lock")
+        || trimmed.contains("別の処理が実行中")
+        || trimmed.contains("他プロセスが書き込みロック")
+    {
+        return "別の処理が実行中です。完了を待つか、少し待ってから再試行してください。".to_owned();
+    }
+    if low.contains("unity is already open") || trimmed.contains("Unity Editorが既に開いています") {
+        return "Unity Editorが既に開いています。選択した衣装だけを確認するため、Unity Editorを閉じてからGUIで再試行してください。".to_owned();
+    }
+    if low.contains("unity launched for review") || trimmed.contains("確認用にUnityを起動しました") {
+        return "確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。".to_owned();
+    }
+    if low.contains("cannot open unity for review") || trimmed.contains("確認用にUnityを起動できませんでした") {
+        return "確認用にUnityを起動できませんでした。Unityプロジェクトを手動で開いて確認してください。".to_owned();
     }
     if low.contains("no valid unity editor license") || low.contains("license is not active") {
         return "Unityのライセンス認証が完了していません。「Unity Hubを開く」からサインインとライセンス認証を行ってください。".to_owned();
@@ -870,52 +924,84 @@ fn humanize_user_message(raw: &str) -> String {
     if low.contains("matching unity executable not found") || low.contains("no unity version") {
         return "Unity 2022.3.22f1 が見つかりません。「環境・詳細」からUnity Hubを開いて導入し、「再診断」を押してください。".to_owned();
     }
-    if low.contains("install vrc-get") {
+    if low.contains("install vrc-get") || low.contains("vrc-get") && trimmed.contains("見つかりません") {
         return "Unity用ツール (vrc-get) が見つかりません。「環境・詳細」の「vrc-get を自動導入」を押してください。".to_owned();
     }
     if low.contains("configure booth_root") || low.contains("configure unity_project_root") {
         return "「環境・詳細」で BOOTHの保存フォルダ と 作業データの親フォルダ を設定してください。".to_owned();
     }
-    if low.contains("cannot read catalog:") {
+    if low.contains("cannot read catalog:") || low.contains("catalog") && trimmed.contains("読み込めません") {
         return "商品一覧データの読み込みに失敗しました。「再同期」をお試しください。".to_owned();
     }
-    if low.contains("another local writer holds the lock") || low.contains("blocked:") {
-        return "別の同期または改変処理が実行中です。完了を待つか「今すぐ再試行」を押してください。".to_owned();
+    if low.contains("existing partial output") || trimmed.contains("既存の部分生成物") {
+        return "既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。".to_owned();
     }
-    trimmed
+    if low.contains("recorded output changed") || trimmed.contains("記録済みの出力が変更") {
+        return "記録済みの出力が変更または欠落しています。再同期して確認してください。".to_owned();
+    }
+    if low.contains("recorded result does not match") || trimmed.contains("記録済みの結果が前回の中断処理") {
+        return "記録済みの結果が前回の中断処理と一致しません。出力を保持しています。再同期して確認してください。".to_owned();
+    }
+    if low.contains("selected package does not belong") || trimmed.contains("選択したパッケージが対応する商品") {
+        return "選択したパッケージが対応する商品に属していません。再同期してください。".to_owned();
+    }
+    if low.contains("no matching completed unity batch") || trimmed.contains("完了したUnity処理の結果") {
+        return "完了したUnity処理の結果が選択内容と一致しません。再同期して確認してください。".to_owned();
+    }
+    if low.contains("missing unity build support") || trimmed.contains("Build Support が未導入") {
+        return "必要なプラットフォームのUnity Build Supportが未導入です。Unity Hubから追加してから再試行してください。".to_owned();
+    }
+    if low.contains("missing dependency guid")
+        || low.contains("missing script dependency guid")
+        || low.contains("missing non-script dependency")
+        || trimmed.contains("非スクリプト依存")
+        || trimmed.contains("スクリプト依存")
+    {
+        return "衣装やアバターに必要な依存データが見つかりません。診断詳細を確認してください。".to_owned();
+    }
+    if low.contains("previews are incomplete") || trimmed.contains("プレビューが揃っていません") {
+        return "4アングルのプレビューが揃っていません。作り直してから承認してください。".to_owned();
+    }
+    if low.contains("choose a saved .unitypackage") || trimmed.contains("保存済み .unitypackage") {
+        return "BOOTHの保存先にある .unitypackage を選んでください。".to_owned();
+    }
+    if low.contains("not a recognized mochifitter package") {
+        return "MochiFitter用のパッケージとして認識できません。".to_owned();
+    }
+    if low.contains("blocked:") {
+        return "別の処理が実行中です。完了を待つか、少し待ってから再試行してください。".to_owned();
+    }
+    let cleaned = strip_internal_identifiers(trimmed)
         .replace("check-setup --fix", "「足りない準備を自動修復」")
         .replace("mise run ", "")
         .replace("Config.json", "設定")
-        .replace("config.json", "設定")
+        .replace("config.json", "設定");
+    cleaned.trim().to_owned()
 }
 
-fn status_suggests_failure(raw: &str, blocked_retry: bool) -> bool {
-    if blocked_retry {
-        return true;
-    }
-    let low = raw.to_ascii_lowercase();
-    raw.contains("失敗")
-        || raw.contains("できません")
-        || raw.contains("停止しました")
-        || raw.contains("不足")
-        || raw.contains("見つかりません")
-        || raw.contains("要確認")
-        || low.contains("stopped:")
-        || low.contains("error")
-        || low.contains("failed")
-        || low.contains("close unity editor first")
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum StatusPhase {
+    #[default]
+    Idle,
+    Running,
+    Success,
+    Failure,
+    NetworkFailure,
+    LockWaiting,
+    LockBlocked,
 }
 
-fn status_suggests_network_error(raw: &str, catalog: &Catalog) -> bool {
-    if catalog.dictionary_error.is_some()
-        || catalog.compatibility_error.is_some()
-        || catalog.profile_error.is_some()
-        || catalog.free_catalog_error.is_some()
-        || catalog.knowledge_error.is_some()
-    {
-        return true;
+impl StatusPhase {
+    fn is_failure(self) -> bool {
+        matches!(
+            self,
+            StatusPhase::Failure | StatusPhase::NetworkFailure | StatusPhase::LockBlocked
+        )
     }
-    let low = raw.to_ascii_lowercase();
+}
+
+fn output_suggests_network_failure(output: &str) -> bool {
+    let low = output.to_ascii_lowercase();
     low.contains("timeout")
         || low.contains("timed out")
         || low.contains("dns")
@@ -924,10 +1010,27 @@ fn status_suggests_network_error(raw: &str, catalog: &Catalog) -> bool {
         || low.contains("connection")
         || low.contains("network")
         || low.contains("http")
-        || raw.contains("通信")
-        || raw.contains("接続")
-        || raw.contains("取得失敗")
-        || raw.contains("取得警告")
+        || output.contains("通信")
+        || output.contains("接続")
+        || output.contains("取得失敗")
+        || output.contains("取得警告")
+}
+
+fn classify_task_failure_phase(output: &str) -> StatusPhase {
+    if output_suggests_network_failure(output) {
+        StatusPhase::NetworkFailure
+    } else {
+        StatusPhase::Failure
+    }
+}
+
+#[cfg(test)]
+fn catalog_has_public_warning(catalog: &Catalog) -> bool {
+    catalog.dictionary_error.is_some()
+        || catalog.compatibility_error.is_some()
+        || catalog.profile_error.is_some()
+        || catalog.free_catalog_error.is_some()
+        || catalog.knowledge_error.is_some()
 }
 
 fn open_system_network_settings() -> Result<(), String> {
@@ -2141,6 +2244,7 @@ struct RunningTask {
     log: tempfile::NamedTempFile,
     task: &'static str,
     args: Vec<String>,
+    started_at: Instant,
 }
 
 impl RunningTask {
@@ -2151,6 +2255,7 @@ impl RunningTask {
         args: Vec<String>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
+        let started_at = Instant::now();
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name(format!("kaihen-task-waiter-{task}"))
@@ -2170,8 +2275,83 @@ impl RunningTask {
                 ctx.request_repaint();
             })
             .map_err(|e| format!("タスク監視スレッドを起動できません: {e}"))?;
-        Ok(Self { rx, log, task, args })
+        Ok(Self { rx, log, task, args, started_at })
     }
+}
+
+/// Estimate a task duration from existing request/result file mtimes without
+/// adding a new ledger. Pairs are matched by selection ID; non-positive or
+/// implausibly long samples are ignored.
+fn estimate_task_duration_from_history(project_root: &Path) -> Option<Duration> {
+    let requests = project_root.join(".kaihenfactory/requests");
+    let results = project_root.join(".kaihenfactory/results");
+    let entries = fs::read_dir(&results).ok()?;
+    let mut samples: Vec<(std::time::SystemTime, Duration)> = Vec::new();
+    for entry in entries.flatten() {
+        let result_path = entry.path();
+        if result_path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(name) = result_path.file_name() else { continue };
+        let request_path = requests.join(name);
+        let (Ok(req_meta), Ok(res_meta)) = (fs::metadata(&request_path), fs::metadata(&result_path)) else {
+            continue;
+        };
+        let (Ok(req_time), Ok(res_time)) = (req_meta.modified(), res_meta.modified()) else {
+            continue;
+        };
+        let Ok(diff) = res_time.duration_since(req_time) else { continue };
+        if diff.is_zero() || diff > Duration::from_secs(6 * 60 * 60) {
+            continue;
+        }
+        samples.push((res_time, diff));
+    }
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_by(|a, b| b.0.cmp(&a.0));
+    let recent = &samples[..samples.len().min(10)];
+    let total_nanos: u128 = recent.iter().map(|(_, d)| d.as_nanos()).sum();
+    let avg = Duration::from_nanos((total_nanos / recent.len() as u128) as u64);
+    Some(avg)
+}
+
+fn format_duration_jp(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins}分")
+        } else {
+            format!("{mins}分{rem}秒")
+        }
+    } else {
+        format!("{secs}秒")
+    }
+}
+
+fn failure_resume_condition(phase: StatusPhase, active_attempt: bool, status: &str) -> String {
+    if active_attempt {
+        return "前回の未完了作業を元に戻してから再同期してください。".to_owned();
+    }
+    let human = humanize_user_message(status);
+    if phase == StatusPhase::NetworkFailure {
+        return "ネットワーク・プロキシ設定を確認してから再同期してください。".to_owned();
+    }
+    if human.contains("Unity Editor") {
+        return "Unity Editorを閉じてから再試行してください。".to_owned();
+    }
+    if human.contains("更新先") {
+        return "更新先の候補を確認してから再試行してください。".to_owned();
+    }
+    if human.contains("前提条件") {
+        return "表示された再開条件を解消してから再試行してください。".to_owned();
+    }
+    if human.contains("別の処理") {
+        return "実行中の処理が完了してから再試行してください。".to_owned();
+    }
+    "原因を解消してから「再診断して修復」または「再同期」をお試しください。".to_owned()
 }
 
 struct InputWatch {
@@ -2783,6 +2963,8 @@ struct App {
     input_watch: Option<InputWatch>,
     watch_error: Option<String>,
     status: String,
+    status_phase: StatusPhase,
+    status_detail: String,
     search: String,
     product_filter: &'static str,
     listed_only: bool,
@@ -2848,6 +3030,11 @@ impl App {
         let paths = std::array::from_fn(|i| config["paths"][KEYS[i]].as_str().unwrap_or("").to_owned());
         let preview_loader = PreviewLoader::new(ctx.clone());
         let setup_diag = collect_local_setup_diagnostics(&root, &paths, &config, paths[0].is_empty());
+        let initial_phase = if config_error || !status.is_empty() {
+            StatusPhase::Failure
+        } else {
+            StatusPhase::Idle
+        };
         let mut app = Self {
             ctx,
             root,
@@ -2890,6 +3077,8 @@ impl App {
             input_watch: None,
             watch_error: None,
             status,
+            status_phase: initial_phase,
+            status_detail: String::new(),
             search: String::new(),
             product_filter: "candidates",
             listed_only: false,
@@ -3105,6 +3294,35 @@ impl App {
         }
     }
 
+    fn set_status_error(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+        self.status_phase = StatusPhase::Failure;
+        self.status_detail.clear();
+    }
+
+    fn set_status_idle(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+        self.status_phase = StatusPhase::Idle;
+        self.status_detail.clear();
+    }
+
+    fn set_status_running(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+        self.status_phase = StatusPhase::Running;
+    }
+
+    fn set_task_success(&mut self, status: impl Into<String>, detail: impl Into<String>) {
+        self.status = status.into();
+        self.status_phase = StatusPhase::Success;
+        self.status_detail = detail.into();
+    }
+
+    fn set_task_failure(&mut self, status: impl Into<String>, detail: impl Into<String>, phase: StatusPhase) {
+        self.status = status.into();
+        self.status_phase = phase;
+        self.status_detail = detail.into();
+    }
+
     fn start_task(&mut self, task: &'static str, args: &[&str]) -> Result<(), String> {
         self.start_task_with_retry(task, args, 0)
     }
@@ -3135,6 +3353,8 @@ impl App {
         self.blocked_retry = None;
         self.pre_task_ready = self.ready;
         self.ready = false;
+        self.status_phase = StatusPhase::Running;
+        self.status_detail.clear();
         self.last_log_poll = Instant::now() - Duration::from_secs(1);
         self.refresh_cached_flags();
         Ok(())
@@ -3191,10 +3411,10 @@ impl App {
         self.refresh_cached_flags();
         if self.paths.iter().all(|p| !p.is_empty()) {
             if let Err(e) = self.refresh() {
-                self.status = e;
+                self.set_status_error(e);
             }
         } else {
-            self.status = "保存先を更新しました。残りの保存先を指定すると自動で読み込みます。".into();
+            self.set_status_idle("保存先を更新しました。残りの保存先を指定すると自動で読み込みます。");
         }
     }
 
@@ -3211,7 +3431,7 @@ impl App {
                     return;
                 }
                 Err(e) => {
-                    self.status = format!("既定の作業フォルダを作成できません: {e}");
+                    self.set_status_error(format!("既定の作業フォルダを作成できません: {e}"));
                     return;
                 }
             }
@@ -3230,7 +3450,7 @@ impl App {
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let result = Command::new("xdg-open").arg(&last_error).spawn();
         if let Err(e) = result {
-            self.status = format!("エラーログを開けません: {e}");
+            self.set_status_error(format!("エラーログを開けません: {e}"));
         }
     }
 
@@ -3239,13 +3459,13 @@ impl App {
         let args: &[&str] = if can_fix { &["--", "--fix"] } else { &[] };
         match self.start_task("check-setup", args) {
             Ok(()) => {
-                self.status = if can_fix {
-                    "Unity・依存ツールの自動修復と再診断を実行中...".into()
+                self.set_status_running(if can_fix {
+                    "Unity・依存ツールの自動修復と再診断を実行中..."
                 } else {
-                    "環境診断を実行中...".into()
-                };
+                    "環境診断を実行中..."
+                });
             }
-            Err(e) => self.status = e,
+            Err(e) => self.set_status_error(e),
         }
     }
 
@@ -3280,7 +3500,7 @@ impl App {
             }
         }
         self.start_task("refresh-catalog", &[])?;
-        self.status = "(1/5) 購入商品と対応情報を読み込み中...".into();
+        self.set_status_running("(1/5) 購入商品と対応情報を読み込み中...");
         Ok(())
     }
 
@@ -3705,7 +3925,7 @@ impl App {
             "updated_at": format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
         });
         atomic_json(&path, &map, true)?;
-        self.status = "改変用素体 (ModBase) 設定をこのPrefabの既定に保存しました。".into();
+        self.set_status_idle("改変用素体 (ModBase) 設定をこのPrefabの既定に保存しました。");
         Ok(())
     }
 
@@ -4016,10 +4236,10 @@ impl App {
         atomic_json(&path, &Value::Object(map), true)?;
         self.active_combination_rule_ids = saved_ids.clone();
         self.combo_rule_loaded_key = self.current_combination_key();
-        self.status = format!(
+        self.set_status_idle(format!(
             "現在の調整を組合せルールに保存しました（{}件）。次回から0トークンで自動適用されます。",
             saved_ids.len()
-        );
+        ));
         Ok(saved_ids)
     }
 
@@ -4280,10 +4500,10 @@ impl App {
             self.item_fits.remove(&chosen.key);
         }
         if chosen.route_count > 1 {
-            self.status = format!(
+            self.set_status_idle(format!(
                 "{} を衣装に追加しました（Prefab/変換候補が {}件あります。必要に応じて「適用方式・詳細」または「Prefab調整」で調整してください）。",
                 chosen.name, chosen.route_count
-            );
+            ));
         }
     }
 
@@ -4299,7 +4519,7 @@ impl App {
             row
         };
         if let Err(e) = self.apply_known_combination(&row) {
-            self.status = e;
+            self.set_status_error(e);
         }
     }
 
@@ -4359,7 +4579,7 @@ impl App {
             });
         if let Some(row) = selected {
             if let Err(e) = self.apply_known_combination(&row) {
-                self.status = e;
+                self.set_status_error(e);
             }
         }
     }
@@ -4433,7 +4653,7 @@ impl App {
         if self.selected_proposal_id.as_deref() == Some(target_id) {
             self.selected_proposal_id = None;
         }
-        self.status = "提案を見送りました（履歴へ保存し再同期します）".into();
+        self.set_status_idle("提案を見送りました（履歴へ保存し再同期します）");
         self.refresh()?;
         Ok(())
     }
@@ -4668,15 +4888,46 @@ impl App {
 }
 
 fn extract_lock_owner_diagnostics(output: &str) -> String {
-    let lines: Vec<&str> = output
+    let mut lines: Vec<String> = output
         .lines()
         .map(str::trim)
-        .filter(|line| line.starts_with("blocked:"))
+        .filter_map(|line| line.strip_prefix("blocked:").map(str::trim))
+        .filter(|line| !line.is_empty())
+        .map(humanize_user_message)
+        .filter(|line| !line.is_empty())
         .collect();
     if lines.is_empty() {
-        "他プロセスが書き込みロックを保持しています".to_owned()
+        lines.push("別の処理が実行中です。完了してから再試行してください。".to_owned());
+    }
+    lines.sort();
+    lines.dedup();
+    strip_internal_identifiers(&lines.join(" / "))
+}
+
+fn issue_card_cause_summary(row: &Value) -> String {
+    let summary_raw = row["symptom_summary"].as_str().unwrap_or("").trim();
+    let detail_raw = row["symptom_detail"].as_str().unwrap_or("").trim();
+    let summary = humanize_user_message(summary_raw);
+    let detail = if detail_raw.is_empty() || detail_raw == summary_raw {
+        String::new()
     } else {
-        lines.join(" / ")
+        let first = detail_raw
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        let cleaned = humanize_user_message(first);
+        if cleaned.is_empty() || cleaned == summary {
+            String::new()
+        } else {
+            concise_status_line(&cleaned)
+        }
+    };
+    match (summary.is_empty(), detail.is_empty()) {
+        (true, true) => "原因を特定できません。診断詳細を確認してください。".to_owned(),
+        (true, false) => detail,
+        (false, true) => summary,
+        (false, false) => format!("{summary}（{detail}）"),
     }
 }
 
@@ -4843,7 +5094,8 @@ fn render_issue_card(
                 );
             }
         });
-        ui.label(row["symptom_summary"].as_str().unwrap_or("診断詳細がありません"));
+        let cause_summary = issue_card_cause_summary(row);
+        ui.add(egui::Label::new(egui::RichText::new(&cause_summary)).wrap());
         if is_superseded {
             ui.label(
                 egui::RichText::new("古い候補（置換・取消済みの予約）の失敗記録です。現在の対応対象ではありません。")
@@ -5002,7 +5254,12 @@ impl App {
                         let summary = format_check_setup_output(&output);
                         self.check_setup_report = Some(summary.clone());
                         self.show_env_drawer = true;
-                        self.status = summary.lines().next().unwrap_or("環境診断が完了しました。").to_owned();
+                        let summary_line = summary.lines().next().unwrap_or("環境診断が完了しました。").to_owned();
+                        if status.success() {
+                            self.set_task_success(summary_line, output.clone());
+                        } else {
+                            self.set_task_failure(summary_line, output.clone(), StatusPhase::Failure);
+                        }
                         self.refresh_cached_flags();
                         update_setup_diagnostics_from_output(&mut self.setup_diag, &output);
                         if args.iter().any(|a| a == "--fix")
@@ -5017,7 +5274,10 @@ impl App {
                         self.ready = self.pre_task_ready;
                         self.retry_attempt = 0;
                         self.blocked_retry = None;
-                        self.status = "VPM管理ツール (vrc-get) の導入が完了しました。続けて「足りない準備を自動修復」または「再同期」を押してください。".into();
+                        self.set_task_success(
+                            "VPM管理ツール (vrc-get) の導入が完了しました。続けて「足りない準備を自動修復」または「再同期」を押してください。",
+                            output.clone(),
+                        );
                         self.refresh_cached_flags();
                     } else if task == "open-review" && (status.success() || status.code() == Some(2)) {
                         self.ready = self.pre_task_ready;
@@ -5028,21 +5288,26 @@ impl App {
                             .filter_map(|line| line.strip_prefix("KAIHEN_REVIEW_NOTICE: "))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        self.status = if notice.is_empty() {
+                        let final_status = if notice.is_empty() {
                             if status.success() {
                                 "Unity (CAU) を起動しました。".into()
                             } else {
                                 "CAU準備完了のアバターがありません。".into()
                             }
                         } else {
-                            notice
+                            humanize_user_message(&notice)
                         };
+                        if status.success() {
+                            self.set_task_success(final_status, output.clone());
+                        } else {
+                            self.set_task_failure(final_status, output.clone(), StatusPhase::Failure);
+                        }
                         self.refresh_cached_flags();
                     } else if task == "background-sync-install" && status.success() {
                         self.ready = self.pre_task_ready;
                         self.retry_attempt = 0;
                         self.blocked_retry = None;
-                        self.status = format_background_sync_install_output(&output);
+                        self.set_task_success(format_background_sync_install_output(&output), output.clone());
                         self.refresh_cached_flags();
                     } else if task == "propose-edit" && status.success() {
                         self.ready = self.pre_task_ready;
@@ -5058,7 +5323,7 @@ impl App {
                             .unwrap_or("AI微調整案を保存しました。")
                             .trim()
                             .to_owned();
-                        self.status = msg;
+                        self.set_task_success(msg, output.clone());
                         self.refresh_cached_flags();
                         let _ = self.refresh();
                     } else if published && (status.success() || status.code() == Some(2)) {
@@ -5067,7 +5332,7 @@ impl App {
                                 self.ready = true;
                                 self.restore_last_avatar();
                                 self.refresh_cached_flags();
-                                self.status = if status.success() {
+                                let final_status = if status.success() {
                                     output
                                         .lines()
                                         .filter_map(|line| {
@@ -5090,11 +5355,19 @@ impl App {
                                         .collect::<Vec<_>>()
                                         .join(" / ");
                                     if reason.is_empty() {
-                                        "処理の一部が停止しました。下記の「エラーログを開く」で詳細を確認してください。".to_owned()
+                                        "処理の一部が停止しました。エラー内容を確認してください。".to_owned()
                                     } else {
-                                        format!("処理の一部が停止しました：{reason}")
+                                        format!("処理の一部が停止しました：{}", humanize_user_message(&reason))
                                     }
                                 };
+                                if status.success() {
+                                    // A successful exit always wins over raw log words such as
+                                    // "error" or public-catalog warnings.
+                                    self.set_task_success(final_status, output.clone());
+                                } else {
+                                    let phase = classify_task_failure_phase(&output);
+                                    self.set_task_failure(final_status, output.clone(), phase);
+                                }
                                 if task == "create-avatar"
                                     && args.iter().any(|a| a == "--unity-only")
                                     && (status.success()
@@ -5104,21 +5377,29 @@ impl App {
                                 {
                                     let done_status = self.status.clone();
                                     if self.refresh().is_ok() {
-                                        self.status = format!("{done_status} / 一覧を更新中…");
+                                        self.set_task_success(format!("{done_status} / 一覧を更新中…"), output.clone());
                                     }
                                 }
                             }
                             Err(e) => {
                                 self.refresh_cached_flags();
-                                self.status = format!("Cannot read catalog: {e}\n{output}");
+                                self.set_task_failure(
+                                    format!("商品一覧データの読み込みに失敗しました: {e}"),
+                                    output.clone(),
+                                    StatusPhase::Failure,
+                                );
                             }
                         }
                     } else if status.code() == Some(75) {
                         let diag = extract_lock_owner_diagnostics(&output);
                         let next_attempt = self.retry_attempt.saturating_add(1);
                         if next_attempt <= MAX_LOCK_RETRIES {
-                            self.status = format!(
-                                "書き込みロック待機中 ({task}: 自動再試行 {next_attempt}/{MAX_LOCK_RETRIES}) — {diag}"
+                            self.set_task_failure(
+                                format!(
+                                    "書き込みロック待機中 ({task}: 自動再試行 {next_attempt}/{MAX_LOCK_RETRIES}) — {diag}"
+                                ),
+                                output.clone(),
+                                StatusPhase::LockWaiting,
                             );
                             self.retry_at = Some((
                                 Instant::now() + Duration::from_secs(2),
@@ -5137,8 +5418,12 @@ impl App {
                             self.retry_at = None;
                             self.retry_attempt = 0;
                             self.blocked_retry = Some((task, args, diag.clone()));
-                            self.status = format!(
-                                "書き込みロックが解放されないため自動再試行を停止しました ({task}, 上限 {MAX_LOCK_RETRIES}回): {diag}"
+                            self.set_task_failure(
+                                format!(
+                                    "書き込みロックが解放されないため自動再試行を停止しました ({task}, 上限 {MAX_LOCK_RETRIES}回): {diag}"
+                                ),
+                                output.clone(),
+                                StatusPhase::LockBlocked,
                             );
                         }
                         self.refresh_cached_flags();
@@ -5149,15 +5434,17 @@ impl App {
                         }
                         self.retry_attempt = 0;
                         self.refresh_cached_flags();
-                        self.status = if task == "background-sync-install" {
-                            format!("定期同期の登録に失敗しました ({status})\n{output}")
+                        let final_status = if task == "background-sync-install" {
+                            format!("定期同期の登録に失敗しました ({status})")
                         } else if task == "install-vrc-get" {
-                            format!("VPM管理ツール (vrc-get) の自動導入に失敗しました。\n{output}")
+                            "VPM管理ツール (vrc-get) の自動導入に失敗しました。".to_owned()
                         } else if let Some(reason) = extract_stopped_or_last_reason(&output) {
-                            format!("処理を完了できませんでした：{reason}\n{output}")
+                            format!("処理を完了できませんでした：{}", humanize_user_message(&reason))
                         } else {
-                            format!("処理の完了とカタログ更新を確認できませんでした ({status})\n{output}")
+                            format!("処理の完了とカタログ更新を確認できませんでした ({status})")
                         };
+                        let phase = classify_task_failure_phase(&output);
+                        self.set_task_failure(final_status, output.clone(), phase);
                     }
                     if published && (status.success() || status.code() == Some(2)) {
                         self.retry_attempt = 0;
@@ -5175,11 +5462,11 @@ impl App {
                             file.seek(SeekFrom::End(0))?;
                             writeln!(file, "\nTask {task} ended: {status}; catalog ready: {}", self.ready)
                         }) {
-                            self.status.push_str(&format!("\n終了状態をログに追加できません: {e}"));
+                            self.status_detail.push_str(&format!("\n終了状態をログに追加できません: {e}"));
                         }
                         let target = self.root.join("logs/last-failed-task.log");
                         if let Err(e) = log.persist(&target) {
-                            self.status.push_str(&format!("\nエラーログを保存できません: {e}"));
+                            self.status_detail.push_str(&format!("\nエラーログを保存できません: {e}"));
                         }
                         self.refresh_cached_flags();
                     }
@@ -5190,7 +5477,7 @@ impl App {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.status = e.to_string();
+                    self.set_status_error(e.to_string());
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     if self.last_log_poll.elapsed() >= Duration::from_millis(250) {
@@ -5200,7 +5487,7 @@ impl App {
                             .rev()
                             .find_map(|line| line.strip_prefix("KAIHEN_PROGRESS: "))
                         {
-                            self.status = progress.to_owned();
+                            self.set_status_running(progress.to_owned());
                         }
                     }
                     ctx.request_repaint_after(Duration::from_millis(300));
@@ -5211,7 +5498,7 @@ impl App {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.status = "タスク監視スレッドが予期せず終了しました。".into();
+                    self.set_status_error("タスク監視スレッドが予期せず終了しました。");
                 }
             }
         }
@@ -5220,7 +5507,7 @@ impl App {
                 let (_, task, args, attempt) = self.retry_at.take().expect("due retry");
                 let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                 if let Err(e) = self.start_task_with_retry(task, &args_ref, attempt) {
-                    self.status = e;
+                    self.set_status_error(e);
                 }
             } else {
                 ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
@@ -5237,7 +5524,7 @@ impl App {
             let debounce = Duration::from_secs(3);
             if at.elapsed() >= debounce && self.child.is_none() && self.retry_at.is_none() && !self.config_error {
                 if let Err(e) = self.refresh() {
-                    self.status = e;
+                    self.set_status_error(e);
                 }
             } else if at.elapsed() < debounce {
                 ctx.request_repaint_after(debounce - at.elapsed());
@@ -5303,7 +5590,7 @@ impl App {
                 .clicked()
                 {
                     if let Err(e) = self.refresh() {
-                        self.status = e;
+                        self.set_status_error(e);
                     }
                 }
                 if ui.add_enabled(
@@ -5316,12 +5603,12 @@ impl App {
                 {
                     if let Some(vault) = vault.as_deref() {
                         match open_obsidian(vault) {
-                            Ok(true) => self.status = "ObsidianにVaultを開くよう要求しました。".into(),
+                            Ok(true) => self.set_status_idle("ObsidianにVaultを開くよう要求しました。"),
                             Ok(false) => {
                                 ctx.copy_text(vault.to_string_lossy().into_owned());
-                                self.status = "初回登録が必要です。Obsidianの「フォルダを保管庫として開く」でコピー済みの保存先を指定してください。".into();
+                                self.set_status_idle("初回登録が必要です。Obsidianの「フォルダを保管庫として開く」でコピー済みの保存先を指定してください。");
                             }
-                            Err(e) => self.status = e,
+                            Err(e) => self.set_status_error(e),
                         }
                     }
                 }
@@ -5333,10 +5620,13 @@ impl App {
 
             // Single concise status line (full logs & paths live inside 環境・詳細)
             let display_status = humanize_user_message(&self.status);
+            let phase = self.status_phase;
+            let phase_failure = phase.is_failure();
+            let active_attempt_pending = self.cached_flags.active_attempt_exists && idle;
             let summary_line = if self.paths.iter().any(|p| p.is_empty()) && !self.config_error {
                 "初回設定：下の「環境・詳細」で BOOTHの保存フォルダ を指定すると自動で読み込みが始まります。".to_owned()
-            } else if self.cached_flags.active_attempt_exists && idle {
-                if status_suggests_failure(&self.status, self.blocked_retry.is_some()) {
+            } else if active_attempt_pending {
+                if phase_failure && !display_status.is_empty() {
                     format!(
                         "▲ 前回の作成処理が途中で止まっています（{}）。「安全に中断を取り消して再開」をお試しください。",
                         concise_status_line(&display_status)
@@ -5354,17 +5644,22 @@ impl App {
                 String::new()
             };
             if !summary_line.is_empty() {
-                ui.label(
-                    egui::RichText::new(summary_line)
-                        .small()
-                        .color(if self.paths.iter().any(|p| p.is_empty()) || self.cached_flags.active_attempt_exists || self.blocked_retry.is_some() || status_suggests_failure(&self.status, false) {
-                            theme::WARNING_FG
-                        } else {
-                            theme::MUTED_FOREGROUND
-                        }),
-                );
+                let summary_color = if self.paths.iter().any(|p| p.is_empty())
+                    || self.cached_flags.active_attempt_exists
+                    || self.blocked_retry.is_some()
+                    || phase_failure
+                    || phase == StatusPhase::LockWaiting
+                    || self.watch_error.is_some()
+                {
+                    theme::WARNING_FG
+                } else if phase == StatusPhase::Success {
+                    theme::SUCCESS_FG
+                } else {
+                    theme::MUTED_FOREGROUND
+                };
+                ui.label(egui::RichText::new(summary_line).small().color(summary_color));
             }
-            if self.child.is_some() {
+            if let Some(running) = &self.child {
                 if let Some((step, total, step_text)) = parse_progress_step(&display_status) {
                     let remaining = total.saturating_sub(step);
                     let progress = (step as f32 / total as f32).clamp(0.05, 1.0);
@@ -5374,60 +5669,229 @@ impl App {
                             .text(format!("工程 {step}/{total}（残り {remaining}工程）: {step_text}")),
                     );
                 } else {
+                    let progress_text = if display_status.is_empty() {
+                        "処理中…".to_owned()
+                    } else {
+                        concise_status_line(&display_status)
+                    };
                     ui.add(
                         egui::ProgressBar::new(0.45)
                             .animate(true)
                             .desired_height(12.0)
-                            .text(concise_status_line(&display_status)),
+                            .text(progress_text),
                     );
                 }
+                let elapsed = running.started_at.elapsed();
+                let estimate = estimate_task_duration_from_history(Path::new(&self.project_root()));
+                let timing_line = match estimate {
+                    Some(estimate) => format!(
+                        "経過 {} / 目安 {}（あなたの操作は不要です）",
+                        format_duration_jp(elapsed),
+                        format_duration_jp(estimate)
+                    ),
+                    None => format!(
+                        "経過 {}（あなたの操作は不要です）",
+                        format_duration_jp(elapsed)
+                    ),
+                };
+                ui.label(
+                    egui::RichText::new(timing_line)
+                        .small()
+                        .color(theme::MUTED_FOREGROUND),
+                );
             }
             let show_recovery_bar = idle && (self.cached_flags.active_attempt_exists
                 || (!self.paths.iter().any(|p| p.trim().is_empty())
-                    && (status_suggests_failure(&self.status, self.blocked_retry.is_some())
-                        || status_suggests_network_error(&self.status, &self.catalog)
-                        || self.watch_error.is_some())));
+                    && (phase.is_failure() || self.watch_error.is_some())));
             if show_recovery_bar {
-                ui.horizontal_wrapped(|ui| {
-                    if self.cached_flags.active_attempt_exists {
-                        if ui.add_enabled(!self.config_error, theme::primary_button("安全に中断を取り消して再開"))
-                            .on_hover_text("途中で止まった作業を安全な状態に戻し、一覧を再同期します。")
+                let blocked = self.blocked_retry.clone();
+                let cause = if let Some((_, _, diag)) = &blocked {
+                    humanize_user_message(diag)
+                } else if active_attempt_pending {
+                    if phase_failure && !display_status.is_empty() {
+                        format!(
+                            "前回の作成処理が途中で止まっています。{}",
+                            concise_status_line(&display_status)
+                        )
+                    } else {
+                        "前回の作成処理が途中で止まっています。".to_owned()
+                    }
+                } else if let Some(error) = &self.watch_error {
+                    format!(
+                        "自動更新の監視が停止しています。{}",
+                        concise_status_line(&humanize_user_message(error))
+                    )
+                } else if !display_status.is_empty() {
+                    concise_status_line(&display_status)
+                } else {
+                    "処理を完了できませんでした。".to_owned()
+                };
+                let primary_phase = if blocked.is_some() { StatusPhase::LockBlocked } else { phase };
+                let resume_source = blocked
+                    .as_ref()
+                    .map(|(_, _, diag)| diag.as_str())
+                    .unwrap_or(self.status.as_str());
+                let resume = failure_resume_condition(
+                    primary_phase,
+                    active_attempt_pending && blocked.is_none(),
+                    resume_source,
+                );
+                let (badge_tone, badge_text) = if blocked.is_some() || primary_phase == StatusPhase::LockBlocked {
+                    (theme::Tone::Danger, "ロック競合で停止")
+                } else if active_attempt_pending {
+                    (theme::Tone::Warning, "前回の処理が未完了")
+                } else if primary_phase == StatusPhase::NetworkFailure {
+                    (theme::Tone::Warning, "通信エラー")
+                } else if self.watch_error.is_some() {
+                    (theme::Tone::Warning, "自動更新の監視が停止")
+                } else {
+                    (theme::Tone::Danger, "要対応")
+                };
+                let raw_log = if self.status_detail.trim().is_empty() {
+                    self.status.clone()
+                } else {
+                    self.status_detail.clone()
+                };
+                let mut start_recover = false;
+                let mut start_retry: Option<(&'static str, Vec<String>)> = None;
+                let mut run_fix = false;
+                let mut run_refresh = false;
+                let mut run_network_retry = false;
+                let mut open_log = false;
+                let mut close_blocked = false;
+                theme::card_frame(false).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        theme::badge(ui, badge_tone, badge_text);
+                        ui.add(egui::Label::new(egui::RichText::new(&cause)).wrap());
+                    });
+                    ui.label(
+                        egui::RichText::new(format!("再開条件: {resume}"))
+                            .small()
+                            .color(theme::WARNING_FG),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        // Exactly one primary button for the current failure state.
+                        if let Some((blocked_task, blocked_args, _)) = &blocked {
+                            if ui
+                                .add_enabled(self.child.is_none(), theme::primary_button("再試行"))
+                                .clicked()
+                            {
+                                start_retry = Some((*blocked_task, blocked_args.clone()));
+                            }
+                        } else if active_attempt_pending {
+                            if ui
+                                .add_enabled(!self.config_error, theme::primary_button("安全に中断を取り消して再開"))
+                                .on_hover_text("途中で止まった作業を安全な状態に戻し、一覧を再同期します。")
+                                .clicked()
+                            {
+                                start_recover = true;
+                            }
+                        } else if primary_phase == StatusPhase::NetworkFailure {
+                            if ui
+                                .add_enabled(!self.config_error, theme::primary_button("通信設定を確認して再試行"))
+                                .on_hover_text("Windowsのネットワーク/プロキシ設定を確認し、再同期を実行します。")
+                                .clicked()
+                            {
+                                run_network_retry = true;
+                            }
+                        } else if self.watch_error.is_some() {
+                            if ui
+                                .add_enabled(
+                                    !self.config_error && self.paths.iter().all(|p| !p.trim().is_empty()),
+                                    theme::primary_button("再同期"),
+                                )
+                                .on_hover_text("保存先の監視を再開し、一覧を再同期します。")
+                                .clicked()
+                            {
+                                run_refresh = true;
+                            }
+                        } else if ui
+                            .add_enabled(!self.config_error, theme::primary_button("再診断して修復"))
+                            .on_hover_text("Unity・必要ツール・設定を点検し、直せる問題を自動で修復します。")
                             .clicked()
                         {
-                            match self.start_task("recover-attempt", &[]) {
-                                Ok(()) => self.status = "(1/2) 前回の中断状態を安全に確認・復元中...".into(),
-                                Err(e) => self.status = e,
-                            }
+                            run_fix = true;
                         }
-                    }
-                    if ui.add_enabled(!self.config_error, egui::Button::new("再診断して修復"))
-                        .on_hover_text("Unity・必要ツール・設定を点検し、直せる問題を自動で修復します。")
-                        .clicked()
-                    {
-                        self.run_check_setup_fix();
-                    }
-                    if self.cached_flags.last_error_exists {
-                        if ui.button("エラーログを開く").clicked() {
-                            self.open_last_error_log();
-                        }
-                    }
-                    if status_suggests_network_error(&self.status, &self.catalog) {
-                        if ui.button("通信設定を確認して再試行")
-                            .on_hover_text("Windowsのネットワーク/プロキシ設定を確認し、再同期を実行します。")
-                            .clicked()
+                        // Secondary actions stay non-primary.
+                        if !active_attempt_pending
+                            && blocked.is_none()
+                            && primary_phase != StatusPhase::NetworkFailure
+                            && self.watch_error.is_none()
                         {
-                            let _ = open_system_network_settings();
-                            if self.paths.iter().all(|p| !p.trim().is_empty()) {
-                                if let Err(e) = self.refresh() {
-                                    self.status = e;
-                                }
+                            if ui
+                                .add_enabled(
+                                    !self.config_error
+                                        && self.child.is_none()
+                                        && self.paths.iter().all(|p| !p.trim().is_empty()),
+                                    egui::Button::new("再同期"),
+                                )
+                                .clicked()
+                            {
+                                run_refresh = true;
                             }
                         }
-                    }
-                    if !self.show_env_drawer && ui.button("環境・詳細を開く").clicked() {
-                        self.show_env_drawer = true;
-                    }
+                        if blocked.is_some() && ui.button("閉じる").clicked() {
+                            close_blocked = true;
+                        }
+                        if !self.show_env_drawer && ui.button("環境・詳細を開く").clicked() {
+                            self.show_env_drawer = true;
+                        }
+                    });
+                    egui::CollapsingHeader::new("詳細")
+                        .id_salt("task-failure-detail")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("task-failure-detail-scroll")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&raw_log).small())
+                                            .wrap()
+                                            .selectable(true),
+                                    );
+                                });
+                            if self.cached_flags.last_error_exists && ui.button("エラーログを開く").clicked() {
+                                open_log = true;
+                            }
+                        });
                 });
+                if start_recover {
+                    match self.start_task("recover-attempt", &[]) {
+                        Ok(()) => self.set_status_running("(1/2) 前回の中断状態を安全に確認・復元中..."),
+                        Err(e) => self.set_status_error(e),
+                    }
+                }
+                if let Some((task, args)) = start_retry {
+                    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                    if let Err(e) = self.start_task(task, &args_ref) {
+                        self.set_status_error(e);
+                    }
+                }
+                if run_fix {
+                    self.run_check_setup_fix();
+                }
+                if run_network_retry {
+                    let _ = open_system_network_settings();
+                    if self.paths.iter().all(|p| !p.trim().is_empty()) {
+                        if let Err(e) = self.refresh() {
+                            self.set_status_error(e);
+                        }
+                    }
+                }
+                if run_refresh {
+                    if let Err(e) = self.refresh() {
+                        self.set_status_error(e);
+                    }
+                }
+                if open_log {
+                    self.open_last_error_log();
+                }
+                if close_blocked {
+                    self.blocked_retry = None;
+                    self.set_status_idle("ロック競合の案内を閉じました。ロック解放後に再同期してください。");
+                }
             }
             if let Some((_, retry_task, retry_args, retry_attempt)) = self.retry_at.clone() {
                 ui.horizontal_wrapped(|ui| {
@@ -5440,7 +5904,7 @@ impl App {
                         self.retry_at = None;
                         let args_ref: Vec<&str> = retry_args.iter().map(String::as_str).collect();
                         if let Err(e) = self.start_task_with_retry(retry_task, &args_ref, retry_attempt) {
-                            self.status = e;
+                            self.set_status_error(e);
                         }
                     }
                     if ui.button("待機をキャンセル").clicked() {
@@ -5448,21 +5912,8 @@ impl App {
                         self.retry_attempt = 0;
                         let diag = self.status.clone();
                         self.blocked_retry = Some((retry_task, retry_args, diag));
-                        self.status = "書き込みロック待機をキャンセルしました。ロック解放後に「再試行」できます。".into();
-                    }
-                });
-            } else if let Some((blocked_task, blocked_args, blocked_diag)) = self.blocked_retry.clone() {
-                ui.horizontal_wrapped(|ui| {
-                    theme::badge(ui, theme::Tone::Danger, "ロック競合で停止");
-                    ui.label(egui::RichText::new(humanize_user_message(&blocked_diag)).small().color(theme::DANGER_FG));
-                    if ui.add_enabled(self.child.is_none(), egui::Button::new("再試行")).clicked() {
-                        let args_ref: Vec<&str> = blocked_args.iter().map(String::as_str).collect();
-                        if let Err(e) = self.start_task(blocked_task, &args_ref) {
-                            self.status = e;
-                        }
-                    }
-                    if ui.button("閉じる").clicked() {
-                        self.blocked_retry = None;
+                        self.status_phase = StatusPhase::LockBlocked;
+                        self.status = "書き込みロックの待機をキャンセルしました。ロック解放後に「再試行」できます。".into();
                     }
                 });
             }
@@ -5483,7 +5934,7 @@ impl App {
                                     .clicked()
                                 {
                                     if let Err(e) = kaihen_runtime::setup::open_booth_library_manager() {
-                                        self.status = e;
+                                        self.set_status_error(e);
                                     }
                                 }
                             } else {
@@ -5495,7 +5946,7 @@ impl App {
                                     .clicked()
                                 {
                                     if let Err(e) = kaihen_runtime::setup::open_unity_hub() {
-                                        self.status = e;
+                                        self.set_status_error(e);
                                     }
                                 }
                             } else {
@@ -5592,8 +6043,8 @@ impl App {
                                 .clicked()
                             {
                                 match self.start_task("install-vrc-get", &[]) {
-                                    Ok(()) => self.status = "(1/2) VPM管理ツール (vrc-get) を自動導入中...".into(),
-                                    Err(e) => self.status = e,
+                                    Ok(()) => self.set_status_running("(1/2) VPM管理ツール (vrc-get) を自動導入中..."),
+                                    Err(e) => self.set_status_error(e),
                                 }
                             }
                             ui.hyperlink_to("vrc-get 手動入手", "https://github.com/vrc-get/vrc-get/releases");
@@ -5617,8 +6068,8 @@ impl App {
                         .clicked()
                         {
                             match self.start_task("check-setup", &[]) {
-                                Ok(()) => self.status = "環境診断を実行中...".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("環境診断を実行中..."),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if ui.add_enabled(self.ready && self.cached_flags.duckdb_ready && db.is_some(), egui::Button::new("データ保存フォルダ"))
@@ -5628,7 +6079,7 @@ impl App {
                         {
                             if let Some(target) = db.as_deref().and_then(Path::parent) {
                                 if let Err(e) = open_folder_in_explorer(target) {
-                                    self.status = e;
+                                    self.set_status_error(e);
                                 }
                             }
                         }
@@ -5662,8 +6113,8 @@ impl App {
                         .clicked()
                         {
                             match self.start_task("background-sync-install", &[]) {
-                                Ok(()) => self.status = "定期同期を登録中...".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("定期同期を登録中..."),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if ui.add_enabled(!self.status.is_empty() && idle, egui::Button::new("状態テキストをコピー"))
@@ -5718,12 +6169,12 @@ impl App {
                                 ui.hyperlink_to("BOOTH購入ライブラリ", "https://booth.pm/library");
                                 if ui.small_button("導入フォルダを開く").clicked() {
                                     if let Err(e) = open_folder_in_explorer(&self.root) {
-                                        self.status = e;
+                                        self.set_status_error(e);
                                     }
                                 }
                                 if cfg!(target_os = "windows") && ui.small_button("Windowsのアプリ設定を開く").clicked() {
                                     if let Err(e) = open_windows_apps_settings() {
-                                        self.status = e;
+                                        self.set_status_error(e);
                                     }
                                 }
                             });
@@ -5754,12 +6205,18 @@ impl App {
                                 self.center_tab = CenterTab::Gallery;
                                 let args = create_avatar_task_args(Some(saved_id.as_str()));
                                 let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-                                self.status = match self.start_task("create-avatar", &args_ref) {
-                                    Ok(()) => format!("{saved}。4アングル試着を作成中"),
-                                    Err(e) => format!("{saved}; 作成を開始できませんでした。「{resume_saved_label}」で再開してください。{e}"),
-                                };
+                                match self.start_task("create-avatar", &args_ref) {
+                                    Ok(()) => {
+                                        self.set_status_running(format!("{saved}。4アングル試着を作成中"));
+                                    }
+                                    Err(e) => {
+                                        self.set_status_error(format!(
+                                            "{saved}; 作成を開始できませんでした。「{resume_saved_label}」で再開してください。{e}"
+                                        ));
+                                    }
+                                }
                             }
-                            Err(e) => self.status = e,
+                            Err(e) => self.set_status_error(e),
                         }
                     }
                     if ui.add_enabled(action_available, egui::Button::new("予約だけ保存"))
@@ -5767,10 +6224,10 @@ impl App {
                         .on_disabled_hover_text(disabled_reason.as_deref().unwrap_or("保存条件を満たしていません"))
                         .clicked()
                     {
-                        self.status = match self.save_selection() {
-                            Ok((_, saved)) => saved,
-                            Err(e) => e,
-                        };
+                        match self.save_selection() {
+                            Ok((_, saved)) => self.set_status_idle(saved),
+                            Err(e) => self.set_status_error(e),
+                        }
                     }
                     let has_saved_work = self.cached_flags.upload_counts[0] > 0
                         || self.cached_flags.upload_counts[1] > 0
@@ -5788,8 +6245,8 @@ impl App {
                         let args = create_avatar_task_args(None);
                         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                         match self.start_task("create-avatar", &args_ref) {
-                            Ok(()) => self.status = "保存済みコーデを作成中".into(),
-                            Err(e) => self.status = e,
+                            Ok(()) => self.set_status_running("保存済みコーデを作成中"),
+                            Err(e) => self.set_status_error(e),
                         }
                     }
                     ui.add_space(theme::SPACE_2);
@@ -6029,7 +6486,7 @@ impl App {
                                                     self.compatible = false;
                                                 }
                                                 Ok(None) => {}
-                                                Err(e) => self.status = e,
+                                                Err(e) => self.set_status_error(e),
                                             }
                                         }
                                         let att_entry = self.item_attach_targets.entry(key.clone()).or_default();
@@ -6184,7 +6641,7 @@ impl App {
                                             }
                                         }
                                         Ok(None) => {}
-                                        Err(e) => self.status = e,
+                                        Err(e) => self.set_status_error(e),
                                     }
                                 }
                                 let prev_update_target = self.update_target.clone();
@@ -6264,7 +6721,7 @@ impl App {
                                         .clicked()
                                         {
                                             if let Err(e) = self.save_mod_base_override() {
-                                                self.status = e;
+                                                self.set_status_error(e);
                                             } else {
                                                 let _ = self.refresh();
                                             }
@@ -6335,7 +6792,7 @@ impl App {
                                                     Ok(_) => {
                                                         let _ = self.refresh();
                                                     }
-                                                    Err(e) => self.status = e,
+                                                    Err(e) => self.set_status_error(e),
                                                 }
                                             }
                                         });
@@ -6676,12 +7133,12 @@ impl App {
                                     .clicked()
                                     {
                                         ui.ctx().copy_text(priority_urls.join("\n"));
-                                        self.status = format!(
+                                        self.set_status_idle(format!(
                                             "必要な未導入無料MochiFitter URL {}件（BOOTH {}件 / 外部 {}件）をクリップボードへコピーしました。",
                                             priority_urls.len(),
                                             priority_booth_urls.len(),
                                             priority_external_count
-                                        );
+                                        ));
                                     }
                                     if ui.add_enabled(
                                         !owned_booth_urls.is_empty(),
@@ -6695,7 +7152,7 @@ impl App {
                                         for url in owned_booth_urls.iter().take(open_count) {
                                             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                                         }
-                                        self.status = if owned_booth_urls.len() > open_count {
+                                        self.set_status_idle(if owned_booth_urls.len() > open_count {
                                             format!(
                                                 "所持アバターの未導入無料BOOTH {}件中 先頭{}件をブラウザで開きました（保存後「再同期」）。",
                                                 owned_booth_urls.len(),
@@ -6706,7 +7163,7 @@ impl App {
                                                 "所持アバターの未導入無料BOOTH {}件をブラウザで開きました（保存後「再同期」）。",
                                                 open_count
                                             )
-                                        };
+                                        });
                                     }
                                     if ui.add_enabled(
                                         !booth_urls.is_empty(),
@@ -6716,7 +7173,7 @@ impl App {
                                     .clicked()
                                     {
                                         ui.ctx().copy_text(booth_urls.join("\n"));
-                                        self.status = format!("未導入無料MochiFitter BOOTH URL {}件をクリップボードへコピーしました。", booth_urls.len());
+                                        self.set_status_idle(format!("未導入無料MochiFitter BOOTH URL {}件をクリップボードへコピーしました。", booth_urls.len()));
                                     }
                                 });
                                 ui.hyperlink_to("公開プロファイル一覧", "https://github.com/eringiriri/mochifitter_list");
@@ -6753,8 +7210,8 @@ impl App {
                                 let args = create_avatar_task_args(None);
                                 let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                                 match self.start_task("create-avatar", &args_ref) {
-                                    Ok(()) => self.status = "保存済みコーデを実行中".into(),
-                                    Err(e) => self.status = e,
+                                    Ok(()) => self.set_status_running("保存済みコーデを実行中"),
+                                    Err(e) => self.set_status_error(e),
                                 }
                             }
                             let stopped_archive_count =
@@ -6772,8 +7229,8 @@ impl App {
                                     .clicked()
                             {
                                 match self.start_task("archive-stopped-requests", &[]) {
-                                    Ok(()) => self.status = "停止中の古い予約を履歴へ移動中…".into(),
-                                    Err(e) => self.status = e,
+                                    Ok(()) => self.set_status_running("停止中の古い予約を履歴へ移動中…"),
+                                    Err(e) => self.set_status_error(e),
                                 }
                             }
                             let mut picked_issue_target = None;
@@ -6867,9 +7324,9 @@ impl App {
                                 })) {
                                     Ok(()) => {
                                         self.issue_note.clear();
-                                        self.status = "問題を記録しました。再同期します。".into();
+                                        self.set_status_idle("問題を記録しました。再同期します。");
                                     }
-                                    Err(e) => self.status = e,
+                                    Err(e) => self.set_status_error(e),
                                 }
                             }
                             let target = self.issue_target.clone();
@@ -6928,9 +7385,9 @@ impl App {
                                             })) {
                                                 Ok(()) => {
                                                     self.issue_target = None;
-                                                    self.status = "解決を記録しました。再同期します。".into();
+                                                    self.set_status_idle("解決を記録しました。再同期します。");
                                                 }
-                                                Err(e) => self.status = e,
+                                                Err(e) => self.set_status_error(e),
                                             }
                                         }
                                     }
@@ -7085,10 +7542,10 @@ impl App {
                                     .clicked()
                                 {
                                     ui.ctx().copy_text(booth_urls.join("\n"));
-                                    self.status = format!(
+                                    self.set_status_idle(format!(
                                         "BLM登録済み未DL BOOTH URL {}件をクリップボードへコピーしました。",
                                         booth_urls.len()
-                                    );
+                                    ));
                                 }
                             });
                         }
@@ -7432,7 +7889,7 @@ impl App {
                                         if self.setup_diag.unity_hub_found {
                                             if ui.small_button("Unity Hubを開く").clicked() {
                                                 if let Err(e) = kaihen_runtime::setup::open_unity_hub() {
-                                                    self.status = e;
+                                                    self.set_status_error(e);
                                                 }
                                             }
                                         } else {
@@ -7448,15 +7905,15 @@ impl App {
                                     if !self.setup_diag.vrc_get_available {
                                         if ui.add_enabled(!busy && !self.config_error, theme::primary_button("vrc-get を自動導入")).clicked() {
                                             match self.start_task("install-vrc-get", &[]) {
-                                                Ok(()) => self.status = "(1/2) VPM管理ツール (vrc-get) を自動導入中...".into(),
-                                                Err(e) => self.status = e,
+                                                Ok(()) => self.set_status_running("(1/2) VPM管理ツール (vrc-get) を自動導入中..."),
+                                                Err(e) => self.set_status_error(e),
                                             }
                                         }
                                     }
                                     if ui.add_enabled(!busy && !self.config_error, egui::Button::new("再診断")).clicked() {
                                         match self.start_task("check-setup", &[]) {
-                                            Ok(()) => self.status = "環境診断を実行中...".into(),
-                                            Err(e) => self.status = e,
+                                            Ok(()) => self.set_status_running("環境診断を実行中..."),
+                                            Err(e) => self.set_status_error(e),
                                         }
                                     }
                                 });
@@ -7604,7 +8061,9 @@ impl App {
                                                         .clicked()
                                                     {
                                                         ctx.copy_text(id.to_owned());
-                                                        self.status = format!("管理IDをコピーしました: {id}");
+                                                        self.status = "管理IDをコピーしました。".into();
+self.status_phase = StatusPhase::Idle;
+self.status_detail.clear();
                                                     }
                                                 }
                                             });
@@ -7802,7 +8261,9 @@ impl App {
                                                 .clicked()
                                             {
                                                 ctx.copy_text(id.to_owned());
-                                                self.status = format!("管理IDをコピーしました: {id}");
+                                                self.status = "管理IDをコピーしました。".into();
+self.status_phase = StatusPhase::Idle;
+self.status_detail.clear();
                                             }
                                         }
                                     });
@@ -7941,7 +8402,9 @@ impl App {
                                                         .clicked()
                                                     {
                                                         ctx.copy_text(id.to_owned());
-                                                        self.status = format!("管理IDをコピーしました: {id}");
+                                                        self.status = "管理IDをコピーしました。".into();
+self.status_phase = StatusPhase::Idle;
+self.status_detail.clear();
                                                     }
                                                 }
                                             });
@@ -7964,70 +8427,70 @@ impl App {
                         }
                         if reconcile_requested {
                             match self.start_task("reconcile-uploads", &[]) {
-                                Ok(()) => self.status = "VRChat送信結果を再照合中（再送なし）...".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("VRChat送信結果を再照合中（再送なし）..."),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = approve_visual_requested {
                             match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
-                                Ok(()) => self.status = "外観確認済みとして承認を記録中…".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("外観確認済みとして承認を記録中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = save_combo_rule_requested {
                             match self.start_task("save-combination-rule", &["--", id.as_str()]) {
-                                Ok(()) => self.status = "0トークン組合せルールを保存中…".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("0トークン組合せルールを保存中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = rerun_selection_requested {
                             let args = create_avatar_task_args(Some(id.as_str()));
                             let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                             match self.start_task("create-avatar", &args_ref) {
-                                Ok(()) => self.status = format!("選択 {id} のみ再実行中…"),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("選択したコーデを再実行中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = resume_unity_requested {
                             let args = create_avatar_unity_only_task_args(&id);
                             let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                             match self.start_task("create-avatar", &args_ref) {
-                                Ok(()) => self.status = format!("選択 {id} のインポート済み資産を再利用してUnity Batchmodeを再開中…"),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("インポート済み資産を再利用してUnity Batchmodeを再開中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some((id, instruction)) = propose_edit_requested {
                             self.pending_ai_edit_clear = Some(id.clone());
                             match self.start_task("propose-edit", &["--", id.as_str(), instruction.as_str()]) {
-                                Ok(()) => self.status = format!("ローカルAI微調整案を作成中 ({id})…"),
+                                Ok(()) => self.set_status_running("ローカルAI微調整案を作成中…"),
                                 Err(e) => {
                                     self.pending_ai_edit_clear = None;
-                                    self.status = e;
+                                    self.set_status_error(e);
                                 }
                             }
                         }
                         if let Some((req, row_state)) = load_request_row {
                             match self.restore_selection_for_reedit(&req, row_state.as_deref()) {
-                                Ok(msg) => self.status = msg,
-                                Err(e) => self.status = e,
+                                Ok(msg) => self.set_status_idle(msg),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = dismiss_requested {
                             match self.start_task("dismiss-avatar-upload", &["--", id.as_str()]) {
-                                Ok(()) => self.status = "Upload対象から除外中（資産と履歴は保持）".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("Upload対象から除外中（資産と履歴は保持）"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if let Some(id) = cancel_requested {
                             match self.start_task("cancel-avatar-request", &["--", id.as_str()]) {
-                                Ok(()) => self.status = "予約を取り消し中…".into(),
-                                Err(e) => self.status = e,
+                                Ok(()) => self.set_status_running("予約を取り消し中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                         if archive_stopped_requested {
                             match self.start_task("archive-stopped-requests", &[]) {
-                                Ok(()) => self.status = "停止中の古い予約を履歴へ移動中…".into(),
-                                Err(e) => self.status = e,
+                                    Ok(()) => self.set_status_running("停止中の古い予約を履歴へ移動中…"),
+                                Err(e) => self.set_status_error(e),
                             }
                         }
                     }
@@ -8050,8 +8513,8 @@ impl App {
                                 .clicked()
                             {
                                 match self.start_task("propose", &[]) {
-                                    Ok(()) => self.status = "コーデ提案を生成中（0トークン）".into(),
-                                    Err(e) => self.status = e,
+                                    Ok(()) => self.set_status_running("コーデ提案を生成中（0トークン）"),
+                                    Err(e) => self.set_status_error(e),
                                 }
                             }
                             if ui.add_enabled(has_catalog && selected_actionable, theme::primary_button("コーデへ読み込む"))
@@ -8079,10 +8542,10 @@ impl App {
                             if let Some(prop) = active_proposals.iter().find(|row| {
                                 row["selection_id"].as_str() == self.selected_proposal_id.as_deref()
                             }).cloned() {
-                                self.status = match self.apply_proposal(&prop) {
-                                    Ok(msg) => msg,
-                                    Err(e) => e,
-                                };
+                                match self.apply_proposal(&prop) {
+                                    Ok(msg) => self.set_status_idle(msg),
+                                    Err(e) => self.set_status_error(e),
+                                }
                             }
                         }
                         if reject_selected {
@@ -8090,7 +8553,7 @@ impl App {
                                 row["selection_id"].as_str() == self.selected_proposal_id.as_deref()
                             }).cloned() {
                                 if let Err(e) = self.reject_proposal(&prop) {
-                                    self.status = e;
+                                    self.set_status_error(e);
                                 }
                             }
                         }
@@ -8505,11 +8968,11 @@ impl App {
             });
         if let Some(id) = remove_id {
             self.review_selected_ids.retain(|x| x != &id);
-            self.status = "送信対象から外しました。".into();
+            self.set_status_idle("送信対象から外しました。");
         }
         if clear_selection {
             self.review_selected_ids.clear();
-            self.status = "送信対象の選択をクリアしました。".into();
+            self.set_status_idle("送信対象の選択をクリアしました。");
         }
         if close {
             self.review_confirm_open = false;
@@ -8525,19 +8988,20 @@ impl App {
                     match self.start_task("open-review", &args_ref) {
                         Ok(()) => {
                             self.review_confirm_open = false;
-                            self.status = if ids.len() == 1 {
-                                "選択した1件を確認してUnity (CAU) を起動中…".into()
+                            let msg = if ids.len() == 1 {
+                                "選択した1件を確認してUnity (CAU) を起動中…".to_owned()
                             } else {
                                 format!(
                                     "選択した{}件を確認してUnity (CAU) を起動中…",
                                     ids.len()
                                 )
                             };
+                            self.set_status_running(msg);
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => self.set_status_error(e),
                     }
                 }
-                Err(e) => self.status = e,
+                Err(e) => self.set_status_error(e),
             }
         }
     }
@@ -9024,8 +9488,12 @@ mod tests {
         let diag = extract_lock_owner_diagnostics(
             "KaihenFactory 0.1.0 | task: create-avatar\nblocked: another local writer holds the lock (pid=1234 (running), command=refresh-catalog)\n",
         );
-        assert!(diag.contains("pid=1234 (running)"));
-        assert!(diag.contains("command=refresh-catalog"));
+        assert!(diag.contains("別の処理が実行中"));
+        assert!(!diag.contains("pid="));
+        assert!(!diag.contains("command="));
+        assert!(!diag.contains("refresh-catalog"));
+        let fallback = extract_lock_owner_diagnostics("KaihenFactory 0.1.0 | task: create-avatar\n");
+        assert_eq!(fallback, "別の処理が実行中です。完了してから再試行してください。");
 
         assert!(is_blocking_action_required_upload(&json!({"state": "compatibility_unconfirmed"})));
         assert!(is_blocking_action_required_upload(&json!({"state": "stopped"})));
@@ -10043,10 +10511,13 @@ mod tests {
             "InputWatch changed_at must be cleared after create-avatar completes"
         );
         assert!(
-            app.status.contains("Close Unity Editor first"),
-            "create-avatar error status must be preserved, got: {}",
+            app.status.contains("Unity Editorが開いているため"),
+            "create-avatar error status must be preserved in Japanese, got: {}",
             app.status
         );
+        assert_eq!(app.status_phase, StatusPhase::Failure);
+        assert!(!app.status.contains("Close Unity Editor"));
+        assert!(!app.status.contains("pid="));
         assert!(
             root.path().join("logs/last-failed-task.log").is_file(),
             "failed task log must be persisted"
@@ -10291,7 +10762,7 @@ mod tests {
         }
         assert!(app.child.is_none());
         assert!(app.ready);
-        assert_eq!(app.status, "Unity launched for review.");
+        assert_eq!(app.status, "確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。");
     }
 
     #[test]
@@ -11552,8 +12023,16 @@ mod tests {
         assert!(parse_progress_step("通常の状態テキスト").is_none());
 
         let humanized = humanize_user_message("Close Unity Editor first");
-        assert!(humanized.contains("Unityが開いているため"));
+        assert!(humanized.contains("Unity Editorが開いているため"));
         assert!(!humanized.contains("Close Unity"));
+        let with_ids = humanize_user_message(
+            "処理を完了できませんでした：pid=1234 command=create-avatar avtr_11111111-2222-3333-4444-555555555555",
+        );
+        assert!(with_ids.contains("Unity") || !with_ids.is_empty());
+        assert!(!with_ids.contains("pid="));
+        assert!(!with_ids.contains("command="));
+        assert!(!with_ids.contains("avtr_"));
+        assert!(!with_ids.contains("11111111-2222"));
 
         let cli_stripped = humanize_user_message("check-setup --fix を実行するか mise run open-app");
         assert!(!cli_stripped.contains("check-setup --fix"));
@@ -11572,13 +12051,186 @@ mod tests {
         assert_eq!(diag.cau_playmode_ok, Some(true));
 
         let cat = Catalog::default();
-        assert!(status_suggests_failure("処理の完了とカタログ更新を確認できませんでした", false));
-        assert!(status_suggests_failure("処理を完了できませんでした：VPM管理ツールが見つかりません", false));
-        assert!(status_suggests_network_error("HTTP timeout while fetching", &cat));
-        assert!(!status_suggests_network_error("同期完了：商品 10件", &cat));
+        assert!(!catalog_has_public_warning(&cat));
+        let mut warned = Catalog::default();
+        warned.compatibility_error = Some("公開対応表を取得できません".into());
+        assert!(catalog_has_public_warning(&warned));
+        assert!(StatusPhase::Failure.is_failure());
+        assert!(StatusPhase::NetworkFailure.is_failure());
+        assert!(StatusPhase::LockBlocked.is_failure());
+        assert!(!StatusPhase::Success.is_failure());
+        assert!(!StatusPhase::Idle.is_failure());
+        assert_eq!(classify_task_failure_phase("HTTP timeout while fetching"), StatusPhase::NetworkFailure);
+        assert_eq!(classify_task_failure_phase("stopped: 処理に失敗しました"), StatusPhase::Failure);
         assert_eq!(
             extract_stopped_or_last_reason("KAIHEN_PROGRESS: (1/5)\nstopped: VPM管理ツール (vrc-get) が見つかりません"),
             Some("VPM管理ツール (vrc-get) が見つかりません".to_owned())
         );
+        let cause = issue_card_cause_summary(&json!({
+            "symptom_summary": "外観QAで描画できないマテリアルを検出しました",
+            "symptom_detail": "renderer=Body/Mesh material=Hair shader=Missing/Error pid=1234 command=create-avatar guid 11111111-2222-3333-4444-555555555555"
+        }));
+        assert!(cause.contains("外観QAで描画できないマテリアルを検出しました"));
+        assert!(cause.contains("renderer=Body/Mesh"));
+        assert!(!cause.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(!cause.contains("pid="));
+        assert!(!cause.contains("command="));
+    }
+
+    #[test]
+    fn success_with_public_catalog_warning_and_error_word_in_log_has_no_recovery_actions() {
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::write(
+            proj.join("Library/KaihenFactory/catalog.json"),
+            r#"{"products": [], "compatibility_error": "公開対応表を取得できません"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.ready = true;
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "error: raw log line contains the word error").unwrap();
+        writeln!(log, "KAIHEN_SYNC_RESULT: 同期完了：商品 0件").unwrap();
+        writeln!(log, "KAIHEN_SYNC_COMPLETE").unwrap();
+        log.as_file_mut().flush().unwrap();
+
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        app.child = Some(
+            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.child.is_some() && Instant::now() < deadline {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if app.child.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(app.child.is_none());
+        assert_eq!(app.status_phase, StatusPhase::Success, "status was: {}", app.status);
+        assert!(app.status.contains("同期完了"));
+        assert!(catalog_has_public_warning(&app.catalog));
+
+        let mut nodes: Vec<(String, String)> = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if let Some(update) = output.platform_output.accesskit_update {
+                for (_, node) in update.nodes {
+                    let label = node.label().unwrap_or("").to_owned();
+                    let value = node.value().unwrap_or("").to_owned();
+                    nodes.push((label, value));
+                }
+            }
+        }
+        let recovery_labels = [
+            "再診断して修復",
+            "安全に中断を取り消して再開",
+            "通信設定を確認して再試行",
+            "再開条件:",
+        ];
+        for (label, value) in &nodes {
+            for needle in recovery_labels {
+                assert!(
+                    !label.contains(needle) && !value.contains(needle),
+                    "success with public-catalog warning must not show recovery action {needle:?}: {label:?} / {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn running_task_shows_non_stage_progress_elapsed_and_history_estimate() {
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join("Library/KaihenFactory")).unwrap();
+        fs::create_dir_all(proj.join(".kaihenfactory/requests")).unwrap();
+        fs::create_dir_all(proj.join(".kaihenfactory/results")).unwrap();
+        fs::write(proj.join("Library/KaihenFactory/catalog.json"), r#"{"products": []}"#).unwrap();
+        fs::create_dir_all(root.path().join("logs")).unwrap();
+        let cfg = json!({
+            "paths": {
+                "BOOTH_ROOT": "",
+                "UNITY_PROJECT_ROOT": ws_parent.to_string_lossy().to_string(),
+            },
+            "workspace": "KaihenFactory/default"
+        });
+        fs::write(root.path().join("config.json"), cfg.to_string()).unwrap();
+
+        // Create one request/result pair so the history-based estimate is available.
+        let sid = "aaaaaaaa-0000-4000-8000-000000000001";
+        let req = proj.join(".kaihenfactory/requests").join(format!("{sid}.json"));
+        let res = proj.join(".kaihenfactory/results").join(format!("{sid}.json"));
+        fs::write(&req, "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&res, "{}").unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
+        writeln!(log, "KAIHEN_PROGRESS: Unity Batchmode / 4アングル試着生成中").unwrap();
+        log.as_file_mut().flush().unwrap();
+        let (_tx, rx) = mpsc::channel();
+        app.child = Some(RunningTask {
+            rx,
+            log,
+            task: "create-avatar",
+            args: Vec::new(),
+            started_at: Instant::now() - Duration::from_secs(65),
+        });
+        app.ready = false;
+        app.last_log_poll = Instant::now() - Duration::from_secs(1);
+
+        let mut labels: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                app.draw_ui(ctx);
+            });
+            if let Some(update) = output.platform_output.accesskit_update {
+                for (_, node) in update.nodes {
+                    if let Some(label) = node.label() {
+                        labels.push(label.to_owned());
+                    }
+                    if let Some(value) = node.value() {
+                        labels.push(value.to_owned());
+                    }
+                }
+            }
+        }
+        let joined = labels.join("\n");
+        assert!(
+            joined.contains("Unity Batchmode / 4アングル試着生成中"),
+            "4-angle generation progress must be visible for non-stage tasks: {joined}"
+        );
+        assert!(
+            joined.contains("経過 1分5秒") && joined.contains("あなたの操作は不要です"),
+            "elapsed time and no-action guidance must be visible: {joined}"
+        );
+        assert!(
+            joined.contains("目安"),
+            "history estimate must be shown when request/result history exists: {joined}"
+        );
+        assert!(parse_progress_step("(3/5) Unityと改変ツールを準備中...").is_some());
     }
 }

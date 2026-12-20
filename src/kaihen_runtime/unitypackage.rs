@@ -237,7 +237,7 @@ pub fn pathname(raw: &[u8]) -> Result<String, String> {
     let value = s.trim_end_matches(['\r', '\n']);
     let parts: Vec<&str> = value.split('/').collect();
     if parts.len() < 2 || parts[0] != "Assets" {
-        return Err("Package pathname outside Assets".into());
+        return Err("パッケージ内のパスが Assets 配下にありません".into());
     }
     static RESERVED_RE: OnceLock<Regex> = OnceLock::new();
     let reserved = RESERVED_RE.get_or_init(|| {
@@ -253,11 +253,11 @@ pub fn pathname(raw: &[u8]) -> Result<String, String> {
                 .any(|c| (c as u32) < 32 || "\\/:*?\"<>|".contains(c))
             || reserved.is_match(p)
         {
-            return Err("Unsafe package pathname".into());
+            return Err("安全でないパッケージ内パスです".into());
         }
     }
     if value.to_ascii_lowercase().ends_with(".meta") {
-        return Err("Unexpected asset named .meta".into());
+        return Err(".meta という名前のアセットは取り込めません".into());
     }
     Ok(value.to_owned())
 }
@@ -271,7 +271,7 @@ pub fn package_path(booth: &Path, filename: &str) -> Result<PathBuf, String> {
     };
     let rel = joined
         .strip_prefix(booth)
-        .map_err(|_| "Choose a saved .unitypackage beneath BOOTH_ROOT/b<number>")?;
+        .map_err(|_| "BOOTH_ROOT/b<番号> 配下の保存済み .unitypackage を選んでください")?;
     let parts: Vec<String> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -283,7 +283,7 @@ pub fn package_path(booth: &Path, filename: &str) -> Result<PathBuf, String> {
         .and_then(|s| s.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("unitypackage"));
     if parts.len() < 2 || !bf_re.is_match(&parts[0]) || !is_upkg || !joined.is_file() {
-        return Err("Choose a saved .unitypackage beneath BOOTH_ROOT/b<number>".into());
+        return Err("BOOTH_ROOT/b<番号> 配下の保存済み .unitypackage を選んでください".into());
     }
     Ok(joined)
 }
@@ -333,7 +333,7 @@ fn prefab_yaml_hints(payload: &[u8]) -> (bool, bool, Option<&'static str>) {
 
 fn read_limited<R: Read>(reader: &mut R, size: u64, limit: usize) -> Result<Vec<u8>, String> {
     if size as usize > limit {
-        return Err("Unsupported metadata or text asset size".into());
+        return Err("メタ情報またはテキストアセットのサイズが未対応です".into());
     }
     let mut buf = Vec::with_capacity(size as usize);
     reader
@@ -341,7 +341,7 @@ fn read_limited<R: Read>(reader: &mut R, size: u64, limit: usize) -> Result<Vec<
         .read_to_end(&mut buf)
         .map_err(|e| format!("Archive read error: {e}"))?;
     if buf.len() > limit {
-        return Err("Unsupported metadata or text asset size".into());
+        return Err("メタ情報またはテキストアセットのサイズが未対応です".into());
     }
     Ok(buf)
 }
@@ -389,11 +389,11 @@ pub fn list_prefabs(
             continue;
         }
         if !etype.is_file() || !file_re.is_match(name_trimmed) {
-            return Err("Unsafe or unsupported archive member".into());
+            return Err("安全でないか未対応のアーカイブ項目です".into());
         }
         let name = name_trimmed.to_ascii_lowercase();
         if !members.insert(name.clone()) {
-            return Err("Duplicate archive member".into());
+            return Err("アーカイブ内の項目が重複しています".into());
         }
         let size = entry.header().size().map_err(|e| format!("Tar size error: {e}"))?;
         let (guid, leaf) = name.split_once('/').unwrap();
@@ -405,7 +405,7 @@ pub fn list_prefabs(
             "asset.meta" => {
                 let bytes = read_limited(&mut entry, size, 16 * 1024 * 1024)?;
                 if meta_guid(&bytes)? != guid {
-                    return Err("Archive GUID mismatch".into());
+                    return Err("アーカイブ内のGUIDが一致しません".into());
                 }
                 let is_folder = folder_asset_re().is_match(&bytes);
                 metas.insert(name, is_folder);
@@ -466,20 +466,20 @@ pub fn list_prefabs(
         let guid = name.split('/').next().unwrap();
         let lower_path = path.to_lowercase();
         if !archive_paths_seen.insert(lower_path) {
-            return Err("Duplicate package path".into());
+            return Err("パッケージ内のパスが重複しています".into());
         }
         let Some(&is_folder) = metas.get(&format!("{guid}/asset.meta")) else {
-            return Err("Missing archive meta".into());
+            return Err("アーカイブに対応するメタ情報がありません".into());
         };
         if !has_asset.contains(guid) && !is_folder {
-            return Err("Missing archive asset".into());
+            return Err("アーカイブに対応するアセットがありません".into());
         }
         entry_paths.insert(guid.to_owned(), path.clone());
     }
     for m in &members {
         let guid = m.split('/').next().unwrap();
         if !entry_paths.contains_key(guid) {
-            return Err("Archive member without pathname".into());
+            return Err("パス情報のないアーカイブ項目があります".into());
         }
     }
 
@@ -653,7 +653,7 @@ fn walk_asset_pairs(
     let mut out = Vec::new();
     for (scope, root) in scoped_roots {
         if !root.is_dir() || !no_links(&root) {
-            return Err("Missing or linked asset root".into());
+            return Err("アセットの保存先が欠落しているかリンクになっています".into());
         }
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
@@ -675,21 +675,21 @@ fn walk_asset_pairs(
                     }
                 };
                 if is_link {
-                    return Err("Linked asset path".into());
+                    return Err("アセットのパスにリンクが含まれています".into());
                 }
                 let fname = item.file_name().to_string_lossy().into_owned();
                 let key = fname.to_lowercase();
                 if !names_lower.insert(key) {
-                    return Err("Case-insensitive installed path collision".into());
+                    return Err("大文字・小文字だけが異なるパスの衝突があります".into());
                 }
                 let rel = posix_rel(&path, unity)?.to_lowercase();
                 if let Some(ref mut map) = by_path {
                     if map.contains_key(&rel) {
-                        return Err("Case-insensitive installed path collision".into());
+                        return Err("大文字・小文字だけが異なるパスの衝突があります".into());
                     }
                     map.insert(rel, path.clone());
                 } else if !seen_rel_paths.insert(rel) {
-                    return Err("Case-insensitive installed path collision".into());
+                    return Err("大文字・小文字だけが異なるパスの衝突があります".into());
                 }
                 let is_dir = meta.is_dir();
                 entries_map.insert(fname, (path, meta, is_dir));
@@ -705,7 +705,7 @@ fn walk_asset_pairs(
                             continue;
                         }
                         let orphan_rel = posix_rel(&dir.join(asset_name), unity)?;
-                        return Err(format!("Orphan meta: {orphan_rel}"));
+                        return Err(format!("対応するアセットがないメタ情報があります: {orphan_rel}"));
                     };
                     ordered.push((
                         asset_name.to_lowercase(),
@@ -758,7 +758,7 @@ pub fn installed(unity: &Path) -> Result<(HashMap<String, PathBuf>, HashMap<Stri
         let meta_bytes = fs::read(&pair.meta_path).map_err(|e| e.to_string())?;
         let guid = meta_guid(&meta_bytes)?;
         if by_guid.contains_key(&guid) {
-            return Err(format!("Duplicate installed GUID: {guid}"));
+            return Err(format!("同じGUIDのアセットが重複しています: {guid}"));
         }
         by_guid.insert(guid, pair.asset_path);
     }
@@ -777,7 +777,7 @@ pub fn installed_package_controller_scripts(unity: &Path) -> Result<HashSet<Stri
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             if !no_links(path) {
-                return Err("Linked asset path".into());
+                return Err("アセットのパスにリンクが含まれています".into());
             }
             if entry.file_type().is_file()
                 && path
@@ -980,7 +980,7 @@ pub fn scan_unity_assets(
         };
         let guid = row["guid"].as_str().unwrap_or_default().to_owned();
         if !seen_guids.insert(guid.clone()) {
-            return Err(format!("Duplicate installed GUID: {guid}"));
+            return Err(format!("同じGUIDのアセットが重複しています: {guid}"));
         }
         rows.push(row);
     }
@@ -1013,7 +1013,7 @@ struct OpenedArchive {
 
 fn read_tar_loc(tar_file: &File, loc: &TarAssetLoc, limit: usize) -> Result<Vec<u8>, String> {
     if loc.size as usize > limit {
-        return Err("Unsupported metadata or text asset size".into());
+        return Err("メタ情報またはテキストアセットのサイズが未対応です".into());
     }
     let mut f = tar_file.try_clone().map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(loc.pos)).map_err(|e| e.to_string())?;
@@ -1071,7 +1071,7 @@ fn open_verified_archive(
     }
     let after = stream.metadata().map_err(|e| e.to_string())?;
     if (after.len(), mtime_ns(&after)) != (before_len, before_mtime) {
-        return Err("Package changed during decompression".into());
+        return Err("展開中にパッケージの内容が変更されました".into());
     }
     raw_tar
         .as_file_mut()
@@ -1106,11 +1106,11 @@ fn open_verified_archive(
                 continue;
             }
             if !etype.is_file() || !file_re.is_match(name_trimmed) {
-                return Err("Unsafe or unsupported archive member".into());
+                return Err("安全でないか未対応のアーカイブ項目です".into());
             }
             let name = name_trimmed.to_ascii_lowercase();
             if !members.insert(name.clone()) {
-                return Err("Duplicate archive member".into());
+                return Err("アーカイブ内の項目が重複しています".into());
             }
             let size = entry.header().size().map_err(|e| e.to_string())?;
             let pos = entry.raw_file_position();
@@ -1123,7 +1123,7 @@ fn open_verified_archive(
                 "asset.meta" => {
                     let bytes = read_limited(&mut entry, size, 16 * 1024 * 1024)?;
                     if meta_guid(&bytes)? != guid {
-                        return Err("Archive GUID mismatch".into());
+                        return Err("アーカイブ内のGUIDが一致しません".into());
                     }
                     let is_folder = folder_asset_re().is_match(&bytes);
                     metas.insert(name, (bytes, is_folder));
@@ -1143,14 +1143,14 @@ fn open_verified_archive(
         let guid = name.split('/').next().unwrap().to_owned();
         let lower_path = path.to_lowercase();
         if archive_paths.contains_key(&lower_path) {
-            return Err("Duplicate package path".into());
+            return Err("パッケージ内のパスが重複しています".into());
         }
         let Some((meta, is_folder)) = metas.remove(&format!("{guid}/asset.meta")) else {
-            return Err("Missing archive meta".into());
+            return Err("アーカイブに対応するメタ情報がありません".into());
         };
         let asset = assets.remove(&guid);
         if asset.is_none() && !is_folder {
-            return Err("Missing archive asset".into());
+            return Err("アーカイブに対応するアセットがありません".into());
         }
         if asset.is_some() && path.to_ascii_lowercase().ends_with(".prefab") {
             prefabs.insert(guid.clone(), path.clone());
@@ -1169,7 +1169,7 @@ fn open_verified_archive(
     for m in &members {
         let guid = m.split('/').next().unwrap();
         if !entries.contains_key(guid) {
-            return Err("Archive member without pathname".into());
+            return Err("パス情報のないアーカイブ項目があります".into());
         }
     }
     Ok(Some(OpenedArchive {
@@ -1219,7 +1219,7 @@ fn open_selected_packages(
         if let Some(&idx) = pkg_to_idx.get(&package) {
             if archives[idx].expected_sha != *expected {
                 return Err(PackageImportError::Other(
-                    "Different package versions selected".into(),
+                    "異なるバージョンのパッケージが同時に選ばれています".into(),
                 ));
             }
             continue;
@@ -1227,7 +1227,7 @@ fn open_selected_packages(
         let idx = archives.len();
         let Some(mut opened) = open_verified_archive(&package, expected, scratch_dir, idx)? else {
             return Err(PackageImportError::Other(
-                "Selected BOOTH package changed; refresh and reselect".into(),
+                "選択したBOOTHパッケージが変更されました。再同期して選び直してください".into(),
             ));
         };
         if is_mochifitter_package(opened.archive_paths.keys().map(String::as_str)) {
@@ -1249,7 +1249,7 @@ fn open_selected_packages(
                 };
                 if existing.path != item.path || existing.meta != item.meta || !same_asset {
                     return Err(PackageImportError::Import(ImportErrorInfo {
-                        message: format!("Conflicting GUID across selected packages: {}", item.path),
+                        message: format!("選択したパッケージ間でGUIDが衝突しています: {}", item.path),
                         error_code: "conflicting_selected_guid".into(),
                         target_guid: Some(key.clone()),
                         missing_guids: vec![key.clone()],
@@ -1264,7 +1264,7 @@ fn open_selected_packages(
                 let lower_path = item.path.to_lowercase();
                 if archive_paths.contains_key(&lower_path) {
                     return Err(PackageImportError::Import(ImportErrorInfo {
-                        message: format!("Conflicting path across selected packages: {}", item.path),
+                        message: format!("選択したパッケージ間で出力先パスが衝突しています: {}", item.path),
                         error_code: "conflicting_selected_path".into(),
                         target_guid: Some(key.clone()),
                         resume_condition: Some(format!(
@@ -1307,7 +1307,7 @@ pub fn import_prefabs(
     if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
-            ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
+            ..ImportErrorInfo::simple("unity_editor_open", "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
         }));
     }
     let scratch = tempfile::Builder::new()
@@ -1334,7 +1334,7 @@ pub fn import_prefabs(
         let g = guid.to_ascii_lowercase();
         if !archives[idx].prefabs.contains_key(&g) {
             return Err(PackageImportError::Other(
-                "Selected GUID is not a prefab in its package".into(),
+                "選択したGUIDはパッケージ内のPrefabではありません".into(),
             ));
         }
         selected.insert(g);
@@ -1376,7 +1376,7 @@ pub fn import_mochifitter_packages(
     if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
-            ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
+            ..ImportErrorInfo::simple("unity_editor_open", "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
         }));
     }
     let scratch = tempfile::Builder::new()
@@ -1402,7 +1402,7 @@ pub fn import_mochifitter_packages(
                 ),
                 ..ImportErrorInfo::simple(
                     "invalid_mochifitter_package",
-                    format!("Not a recognized MochiFitter package: {pkg_source}"),
+                    format!("MochiFitter用のパッケージとして認識できません: {pkg_source}"),
                 )
             }));
         }
@@ -1533,9 +1533,7 @@ fn import_archives(
                     let Some(mut opened) =
                         open_verified_archive(&pkg, &expected, scratch_dir, idx)?
                     else {
-                        return Err(PackageImportError::Other(format!(
-                            "Dependency BOOTH package changed; refresh catalog: {source}"
-                        )));
+                        return Err(PackageImportError::Other(format!("依存するBOOTHパッケージが変更されました。再同期してください: {source}")));
                     };
                     if is_mochifitter_package(opened.archive_paths.keys().map(String::as_str)) {
                         mochifitter_sources.insert(source.clone());
@@ -1548,9 +1546,7 @@ fn import_archives(
                 }
                 let (idx, loc_entries, _) = &supplemental_entries[&pkg];
                 if archives[*idx].expected_sha != expected || !loc_entries.contains_key(&guid) {
-                    return Err(PackageImportError::Other(format!(
-                        "Dependency catalog no longer matches package; refresh catalog: {source}"
-                    )));
+                    return Err(PackageImportError::Other(format!("依存関係の対応情報がパッケージと一致しません。再同期してください: {source}")));
                 }
                 matches.push(DepMatch {
                     source,
@@ -1629,7 +1625,7 @@ fn import_archives(
                         || !same_asset
                     {
                         return Err(PackageImportError::Import(ImportErrorInfo {
-                            message: format!("Conflicting dependency GUID: {key}"),
+                            message: format!("依存先GUIDが衝突しています: {key}"),
                             error_code: "conflicting_dependency_guid".into(),
                             target_guid: Some(key.clone()),
                             missing_guids: vec![key.clone()],
@@ -1646,7 +1642,7 @@ fn import_archives(
                 if let Some(prev_key) = archive_paths.get(&lower_path) {
                     if prev_key != &key {
                         return Err(PackageImportError::Import(ImportErrorInfo {
-                            message: format!("Conflicting dependency path: {}", src_entry.path),
+                            message: format!("依存先のパスが衝突しています: {}", src_entry.path),
                             error_code: "conflicting_dependency_path".into(),
                             target_guid: Some(key.clone()),
                             resume_condition: Some(format!(
@@ -1692,7 +1688,7 @@ fn import_archives(
             if package_asset(unity, existing_dest) {
                 if selected.contains(&guid) {
                     return Err(PackageImportError::Other(
-                        "Selected prefab is not an Assets prefab".into(),
+                        "選択したPrefabはAssets配下のPrefabではありません".into(),
                     ));
                 }
                 continue;
@@ -1716,9 +1712,7 @@ fn import_archives(
                     128 * 1024 * 1024,
                 )?;
                 if !payload.starts_with(b"%YAML") {
-                    return Err(PackageImportError::Other(format!(
-                        "Unsupported non-text Unity asset: {path}"
-                    )));
+                    return Err(PackageImportError::Other(format!("未対応の非テキストUnityアセットです: {path}")));
                 }
                 let scripts = script_references(&payload);
                 for dep in references(&payload) {
@@ -1815,7 +1809,7 @@ fn import_archives(
             conflict_refs.insert(g.clone(), refs);
         }
         return Err(PackageImportError::Import(ImportErrorInfo {
-            message: format!("Conflicting dependency candidates for GUID: {}", parts.join("; ")),
+            message: format!("依存先GUIDの候補が複数あります: {}", parts.join("; ")),
             error_code: "conflicting_dependency_candidates".into(),
             target_guid: (conflict_guids.len() == 1).then(|| conflict_guids[0].clone()),
             missing_guids: conflict_guids,
@@ -1890,7 +1884,7 @@ fn import_archives(
             let missing_vec: Vec<String> = all_guids.into_iter().collect();
             return Err(PackageImportError::Import(ImportErrorInfo {
                 message: format!(
-                    "Missing script dependency GUIDs ({}): {details_str}",
+                    "不足しているスクリプト依存のGUID ({}件): {details_str}",
                     missing_vec.len()
                 ),
                 error_code: "missing_script_dependency_guids".into(),
@@ -1949,7 +1943,7 @@ fn import_archives(
             .filter_map(|x| x["guid"].as_str().map(str::to_owned))
             .collect();
         return Err(PackageImportError::Import(ImportErrorInfo {
-            message: format!("Manual import required for asset type: {paths_joined}"),
+            message: format!("手動インポートが必要なアセット形式です: {paths_joined}"),
             error_code: "unsupported_asset_type".into(),
             target_guid: missing_guids.first().filter(|_| missing_guids.len() == 1).cloned(),
             missing_guids,
@@ -1983,7 +1977,7 @@ fn import_archives(
         let dest_meta = safe_rel(unity, &format!("{relative}.meta"))?;
         if dest.exists() || dest_meta.exists() {
             return Err(PackageImportError::Other(format!(
-                "Unowned ancestor folder collision: {relative}"
+                "管理外の親フォルダと競合しています: {relative}"
             )));
         }
         let guid = Uuid::new_v5(
@@ -1994,7 +1988,7 @@ fn import_archives(
         .to_string();
         if guids.contains_key(&guid) || entries.contains_key(&guid) {
             return Err(PackageImportError::Other(format!(
-                "Generated ancestor folder GUID collision: {relative}"
+                "生成した親フォルダのGUIDが競合しています: {relative}"
             )));
         }
         let folder_meta = format!(
@@ -2071,7 +2065,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                 .unwrap_or_else(|| vec![path.clone()]);
             refs_map.insert(guid.clone(), refs);
             return Err(PackageImportError::Import(ImportErrorInfo {
-                message: format!("Case-insensitive destination collision: {path}"),
+                message: format!("大文字・小文字だけが異なる保存先と衝突しています: {path}"),
                 error_code: "case_insensitive_destination_collision".into(),
                 target_guid: Some(guid),
                 referenced_by: refs_map,
@@ -2097,7 +2091,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                 let mut refs_map = BTreeMap::new();
                 refs_map.insert(guid.clone(), refs.clone());
                 return Err(PackageImportError::Import(ImportErrorInfo {
-                    message: format!("Existing importer mismatch: {path}"),
+                    message: format!("既存アセットのImporter種別が一致しません: {path}"),
                     error_code: "existing_importer_mismatch".into(),
                     target_guid: Some(guid.clone()),
                     referenced_by: refs_map,
@@ -2150,7 +2144,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                 let mut refs_map = BTreeMap::new();
                 refs_map.insert(guid.clone(), refs.clone());
                 return Err(PackageImportError::Import(ImportErrorInfo {
-                    message: format!("Existing asset content conflict: {path}"),
+                    message: format!("既存アセットと内容が一致しません: {path}"),
                     error_code: "existing_asset_content_conflict".into(),
                     target_guid: Some(guid.clone()),
                     referenced_by: refs_map,
@@ -2172,7 +2166,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
         }
         if dest.exists() || dest_meta.exists() {
             return Err(PackageImportError::Other(format!(
-                "Unowned destination collision: {path}"
+                "管理外の保存先と競合しています: {path}"
             )));
         }
         let source = if let Some(loc) = &entry.asset {
@@ -2235,7 +2229,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
             refs_map.insert(g, refs);
         }
         return Err(PackageImportError::Import(ImportErrorInfo {
-            message: format!("GUID already exists at a different path: {}", parts.join("; ")),
+            message: format!("同じGUIDが別のパスに既に存在します: {}", parts.join("; ")),
             error_code: "guid_path_collision".into(),
             target_guid: missing_guids.first().filter(|_| missing_guids.len() == 1).cloned(),
             missing_guids,
@@ -2250,13 +2244,13 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
     if unity_project_is_open(unity) {
         return Err(PackageImportError::Import(ImportErrorInfo {
             resume_condition: Some("Unity Editor を閉じてから再実行してください。".into()),
-            ..ImportErrorInfo::simple("unity_editor_open", "Close Unity Editor first")
+            ..ImportErrorInfo::simple("unity_editor_open", "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
         }));
     }
     for arch in archives.iter() {
         let after = arch.stream.metadata().map_err(|e| e.to_string())?;
         if (after.len(), mtime_ns(&after)) != (arch.before_len, arch.before_mtime) {
-            return Err(PackageImportError::Other("Package changed during import".into()));
+            return Err(PackageImportError::Other("取り込み中にパッケージの内容が変更されました".into()));
         }
     }
 
@@ -2359,7 +2353,7 @@ impl InspectStagingGuard {
         let inspect_meta = safe_rel(unity, "Assets/__KaihenInspect__.meta")?;
         for p in [&unity.join("Assets"), &inspect_root, &inspect_meta] {
             if !no_links(p) {
-                return Err(format!("Unsafe link in staging path: {}", p.display()));
+                return Err(format!("一時保存先のパスにリンクが含まれています: {}", p.display()));
             }
         }
         if inspect_root.exists()
@@ -2368,7 +2362,7 @@ impl InspectStagingGuard {
                     .map(|mut d| d.next().is_some())
                     .unwrap_or(true))
         {
-            return Err("Unmanaged content exists inside Assets/__KaihenInspect__; preserve it".into());
+            return Err("Assets/__KaihenInspect__ に管理外の内容があります。上書きせず保持してください".into());
         }
 
         let (guids, _) = installed(unity)?;
