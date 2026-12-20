@@ -620,7 +620,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                             "has_complete_previews": False, "visual_qa_status": "passed"}),
                 json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "4" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_legacy}.asset", "current_prefab_sha256": "dead", "current_cau_present": True, "preview_status": "skipped", "preview_paths": []}),
                 json.dumps({"selection_id": sel_review, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "5" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_review}.asset", "current_prefab_sha256": "beef", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "face_preview_path": ".kaihenfactory/previews/" + sel_pass + "/face.png", "expression_status": "rendered", "expression_reason": "", "expression_skipped_reasons": ["スキップ理由"], "expression_presets": [{"id": "mode_smile", "display_name": "Smile", "preview_path": ".kaihenfactory/previews/" + sel_pass + "/expression_1.png", "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "Fcl_ALL_Joy", "value": 80.0, "enabled": True}]}], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
                 json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
                 json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
             ]) + "\n", encoding="utf-8")
@@ -739,6 +739,32 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(uploads[sel_review], ("upload_review_required", True))
                 self.assertEqual(uploads[sel_pass], ("cau_registered", False))
                 self.assertEqual(uploads[sel_missing_preview], ("upload_review_required", False))
+                expr_row = con.execute(
+                    "select face_preview_path, expression_status, expression_reason, "
+                    "len(expression_skipped_reasons), expression_presets[1].id, "
+                    "expression_presets[1].display_name, expression_presets[1].preview_path, "
+                    "expression_presets[1].overrides[1].kind, expression_presets[1].overrides[1].name, "
+                    "expression_presets[1].overrides[1].value "
+                    "from main.mart_uploads where selection_id = ?",
+                    [sel_pass],
+                ).fetchone()
+                self.assertEqual(expr_row[0], ".kaihenfactory/previews/" + sel_pass + "/face.png")
+                self.assertEqual(expr_row[1], "rendered")
+                self.assertEqual(expr_row[2], "")
+                self.assertEqual(expr_row[3], 1)
+                self.assertEqual(expr_row[4], "mode_smile")
+                self.assertEqual(expr_row[5], "Smile")
+                self.assertEqual(expr_row[6], ".kaihenfactory/previews/" + sel_pass + "/expression_1.png")
+                self.assertEqual(expr_row[7], "blendshape")
+                self.assertEqual(expr_row[8], "Fcl_ALL_Joy")
+                self.assertEqual(expr_row[9], 80.0)
+                # Legacy result rows without expression fields fail closed to unavailable.
+                legacy_expr = con.execute(
+                    "select expression_status, expression_reason, len(expression_skipped_reasons), "
+                    "len(expression_presets) from main.mart_uploads where selection_id = ?",
+                    [sel_review],
+                ).fetchone()
+                self.assertEqual(legacy_expr, ("unavailable", "", 0, 0))
                 resume_flags = dict(con.execute(
                     "select selection_id, (can_resume_unity, stopped_stage) from main.mart_uploads where state = 'stopped'"
                 ).fetchall())

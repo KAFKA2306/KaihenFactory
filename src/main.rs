@@ -19318,4 +19318,390 @@ mod tests {
         assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"));
         assert_eq!(app.captured_tasks.len(), 1);
     }
+
+    // ---- Item 212 face close-up and Face Emo expression preset regressions ----
+
+    fn item212_expression_row(selection_id: &str) -> Value {
+        json!({
+            "selection_id": selection_id,
+            "avatar_name": "Avatar A",
+            "display_name": "Avatar A",
+            "state": "upload_review_required",
+            "display_status_label": "外観要確認",
+            "platform": "windows",
+            "visibility": "private",
+            "has_complete_previews": true,
+            "preview_status": "rendered",
+            "can_approve_visual": true,
+            "can_dismiss": true,
+            "can_cancel": false,
+            "face_preview_path": format!(".kaihenfactory/previews/{selection_id}/face.png"),
+            "expression_status": "rendered",
+            "expression_reason": "",
+            "expression_skipped_reasons": [],
+            "expression_presets": [
+                {
+                    "id": "mode_smile",
+                    "display_name": "Smile 11111111-1111-4111-8111-111111111111",
+                    "preview_path": format!(".kaihenfactory/previews/{selection_id}/expression_1.png"),
+                    "overrides": [
+                        {"kind": "blendshape", "target_path": "Body", "name": "Fcl_ALL_Joy", "value": 80.0, "enabled": true}
+                    ]
+                },
+                {
+                    "id": "mode_wink",
+                    "display_name": "Wink",
+                    "preview_path": format!(".kaihenfactory/previews/{selection_id}/expression_2.png"),
+                    "overrides": [
+                        {"kind": "blendshape", "target_path": "Body", "name": "Fcl_ALL_Joy", "value": 0.0, "enabled": true},
+                        {"kind": "toggle", "target_path": "Face/Wink", "enabled": true}
+                    ]
+                }
+            ]
+        })
+    }
+
+    fn item212_request(selection_id: &str, overrides: Value) -> Value {
+        json!({
+            "selection_id": selection_id,
+            "decision": "accepted",
+            "origin": "manual",
+            "avatar_product_key": "local:av",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "av/pkg.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:item",
+                "prefab_guid": "2".repeat(32),
+                "display_name": "Dress B",
+                "package": {"source": "item/pkg.unitypackage", "sha256": "c".repeat(64)}
+            }],
+            "avatar_name": "Avatar A",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native",
+            "overrides": overrides,
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        })
+    }
+
+    #[test]
+    fn item212_expression_parser_keeps_real_presets_and_hides_unavailable_fake_rows() {
+        let sid = "aaaaaaaa-1111-4111-8111-111111111111";
+        let row = item212_expression_row(sid);
+        let view = parse_expression_gallery(&row);
+        assert!(view.available, "valid rendered expressions must be available: {:?}", view.reason);
+        assert_eq!(view.presets.len(), 2);
+        assert_eq!(view.face_stem.as_deref(), Some("face"));
+        assert_eq!(view.presets[0].preview_stem, "expression_1");
+        assert_eq!(view.presets[0].display_name, "Smile （ID省略）");
+        assert!(
+            !view.presets[0].display_name.contains("11111111-1111-4111-8111-111111111111"),
+            "display names must scrub raw UUIDs: {}",
+            view.presets[0].display_name
+        );
+        assert_eq!(view.presets[0].overrides.len(), 1);
+        assert_eq!(view.presets[0].overrides[0]["kind"], "blendshape");
+        assert_eq!(view.presets[0].overrides[0]["target_path"], "Body");
+        assert_eq!(view.presets[0].overrides[0]["name"], "Fcl_ALL_Joy");
+        assert_eq!(view.presets[0].overrides[0]["value"].as_f64(), Some(80.0));
+        assert!(view.presets[0].overrides[0].get("enabled").is_none());
+        assert_eq!(view.presets[1].overrides.len(), 2);
+        assert_eq!(
+            view.presets[1].overrides[1],
+            json!({"kind": "toggle", "target_path": "Face/Wink", "enabled": true})
+        );
+
+        // Invalid path / out-of-range / empty-target presets are skipped fail-closed.
+        let mut mixed = row.clone();
+        mixed["expression_presets"].as_array_mut().unwrap().extend(vec![
+            json!({
+                "id": "bad_path",
+                "display_name": "BadPath",
+                "preview_path": format!(".kaihenfactory/previews/{sid}/../escape.png"),
+                "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "X", "value": 10.0}]
+            }),
+            json!({
+                "id": "bad_shape",
+                "display_name": "BadShape",
+                "preview_path": format!(".kaihenfactory/previews/{sid}/expression_3.png"),
+                "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "X", "value": 150.0}]
+            }),
+            json!({
+                "id": "bad_toggle",
+                "display_name": "BadToggle",
+                "preview_path": format!(".kaihenfactory/previews/{sid}/expression_4.png"),
+                "overrides": [{"kind": "toggle", "target_path": "", "enabled": true}]
+            }),
+            json!({
+                "id": "no_overrides",
+                "display_name": "NoOverrides",
+                "preview_path": format!(".kaihenfactory/previews/{sid}/expression_5.png"),
+                "overrides": []
+            }),
+        ]);
+        let mixed_view = parse_expression_gallery(&mixed);
+        assert!(mixed_view.available);
+        assert_eq!(mixed_view.presets.len(), 2, "only valid presets may be exposed");
+        assert!(mixed_view.skipped_reasons.len() >= 4, "{:?}", mixed_view.skipped_reasons);
+        assert!(mixed_view
+            .skipped_reasons
+            .iter()
+            .any(|r| r.contains("BadShape") && r.contains("0〜100")));
+
+        // Capture impossible / Face Emo uninitialized: reason only, even if stale
+        // or fabricated preset data is present in the row.
+        let mut unavailable = row.clone();
+        unavailable["expression_status"] = json!("unavailable");
+        unavailable["expression_reason"] =
+            json!("Face Emoが初期化されていないため表情プリセットを取得できません");
+        unavailable["expression_presets"] = json!([{
+            "id": "fake",
+            "display_name": "偽の表情",
+            "preview_path": format!(".kaihenfactory/previews/{sid}/expression_1.png"),
+            "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "Fake", "value": 10.0}]
+        }]);
+        let unavailable_view = parse_expression_gallery(&unavailable);
+        assert!(!unavailable_view.available);
+        assert!(unavailable_view.presets.is_empty());
+        assert!(unavailable_view.face_stem.is_none());
+        assert!(unavailable_view.reason.contains("Face Emoが初期化されていない"));
+
+        let mut empty_rendered = row.clone();
+        empty_rendered["expression_presets"] = json!([]);
+        let empty_view = parse_expression_gallery(&empty_rendered);
+        assert!(!empty_view.available);
+        assert!(empty_view.presets.is_empty());
+        assert!(!empty_view.reason.trim().is_empty());
+
+        let mut no_status = row.clone();
+        no_status.as_object_mut().unwrap().remove("expression_status");
+        no_status.as_object_mut().unwrap().remove("expression_reason");
+        let no_status_view = parse_expression_gallery(&no_status);
+        assert!(!no_status_view.available);
+        assert!(!no_status_view.reason.trim().is_empty());
+        assert!(no_status_view.presets.is_empty());
+    }
+
+    #[test]
+    fn item212_default_expression_save_restore_uses_overrides_without_mutating_outputs_or_history() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = ux_batch_app_with_ctx(root.path(), ctx);
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let item = ux_batch_prefab_product(
+            "local:item", "Dress B", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app.catalog.products = vec![avatar, item];
+        app.ready = true;
+        app.capture_tasks = true;
+
+        let sid = "aaaaaaaa-1111-4111-8111-111111111111";
+        let project = PathBuf::from(app.project_root());
+        let mut row = item212_expression_row(sid);
+        row["expression_presets"][0]["overrides"].as_array_mut().unwrap().push(json!({
+            "kind": "blendshape", "target_path": "Body", "name": "Brow_Raise", "value": 60.0, "enabled": true
+        }));
+        app.catalog.uploads = vec![row.clone()];
+        let existing_overrides = json!([
+            {"kind": "blendshape", "target_path": "Body", "name": "Eye_Size", "value": 25.0},
+            {"kind": "material_color", "target_path": "Body", "name": "_Color", "rgba": [1.0, 0.5, 0.25, 1.0]}
+        ]);
+        let request = item212_request(sid, existing_overrides);
+        let requests_dir = project.join(".kaihenfactory/requests");
+        fs::create_dir_all(&requests_dir).unwrap();
+        let request_path = requests_dir.join(format!("{sid}.json"));
+        fs::write(&request_path, serde_json::to_vec_pretty(&request).unwrap()).unwrap();
+        app.catalog.requests = vec![json!({
+            "selection_id": sid,
+            "state": "upload_review_required",
+            "display_status_label": "外観要確認",
+            "decision": "accepted",
+            "overrides": request["overrides"],
+        })];
+
+        // Artifacts that must never be changed by choosing a default expression.
+        let protected_files = [
+            (project.join(format!(".kaihenfactory/results/{sid}.json")), b"result-sentinel".to_vec()),
+            (project.join(format!(".kaihenfactory/previews/{sid}/expression_1.png")), b"expr-sentinel".to_vec()),
+            (project.join(format!(".kaihenfactory/previews/{sid}/face.png")), b"face-sentinel".to_vec()),
+            (project.join("Assets/KaihenFactory/Generated/output.prefab"), b"prefab-sentinel".to_vec()),
+            (project.join(format!("Assets/Uploader/KaihenFactory/{sid}.asset")), b"cau-sentinel".to_vec()),
+            (project.join(".kaihenfactory/events/events.ndjson"), b"history-sentinel".to_vec()),
+        ];
+        for (path, bytes) in &protected_files {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let uploads_snapshot = app.catalog.uploads.clone();
+
+        let msg = app.adopt_default_expression(sid, "mode_smile").expect("adopt smile");
+        assert!(msg.contains("Smile"), "{msg}");
+        assert!(app.captured_tasks.is_empty(), "adopting an expression must not start a task");
+        let saved: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
+        assert_eq!(saved["default_expression_preset_id"], "mode_smile");
+        assert!(saved["default_expression_display_name"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Smile"));
+        let overrides = saved["overrides"].as_array().unwrap();
+        assert!(overrides.iter().any(|ov| ov["name"] == "Eye_Size" && ov["value"] == 25.0));
+        assert!(overrides.iter().any(|ov| ov["kind"] == "material_color"));
+        assert!(overrides.iter().any(|ov| ov["name"] == "Fcl_ALL_Joy" && ov["value"] == 80.0));
+        assert!(overrides.iter().any(|ov| ov["name"] == "Brow_Raise" && ov["value"] == 60.0));
+        assert_eq!(app.catalog.uploads, uploads_snapshot, "gallery uploads/result row must not change");
+        assert_eq!(app.catalog.requests[0]["state"], "upload_review_required");
+        assert_eq!(app.catalog.requests[0]["default_expression_preset_id"], "mode_smile");
+        for (path, bytes) in &protected_files {
+            assert_eq!(&fs::read(path).unwrap(), bytes, "protected artifact changed: {}", path.display());
+        }
+
+        // Choosing another preset replaces the previous expression override keys
+        // while preserving unrelated user adjustments.
+        let msg2 = app.adopt_default_expression(sid, "mode_wink").expect("adopt wink");
+        assert!(msg2.contains("Wink"), "{msg2}");
+        let saved2: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
+        assert_eq!(saved2["default_expression_preset_id"], "mode_wink");
+        let overrides2 = saved2["overrides"].as_array().unwrap();
+        assert!(overrides2.iter().any(|ov| ov["name"] == "Eye_Size" && ov["value"] == 25.0));
+        assert!(overrides2.iter().any(|ov| ov["kind"] == "material_color"));
+        assert!(overrides2.iter().any(|ov| ov["name"] == "Fcl_ALL_Joy" && ov["value"] == 0.0));
+        assert!(overrides2.iter().any(|ov| ov["kind"] == "toggle" && ov["target_path"] == "Face/Wink" && ov["enabled"] == true));
+        assert!(!overrides2.iter().any(|ov| ov["name"] == "Brow_Raise"), "old expression-only override must be replaced");
+        assert_eq!(
+            overrides2.iter().filter(|ov| ov["name"] == "Fcl_ALL_Joy").count(),
+            1,
+            "expression keys must not duplicate"
+        );
+        assert_eq!(app.catalog.uploads, uploads_snapshot);
+
+        // Existing restore pipeline loads the persisted default expression and
+        // keeps unrelated overrides.
+        app.restore_selection_from_request(&saved2, true, false, false).expect("restore saved request");
+        assert_eq!(app.avatar.as_deref(), Some("local:av"));
+        assert_eq!(app.items, vec!["local:item".to_owned()]);
+        assert!(app.overrides_draft.iter().any(|ov| ov.kind == OverrideKind::BlendShape && ov.name == "Eye_Size" && (ov.value - 25.0).abs() < 0.01));
+        assert!(app.overrides_draft.iter().any(|ov| ov.kind == OverrideKind::BlendShape && ov.name == "Fcl_ALL_Joy" && ov.value.abs() < 0.01));
+        assert!(app.overrides_draft.iter().any(|ov| ov.kind == OverrideKind::Toggle && ov.target_path == "Face/Wink" && ov.enabled));
+        assert!(app.overrides_draft.iter().any(|ov| ov.kind == OverrideKind::MaterialColor));
+        assert!(!app.overrides_draft.iter().any(|ov| ov.name == "Brow_Raise"));
+    }
+
+    #[test]
+    fn item212_gallery_ui_switches_preview_without_mutation_and_adopt_persists_chosen_default() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = ux_item210_app(root.path(), ctx);
+        let sid = "aaaaaaaa-1111-4111-8111-111111111111";
+        app.catalog.uploads = vec![item212_expression_row(sid)];
+        let existing_overrides = json!([
+            {"kind": "blendshape", "target_path": "Body", "name": "Eye_Size", "value": 25.0},
+            {"kind": "material_color", "target_path": "Body", "name": "_Color", "rgba": [1.0, 0.5, 0.25, 1.0]}
+        ]);
+        let request = item212_request(sid, existing_overrides);
+        let project = PathBuf::from(app.project_root());
+        let requests_dir = project.join(".kaihenfactory/requests");
+        fs::create_dir_all(&requests_dir).unwrap();
+        let request_path = requests_dir.join(format!("{sid}.json"));
+        fs::write(&request_path, serde_json::to_vec_pretty(&request).unwrap()).unwrap();
+        app.catalog.requests = vec![json!({
+            "selection_id": sid,
+            "decision": "accepted",
+            "state": "upload_review_required",
+            "overrides": request["overrides"],
+        })];
+        let result_path = project.join(format!(".kaihenfactory/results/{sid}.json"));
+        let history_path = project.join(".kaihenfactory/events/events.ndjson");
+        fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(history_path.parent().unwrap()).unwrap();
+        fs::write(&result_path, b"result-sentinel").unwrap();
+        fs::write(&history_path, b"history-sentinel").unwrap();
+        let request_bytes = fs::read(&request_path).unwrap();
+        let uploads_snapshot = app.catalog.uploads.clone();
+        app.refresh_cached_flags();
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(ux_label_count(&update, "表情") >= 1, "missing 表情 label: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Smile （ID省略）"), "missing sanitized real preset name: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Wink"), "missing real preset name: {labels:?}");
+        assert!(!labels.iter().any(|l| l.contains("11111111-1111-4111-8111-111111111111")), "raw UUID leaked into UI: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("表情「Smile （ID省略）」のプレビュー")), "expression image must have AccessKit name: {labels:?}");
+        assert!(labels.iter().any(|l| l == "選択中の表情: Smile （ID省略）"));
+        assert!(labels.iter().any(|l| l == "この表情を既定にする"));
+
+        // Preview switching alone changes only in-memory selection; no files or tasks change.
+        let wink_id = ux_find_clickable(&update, "Wink");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wink_id, None);
+        assert_eq!(app.expression_preview_selection.get(sid).map(String::as_str), Some("mode_wink"));
+        assert!(app.captured_tasks.is_empty());
+        assert_eq!(fs::read(&request_path).unwrap(), request_bytes, "preview switch must not write request");
+        assert_eq!(fs::read(&result_path).unwrap(), b"result-sentinel");
+        assert_eq!(fs::read(&history_path).unwrap(), b"history-sentinel");
+        assert_eq!(app.catalog.uploads, uploads_snapshot);
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "選択中の表情: Wink"), "selected preview text must follow switch: {labels:?}");
+        let adopt_id = ux_find_clickable(&update, "この表情を既定にする");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, adopt_id, None);
+        assert!(app.captured_tasks.is_empty(), "choosing default expression must not launch Unity/CAU/history tasks");
+        let saved: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
+        assert_eq!(saved["default_expression_preset_id"], "mode_wink");
+        assert_eq!(saved["default_expression_display_name"], "Wink");
+        let overrides = saved["overrides"].as_array().unwrap();
+        assert!(overrides.iter().any(|ov| ov["name"] == "Eye_Size" && ov["value"] == 25.0));
+        assert!(overrides.iter().any(|ov| ov["kind"] == "material_color"));
+        assert!(overrides.iter().any(|ov| ov["kind"] == "toggle" && ov["target_path"] == "Face/Wink" && ov["enabled"] == true));
+        assert_eq!(app.catalog.uploads, uploads_snapshot, "default expression must not alter result/preview rows");
+        assert_eq!(app.catalog.requests[0]["state"], "upload_review_required");
+        assert_eq!(app.catalog.requests[0]["default_expression_preset_id"], "mode_wink");
+        assert_eq!(fs::read(&result_path).unwrap(), b"result-sentinel");
+        assert_eq!(fs::read(&history_path).unwrap(), b"history-sentinel");
+        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "✓ 既定の表情"), "default expression badge missing: {labels:?}");
+    }
+
+    #[test]
+    fn item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = ux_item210_app(root.path(), ctx);
+        let sid = "aaaaaaaa-1111-4111-8111-111111111111";
+        let mut row = item212_expression_row(sid);
+        row["expression_status"] = json!("unavailable");
+        row["expression_reason"] = json!("Face Emoが初期化されていないため表情プリセットを取得できません");
+        row["expression_presets"] = json!([{
+            "id": "fake",
+            "display_name": "偽の表情",
+            "preview_path": format!(".kaihenfactory/previews/{sid}/expression_1.png"),
+            "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "Fake", "value": 10.0}]
+        }]);
+        app.catalog.uploads = vec![row];
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(ux_label_count(&update, "表情") >= 1, "missing 表情 label: {labels:?}");
+        assert!(
+            labels.iter().any(|l| l.contains("Face Emoが初期化されていないため表情プリセットを取得できません")),
+            "unavailable reason must be visible: {labels:?}"
+        );
+        assert!(!labels.iter().any(|l| l.contains("偽の表情")), "fake preset row must be hidden: {labels:?}");
+        assert_eq!(ux_clickable_count(&update, "この表情を既定にする"), 0);
+        assert_eq!(ux_clickable_count(&update, "偽の表情"), 0);
+    }
 }
