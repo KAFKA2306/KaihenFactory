@@ -232,25 +232,9 @@ class WriterBusy(Exception):
         super().__init__(self.format_message())
 
     def format_message(self):
-        pid = self.owner.get("pid")
-        cmd = self.owner.get("command")
-        started = self.owner.get("started_at_utc")
-        parts = []
-        if pid is not None:
-            if self.alive is True:
-                state = "running"
-            elif self.alive is False:
-                state = "not running"
-            else:
-                state = "liveness unknown"
-            parts.append(f"pid={pid} ({state})")
-        if cmd:
-            parts.append(f"command={cmd}")
-        if started:
-            parts.append(f"started_at_utc={started}")
-        if parts:
-            return "another local writer holds the lock (" + ", ".join(parts) + ")"
-        return "another local writer holds the lock"
+        # Keep lock-owner metadata in self.owner for diagnostics, never in the
+        # user-facing message (no pid, command, timestamp, or path).
+        return "別の処理が実行中です。完了してから再試行してください。"
 
 
 def _pid_alive(pid):
@@ -295,6 +279,63 @@ def _read_lock_owner(stream):
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def record_writer_lock_events(unity, selection_ids=None):
+    """Append read-only lock-contention events for create-avatar targets.
+
+    WriterBusy means we must never touch the writer lock or DB here. Writing
+    unique event files is safe: the next catalog refresh ingests them and marks
+    the affected selections stopped instead of leaving them pending.
+    """
+    import datetime as dt
+    requests_dir = safe(unity, ".kaihenfactory/requests")
+    events_dir = safe(unity, ".kaihenfactory/events")
+    requests = list(history_rows(requests_dir))
+    if not requests:
+        return 0
+    superseded = {
+        r.get("supersedes_selection_id")
+        for r in requests
+        if r.get("decision") in ("accepted", "cancelled", "dismissed")
+    }
+    current = {
+        identity(r): r
+        for r in requests
+        if r.get("decision") == "accepted" and identity(r) not in superseded
+    }
+    if selection_ids:
+        targets = []
+        seen = set()
+        for raw in selection_ids:
+            sid = identity({"selection_id": raw})
+            if sid in current and sid not in seen:
+                seen.add(sid)
+                targets.append(current[sid])
+    else:
+        targets = list(current.values())
+    events_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+    for row in targets:
+        event_id = str(uuid.uuid4())
+        attempt_id = str(uuid.uuid4())
+        payload = {
+            "schema_version": 1,
+            "event_id": event_id,
+            "event_type": "error",
+            "attempt_id": attempt_id,
+            "selection_id": identity(row),
+            "request_hash": request_hash(row),
+            "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "stage": "入力確認",
+            "symptom": "別の処理が実行中のため、改変を開始できませんでした。",
+            "error_code": "writer_lock_busy",
+            "resume_condition": "実行中の処理が完了してから「保存済みを実行」で再開してください。",
+            "source": "writer_lock",
+        }
+        save(safe(events_dir, event_id + ".json"), payload)
+        written += 1
+    return written
 
 
 @contextmanager
@@ -2488,7 +2529,7 @@ def build_windows_task_xml(*, repo_root, mise_bin, uv_bin=None, user_id=None, in
 def install_background_sync_task(*, task_name=BACKGROUND_SYNC_TASK_NAME, interval_minutes=60):
     """Register the zero-token periodic sync task in Windows Task Scheduler (current user, no elevation)."""
     if os.name != "nt":
-        raise RuntimeError("background-sync-install is supported on Windows only")
+        raise RuntimeError("定期同期の自動登録はWindowsのみ対応しています。")
     mise_bin = os.environ.get("KAIHEN_MISE_BIN") or shutil.which("mise") or "mise"
     uv_bin = shutil.which("uv")
     xml_text = build_windows_task_xml(
@@ -2510,7 +2551,7 @@ def install_background_sync_task(*, task_name=BACKGROUND_SYNC_TASK_NAME, interva
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(f"schtasks.exe /Create failed (exit {proc.returncode}): {detail}")
+            raise RuntimeError(f"定期同期の登録に失敗しました（終了コード {proc.returncode}）: {detail}")
     finally:
         xml_path.unlink(missing_ok=True)
     print(f"Registered Windows Task Scheduler task: {task_name} (at logon + every {interval_minutes}m, Hidden)", flush=True)
@@ -2925,7 +2966,7 @@ def vrc_get(unity, *args, check=True):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace")
     except FileNotFoundError as exc:
-        raise RuntimeError("Install vrc-get (winget install anatawa12.vrc-get), then reopen the terminal") from exc
+        raise RuntimeError("Unity用ツール (vrc-get) が見つかりません。「環境・詳細」から自動導入するか、vrc-get を導入してから再実行してください。") from exc
     if check and result.returncode:
         details = " / ".join(line.strip() for line in result.stdout.splitlines() if line.strip())[-2000:]
         raise RuntimeError(f"vrc-get {' '.join(args)} 失敗（終了コード {result.returncode}）: "
@@ -2941,7 +2982,7 @@ def resolve_vpm(unity, extra_packages=None):
         if name in expected:
             continue
         if name not in conditional_expected:
-            raise ValueError(f"Unknown conditional VPM package: {name}")
+            raise ValueError(f"条件付きVPMパッケージとして不明です: {name}")
         expected[name] = conditional_expected[name]
         extra_list.append(name)
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
@@ -2950,14 +2991,14 @@ def resolve_vpm(unity, extra_packages=None):
     if not missing:
         return
     if _unity_project_is_open(unity):
-        raise ValueError("Close Unity Editor first")
+        raise ValueError("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
     marker = safe(unity, ".kaihenfactory/project.json")
     if not marker.is_file() or not read_json(marker).get("template"):
         raise ValueError("管理外のプロジェクトはVPMで依存を準備してください: " + ", ".join(missing))
     print("KAIHEN_PROGRESS: VPM依存を準備中: " + ", ".join(missing), flush=True)
     registered_rc, registered = vrc_get(unity, "repo", "list", check=False)
     if registered_rc and not registered.strip():
-        raise RuntimeError("vrc-get repo list failed")
+        raise RuntimeError("VPM依存の一覧 (vrc-get repo list) を取得できませんでした。")
     repos_to_ensure = list(CORE_VPM_REPOSITORIES)
     for name in extra_list:
         repo_url = CONDITIONAL_VPM_REPOSITORIES.get(name)
@@ -3057,12 +3098,12 @@ def _find_unity_executable(version_str):
 def editor(unity):
     version = re.search(r"^m_EditorVersion:\s*(\S+)", (unity / "ProjectSettings/ProjectVersion.txt").read_text(), re.M)
     if not version:
-        raise ValueError("No Unity version")
+        raise ValueError("Unityのバージョン情報が見つかりません。再同期してください。")
     v = version.group(1)
     found = _find_unity_executable(v)
     if found is not None:
         return found
-    raise ValueError("Matching Unity executable not found; set local config.json unity_editor")
+    raise ValueError("Unity 2022.3.22f1 の実行ファイルが見つかりません。「環境・詳細」からUnity Hubを開いて導入し、「再診断」を押してください。")
 
 
 def check_platform_support(executable):
@@ -3228,7 +3269,7 @@ def open_review(unity, data, explicit=False, selection_ids=None):
             print("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」でCAU準備完了一覧を更新してから選び直してください。", flush=True)
             return "stale_selection"
     if _unity_project_is_open(unity):
-        print("KAIHEN_REVIEW_NOTICE: Unity is already open. Close it and retry from the GUI so only the selected outfit is confirmed.", flush=True)
+        print("KAIHEN_REVIEW_NOTICE: Unity Editorが既に開いています。選択した衣装だけを確認するため、Unity Editorを閉じてからGUIで再試行してください。", flush=True)
         return "already_open"
     manifest_path = safe(data, REVIEW_SELECTION_MANIFEST)
     write_atomic(manifest_path, review_selection_manifest(catalog_bytes, targets))
@@ -3239,14 +3280,14 @@ def open_review(unity, data, explicit=False, selection_ids=None):
                       "-kaihenReviewSelection", str(manifest_path)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, **options)
-    print("KAIHEN_REVIEW_NOTICE: Unity launched for review. Confirm appearance and settings before starting CAU.", flush=True)
+    print("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。", flush=True)
     return "launched"
 
 
 def identity(row):
     id_ = row["selection_id"]
     if str(uuid.UUID(id_)) != id_:
-        raise ValueError("Invalid selection ID")
+        raise ValueError("選択内容の識別子が不正です。")
     return id_
 
 
@@ -3894,15 +3935,15 @@ def completed_batch(unity, response, attempt):
         or result.get("upload_setting_id") != cau
         or result.get("faceemo_precheck_status") == "failed"
         or not re.fullmatch(r"[0-9a-f]{32}", str(result.get("output_prefab_guid", "")))):
-        raise ValueError("No matching completed Unity batch")
+        raise ValueError("完了したUnity処理の結果が選択内容と一致しません。再同期して確認してください。")
     for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256"),
                             (cau, "setting_sha256"), (cau + ".meta", "setting_meta_sha256")):
         if hash_file(safe(unity, relative)).hex() != result.get(field):
-            raise ValueError("Completed batch output changed; preserve it: " + relative)
+            raise ValueError("完了済みの出力が変更されています。上書きせず保持してください: " + relative)
     match = re.search(r"^guid:\s*([0-9a-f]{32})\s*$",
                       safe(unity, output + ".meta").read_text(encoding="utf-8"), re.M)
     if not match or match.group(1) != result["output_prefab_guid"]:
-        raise ValueError("Completed batch prefab GUID changed")
+        raise ValueError("完了済みPrefabの識別子が変更されています")
     return result
 
 
@@ -3912,23 +3953,23 @@ def cancel_pending(unity, data, selection_id):
     rows = list(history_rows(requests))
     originals = [row for row in rows if row.get("selection_id") == id_]
     if len(originals) != 1 or originals[0].get("decision") != "accepted":
-        raise ValueError("Choose an accepted selection")
+        raise ValueError("採用済みのコーデを選んでください")
     successors = [row for row in rows if row.get("supersedes_selection_id") == id_
                   and row.get("decision") in ("accepted", "cancelled", "dismissed")]
     if successors:
         if len(successors) == 1 and successors[0]["decision"] == "cancelled":
             print("noop: selection already cancelled")
             return id_, request_hash(originals[0]), successors[0]["selection_id"]
-        raise ValueError("Selection already superseded; refresh catalog")
+        raise ValueError("このコーデは置換・取消済みです。再同期して選び直してください")
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
-        raise ValueError("Recover interrupted operation before cancelling")
+        raise ValueError("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。")
     for relative in (f".kaihenfactory/results/{id_}.json", *output_paths(id_)):
         if safe(unity, relative).exists() or safe(unity, relative + ".meta").exists():
-            raise ValueError("Generated or partial output exists; preserve it")
+            raise ValueError("生成済みまたは途中の出力が残っています。上書きせず内容を確認してください。")
     if any(event.get("selection_id") == id_ and event.get("event_type") == "upload"
            for event in history_rows(safe(unity, ".kaihenfactory/events"))):
-        raise ValueError("Upload history exists; preserve the selection")
+        raise ValueError("アップロード履歴が残っているため、このコーデは保持してください。")
     cancel_id = str(uuid.uuid4())
     save(safe(requests, cancel_id + ".json"), {**originals[0], "selection_id": cancel_id,
          "origin": "manual", "decision": "cancelled", "supersedes_selection_id": id_})
@@ -3943,17 +3984,17 @@ def dismiss_generated(unity, data, selection_id):
     rows = list(history_rows(requests))
     originals = [row for row in rows if row.get("selection_id") == id_]
     if len(originals) != 1 or originals[0].get("decision") != "accepted":
-        raise ValueError("Choose an accepted selection")
+        raise ValueError("採用済みのコーデを選んでください")
     successors = [row for row in rows if row.get("supersedes_selection_id") == id_
                   and row.get("decision") in ("accepted", "cancelled", "dismissed")]
     if successors:
         if len(successors) == 1 and successors[0]["decision"] == "dismissed":
             print("noop: selection already dismissed")
             return id_, request_hash(originals[0]), successors[0]["selection_id"]
-        raise ValueError("Selection already superseded; refresh catalog")
+        raise ValueError("このコーデは置換・取消済みです。再同期して選び直してください")
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
-        raise ValueError("Recover interrupted operation before dismissing")
+        raise ValueError("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。")
     dismiss_id = str(uuid.uuid4())
     save(safe(requests, dismiss_id + ".json"), {**originals[0], "selection_id": dismiss_id,
          "origin": "manual", "decision": "dismissed", "supersedes_selection_id": id_})
@@ -3970,34 +4011,34 @@ def approve_visual_review(unity, data, selection_id):
     rows = list(history_rows(requests))
     originals = [row for row in rows if row.get("selection_id") == id_]
     if len(originals) != 1 or originals[0].get("decision") != "accepted":
-        raise ValueError("Choose an accepted selection")
+        raise ValueError("採用済みのコーデを選んでください")
     successors = [row for row in rows if row.get("supersedes_selection_id") == id_
                   and row.get("decision") in ("accepted", "cancelled", "dismissed")]
     if successors:
-        raise ValueError("Selection already superseded or dismissed")
+        raise ValueError("このコーデは置換・取消・除外済みです。再同期して選び直してください")
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
-        raise ValueError("Recover interrupted operation before approving visual review")
+        raise ValueError("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。")
 
     result_path = safe(unity, f".kaihenfactory/results/{id_}.json")
     if not result_path.is_file():
-        raise ValueError("Generated result missing for selection: " + id_)
+        raise ValueError("選択したコーデの生成結果が見つかりません。")
     result = read_json(result_path)
     if result.get("state") != "cau_registered" or result.get("visual_qa_status") == "failed":
-        raise ValueError("Selection is not eligible for visual review approval")
+        raise ValueError("このコーデは外観確認を承認できる状態ではありません")
     if not has_complete_previews(unity, result):
-        raise ValueError("4-angle Unity previews are incomplete; rebuild before approving")
+        raise ValueError("4アングルのプレビューが揃っていません。作り直してから承認してください")
 
     output, _ = output_paths(id_)
     prefab_file = safe(unity, output)
     meta_file = safe(unity, output + ".meta")
     if (result.get("output_prefab_path") != output or not prefab_file.is_file()
             or not meta_file.is_file() or not current_cau_present(unity, result)):
-        raise ValueError("Generated prefab or CAU setting missing or modified")
+        raise ValueError("生成済みのPrefabまたはCAU設定が見つからないか、変更されています")
     meta_match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta_file.read_text(encoding="utf-8"), re.M)
     guid = str(result.get("output_prefab_guid") or "").lower()
     if not meta_match or meta_match.group(1).lower() != guid:
-        raise ValueError("Generated prefab GUID mismatch")
+        raise ValueError("生成済みPrefabの識別子が一致しません")
     prefab_sha256 = hash_file(prefab_file).hex()
 
     events_dir = safe(unity, ".kaihenfactory/events")
@@ -4049,18 +4090,18 @@ def save_combination_rule(unity, data, selection_id):
                     req_row = row
                     break
     if not isinstance(req_row, dict):
-        raise ValueError("Selection request not found: " + id_)
+        raise ValueError("選択内容の記録が見つかりません。")
 
     items = req_row.get("items") or []
     if not isinstance(items, list) or not items:
-        raise ValueError("Cannot save combination rule for avatar-only selection without items")
+        raise ValueError("衣装が選ばれていないため、組合せルールを保存できません。")
 
     av_pk = str(req_row.get("avatar_product_key") or "").strip()
     av_guid = str(req_row.get("avatar_prefab_guid") or "").strip().lower()
     if av_guid and not re.fullmatch(r"[0-9a-f]{32}", av_guid):
-        raise ValueError("Invalid avatar_prefab_guid on selection: " + id_)
+        raise ValueError("選択内容のアバター識別子が不正です。")
     if not (av_pk or av_guid):
-        raise ValueError("Selection is missing avatar identifiers: " + id_)
+        raise ValueError("選択内容にアバターの識別情報がありません。")
 
     rules_path = safe(unity, ".kaihenfactory/combination_rules.json")
     rules_map = {}
@@ -4100,7 +4141,7 @@ def save_combination_rule(unity, data, selection_id):
             "item_remove_objects": item.get("remove_objects") if "remove_objects" in item else None,
             "overrides": req_row.get("overrides") or [],
             "floor_adjust_offset": req_row.get("floor_adjust_offset"),
-            "note": f"Saved from selection {id_}",
+            "note": "選択内容から保存",
             "source": "user_saved",
             "updated_at": now_iso,
         }
@@ -4109,7 +4150,7 @@ def save_combination_rule(unity, data, selection_id):
         saved_ids.append(normalized["rule_id"])
 
     if not saved_ids:
-        raise ValueError("No valid items found on selection: " + id_)
+        raise ValueError("選択内容に有効な衣装がありません。")
     save(rules_path, rules_map)
     print("done: saved combination rule(s):", ", ".join(saved_ids), flush=True)
     return saved_ids
@@ -4134,9 +4175,9 @@ def archive_stopped_requests(unity, data, db_dir):
             if any(
                 reason in str(exc)
                 for reason in (
-                    "already superseded",
-                    "Generated or partial output exists",
-                    "Upload history exists",
+                    "置換・取消済み",
+                    "生成済みまたは途中の出力が残っています",
+                    "アップロード履歴が残っている",
                 )
             ):
                 continue
@@ -4167,8 +4208,8 @@ def resolve_cancelled_issues(unity, db_dir, selection_id, selection_hash, cancel
             "request_hash": selection_hash,
             "issue_id": issue_id,
             "occurrence_event_id": occurrence_event_id,
-            "cause": "The unstarted selection was withdrawn through an explicit cancellation record.",
-            "resolution": "The selection is no longer eligible for execution. No asset repair, retry, or upload was performed; the failure remains in history.",
+            "cause": "開始前のコーデが取消記録によって取り下げられました。",
+            "resolution": "このコーデは実行対象ではなくなりました。資産の修復・再試行・アップロードは行っておらず、失敗記録は履歴に残しています。",
             "resolution_result": "success",
             "source": "cancelled_unstarted_selection",
             "evidence": f".kaihenfactory/requests/{cancellation_id}.json supersedes {selection_id}; occurrence {occurrence_event_id}",
@@ -5267,7 +5308,7 @@ def classify_runtime_error(stage, exc, message):
             "resume_condition": "失敗後に利用者が変更したファイルをUnityで確認・整理してから再実行してください。",
         }
     low = (message or "").lower()
-    if "close unity editor first" in low:
+    if "close unity editor first" in low or "unity editorが開いている" in message:
         return {
             "error_code": "unity_editor_open",
             "missing_prerequisites": [{
@@ -5278,7 +5319,8 @@ def classify_runtime_error(stage, exc, message):
             }],
             "resume_condition": "Unity Editor を閉じてから再実行してください。",
         }
-    if "no valid unity editor license" in low or "license is not active" in low:
+    if ("no valid unity editor license" in low or "license is not active" in low
+            or "ライセンス認証が完了していません" in message):
         return {
             "error_code": "unity_license_inactive",
             "missing_prerequisites": [{
@@ -5289,7 +5331,9 @@ def classify_runtime_error(stage, exc, message):
             }],
             "resume_condition": "Unity Hub でライセンスを有効化・ログインしてから再実行してください。",
         }
-    if "matching unity executable not found" in low:
+    if ("matching unity executable not found" in low
+            or "unity 2022.3.22f1 の実行ファイルが見つかりません" in message
+            or "unity 2022.3.22f1 が見つかりません" in message):
         return {
             "error_code": "unity_editor_missing",
             "missing_prerequisites": [{
@@ -5300,7 +5344,7 @@ def classify_runtime_error(stage, exc, message):
             }],
             "resume_condition": "Unity 2022.3.22f1 を導入するか config.json の unity_editor を設定してから再実行してください。",
         }
-    if "existing partial output" in low or "existing output" in low:
+    if "existing partial output" in low or "existing output" in low or "既存の部分生成物" in message:
         return {
             "error_code": "output_conflict",
             "missing_prerequisites": [{
@@ -5535,7 +5579,7 @@ def run(
                 guid + " <- " + ", ".join(ref_map.get(guid, ()))
                 for guid in missing
             )
-            symptom = f"Missing dependency GUIDs ({len(missing)}): {details}"
+            symptom = f"非スクリプト依存のデータが見つかりません ({len(missing)}件): {details}"
         elif error_code == "existing_yaml_asset_reused":
             reused = warning["reused_assets"]
             details = "; ".join(
@@ -5543,7 +5587,7 @@ def run(
             )
             symptom = f"同一GUID・パス・Importerの既存YAMLアセットを再利用しました ({len(reused)}): {details}"
         else:
-            raise ValueError("Unknown import warning: " + str(error_code))
+            raise ValueError("不明な取り込み警告です: " + str(error_code))
         path = safe(unity, ".kaihenfactory/events/" + event_id + ".json")
         payload = {
             "schema_version": 1,
@@ -5564,9 +5608,9 @@ def run(
         save(path, payload)
         mark_mutated()
         if error_code == "missing_non_script_dependency_guids":
-            print(f"warning: {len(missing)} non-script dependency GUID(s) recorded", flush=True)
+            print(f"警告: 非スクリプト依存データを{len(missing)}件記録しました", flush=True)
         else:
-            print(f"warning: {len(warning['reused_assets'])} existing YAML asset(s) reused; local files preserved",
+            print(f"警告: 既存YAMLアセット{len(warning['reused_assets'])}件を再利用しました（ローカルファイルは保持）",
                   flush=True)
     def resolve_previous(attempt, result_path):
         resolved = False
@@ -5587,7 +5631,7 @@ def run(
     changed = False
     if active.exists():
         if _unity_project_is_open(unity):
-            print("blocked: close Unity before recovering the interrupted operation", file=sys.stderr)
+            print("blocked: Unity Editorが開いているため、前回の中断状態を復元できません。Unity Editorを閉じてから再実行してください。", file=sys.stderr)
             return False
         old = read_json(active)
         old_cp = checkpoint_dir(unity, old["attempt_id"])
@@ -5596,7 +5640,7 @@ def run(
             try:
                 request = read_json(safe(unity, ".kaihenfactory/requests/" + identity(old) + ".json"))
                 if request.get("decision") != "accepted" or request_hash(request) != old["request_hash"]:
-                    raise ValueError("Original selection changed")
+                    raise ValueError("元の選択内容が変更されています。再同期して確認してください。")
                 save(result, completed_batch(unity, response, old))
                 mark_mutated()
                 cleanup_checkpoint(old_cp)
@@ -5617,7 +5661,7 @@ def run(
                         problem(
                             old,
                             "crash",
-                            "Interrupted operation stopped fail-closed; user modified target files: " + str(cp_exc),
+                            "前回の中断処理を安全停止しました（対象ファイルが手動変更されています）: " + str(cp_exc),
                             **classify_runtime_error(old.get("stage", "kaihen"), cp_exc, str(cp_exc)),
                         )
                         active.unlink()
@@ -5625,15 +5669,15 @@ def run(
                     problem(
                         old,
                         "crash",
-                        "Interrupted operation; incomplete changes restored from checkpoint: " + str(exc),
+                        "前回の中断処理から未完了の変更を復元しました: " + str(exc),
                         error_code="interrupted_attempt",
                         resume_condition="中断前の未完了変更を復元しました。内容を確認してから「保存済みを再開」で再試行してください。",
                     )
                 else:
-                    problem(old, "crash", "Interrupted operation; preserve partial output: " + str(exc))
+                    problem(old, "crash", "前回の中断処理の部分生成物を保持しています: " + str(exc))
         else:
             if read_json(result).get("request_hash") != old["request_hash"]:
-                problem(old, "crash", "Recorded result does not match interrupted operation; preserve output")
+                problem(old, "crash", "記録済みの結果が前回の中断処理と一致しません。出力を保持しています。")
             cleanup_checkpoint(old_cp)
         active.unlink()
     requests = list(history_rows(safe(unity, ".kaihenfactory/requests")))
@@ -5681,7 +5725,7 @@ def run(
                 if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "cau_registered"
                     or not safe(unity, output).is_file() or not safe(unity, output + ".meta").is_file()
                     or not current_cau_present(unity, result)):
-                    raise ValueError("Recorded output changed or missing; reconcile manually")
+                    raise ValueError("記録済みの出力が変更または欠落しています。再同期して確認してください。")
                 result_attempt = {
                     "attempt_id": str(uuid.UUID(result.get("attempt_id", ""))),
                     "selection_id": id_,
@@ -5726,9 +5770,11 @@ def run(
                             blocking.append((err_code, cond_hash, resume_cond))
                 if blocking:
                     failed = True
-                    err_code, cond_hash, resume_cond = blocking[0]
+                    err_code = blocking[0][0]
+                    resume_cond = blocking[0][2]
                     print(
-                        f"blocked: {id_} unresolved prerequisite unchanged ({err_code or 'error'}, {cond_hash[:8]}): "
+                        f"blocked: 前提条件が変わっていないため停止しています"
+                        f"（{err_code or 'error'}）: "
                         f"{resume_cond or '前提条件を解消してから同じ選択を再実行してください'}",
                         file=sys.stderr,
                         flush=True,
@@ -5752,9 +5798,9 @@ def run(
             for relative in (output, cau):
                 target = safe(unity, relative)
                 if target.exists() or Path(str(target) + ".meta").exists():
-                    raise ValueError("Existing partial output; reconcile manually, never overwrite")
+                    raise ValueError("既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。")
             if _unity_project_is_open(unity):
-                raise ValueError("Close Unity Editor first")
+                raise ValueError("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
             stage = "Unityの起動条件"
             executable = editor(unity)
             platform_support = check_platform_support(executable)
@@ -5780,6 +5826,7 @@ def run(
             needed_extra = set(required_conditional_vpm(job, combo_ctx))
             if not deployed or not needed_extra.issubset(deployed_extra):
                 stage = "VPM依存・Unity拡張の準備"
+                print("KAIHEN_PROGRESS: VPM依存・Unity拡張を準備中...", flush=True)
                 combined_extra = sorted(deployed_extra | needed_extra)
                 deploy(unity, data, extra_vpm=combined_extra or None)
                 deployed = True
@@ -5787,6 +5834,7 @@ def run(
             resolved_paths = []
             if not unity_only:
                 stage = "BOOTH資産の取り込み"
+                print("KAIHEN_PROGRESS: BOOTH資産を取り込み中...", flush=True)
                 imports = []
                 refs = [(row["avatar_product_key"], row["avatar_prefab_guid"], row.get("avatar_package"))]
                 refs.extend((item["product_key"], item["prefab_guid"], item.get("package")) for item in row["items"])
@@ -5800,7 +5848,7 @@ def run(
                         or not re.fullmatch(r"local:b[0-9]+", key)
                         or not source.startswith(key.removeprefix("local:") + "/")
                         or Path(source).is_absolute() or ".." in Path(source).parts):
-                        raise ValueError("Selected package does not belong to its product")
+                        raise ValueError("選択したパッケージが対応する商品に属していません。再同期してください。")
                     imports.append((source, guid, expected))
 
                 def snapshot_import_plan(plan_items):
@@ -5882,6 +5930,7 @@ def run(
             stage = "Unity Batchmode"
             attempt["stage"] = stage
             save(active, attempt)
+            print("KAIHEN_PROGRESS: Unity Batchmode / 4アングル試着生成中", flush=True)
             unity_targets = [
                 {"relative_path": "Assets/KaihenFactory", "is_dir": True},
                 {"relative_path": "Assets/KaihenFactory.meta", "is_dir": False},
@@ -5955,6 +6004,7 @@ def run(
                 else:
                     subprocess.run([*batch_cmd, "-quit", "-logFile", str(unity_log)],
                                    stdout=launch, stderr=subprocess.STDOUT, check=True)
+            print("KAIHEN_PROGRESS: 生成結果を確定中...", flush=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))
             mark_mutated()
@@ -6449,6 +6499,9 @@ def run_propose(booth, unity, data, db_dir, target):
 
 
 def main(argv=None):
+    unity = None
+    selection_ids = []
+    args = []
     try:
         args = list(sys.argv[1:] if argv is None else argv)
         if not args or args[-1] in ("-h", "--help"):
@@ -6528,6 +6581,8 @@ def main(argv=None):
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock"), command=raw_command):
+            if args == ["create-avatar"]:
+                print("KAIHEN_PROGRESS: 入力確認中...", flush=True)
             if len(args) == 2 and args[0] == "cancel-avatar-request":
                 cancelled = cancel_pending(unity, data, args[1])
                 if cancelled:
@@ -6583,15 +6638,15 @@ def main(argv=None):
                     def lookup_update(row):
                         target = row.get("update_from_selection_id")
                         if not isinstance(target, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", target):
-                            raise ValueError("Choose a confirmed local avatar update target")
+                            raise ValueError("更新先のローカルアバターを確認して選んでください。")
                         if target == identity(row):
-                            raise ValueError("An update cannot target itself")
+                            raise ValueError("更新先に自分自身は指定できません。")
                         targets = db.execute("""
                             select blueprint_id, pending_updates from main.mart_update_targets
                             where selection_id = ? and avatar_product_key = ?
                         """, [target, row.get("avatar_product_key")]).fetchall()
                         if len(targets) != 1 or targets[0][1] != 1:
-                            raise ValueError("Update target is unconfirmed, stale or has conflicting reservations")
+                            raise ValueError("更新先の候補が未確認か古いか、他の予約と競合しています。更新先を確認してから再実行してください。")
                         return targets[0][0]
                     def lookup_mochifitter(src_char, dst_char, profile_id=None):
                         return resolve_mochifitter_package_specs(unity, db, src_char, dst_char, profile_id)
@@ -6789,16 +6844,22 @@ def main(argv=None):
             try:
                 open_review(unity, data, selection_ids=selection_ids)
             except (OSError, ValueError, RuntimeError) as exc:
-                print("KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. " + str(exc))
+                print("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動できませんでした。Unityプロジェクトを手動で開いて確認してください。 " + str(exc))
         # Only the CLI can attest that both publications completed.
         print("KAIHEN_SYNC_COMPLETE", flush=True)
         return 0 if ok else 2
     except WriterBusy as exc:
+        if args == ["create-avatar"] and unity is not None and selection_ids is not None:
+            try:
+                record_writer_lock_events(unity, selection_ids)
+            except Exception:
+                # Contention reporting must never mask the lock exit code 75.
+                pass
         print(f"blocked: {exc}", file=sys.stderr, flush=True)
         return 75
     except Exception as exc:
         import traceback
-        print(f"stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"stopped: {exc}", file=sys.stderr)
         traceback.print_exc()
         return 1
 

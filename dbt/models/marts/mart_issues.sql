@@ -8,6 +8,8 @@ with events as (
             when nullif(trim(coalesce(error_code, '')), '') is not null then trim(error_code)
             when strpos(lower(coalesce(symptom, '')), 'missing script dependency guid') > 0 then 'missing_script_dependency_guids'
             when strpos(lower(coalesce(symptom, '')), 'missing dependency guid') > 0 then 'missing_dependency_guids'
+            when strpos(lower(coalesce(symptom, '')), 'another local writer holds the lock') > 0 then 'writer_lock_busy'
+            when strpos(lower(coalesce(symptom, '')), 'visual qa failed') > 0 then 'visual_qa_failed'
             when strpos(lower(coalesce(symptom, '')), 'close unity editor first') > 0 then 'unity_editor_open'
             when strpos(lower(coalesce(symptom, '')), 'no valid unity editor license') > 0
               or strpos(lower(coalesce(symptom, '')), 'license is not active') > 0 then 'unity_license_inactive'
@@ -84,6 +86,10 @@ select l.problem_key as issue_id, l.event_type, l.selection_id, l.stage, l.targe
             then '衣装やアバターに必要なUnityスクリプト・シェーダー (依存プログラム) が見つかりません'
         when l.canonical_code = 'missing_dependency_guids'
             then '衣装やアバターに必要な付属データ・画像 (依存アセット) が見つかりません'
+        when l.canonical_code = 'writer_lock_busy'
+            then '別の処理が実行中だったため、改変を開始できませんでした'
+        when l.canonical_code = 'visual_qa_failed'
+            then '4アングル試着の外観チェックで、マテリアル未設定・シェーダー異常などの不具合を検出しました'
         when l.canonical_code = 'unity_editor_open'
             then 'Unity Editorを閉じてから実行してください'
         when l.canonical_code = 'unity_license_inactive'

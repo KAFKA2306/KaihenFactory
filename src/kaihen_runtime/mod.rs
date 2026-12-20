@@ -8,8 +8,9 @@ pub mod unitypackage;
 
 use actions::{
     approve_visual_review, archive_stopped_requests, cancel_pending, dismiss_generated,
-    parse_create_avatar_request_args, propose_edit, recover_active_attempt,
-    resolve_cancelled_issues, run_create_avatar, run_propose, save_combination_rule,
+    parse_create_avatar_request_args, propose_edit, record_writer_lock_busy_events,
+    recover_active_attempt, resolve_cancelled_issues, run_create_avatar, run_propose,
+    save_combination_rule,
 };
 use catalog_sync::{refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
@@ -200,10 +201,20 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     let mut public_inputs: Option<PublicInputs> = None;
 
     {
-        let _lock = WriterLock::acquire(&lock_path, &raw_command).map_err(|busy| match busy {
-            Ok(wb) => Ok(wb),
-            Err(e) => Err(e),
-        })?;
+        let _lock = match WriterLock::acquire(&lock_path, &raw_command) {
+            Ok(lock) => lock,
+            Err(Ok(busy)) => {
+                if is_create {
+                    let _ = record_writer_lock_busy_events(&paths.unity, &selection_ids);
+                }
+                return Err(Ok(busy));
+            }
+            Err(Err(e)) => return Err(Err(e)),
+        };
+
+        if is_create {
+            println!("KAIHEN_PROGRESS: 入力確認中...");
+        }
 
         if args.len() == 2 && args[0] == "cancel-avatar-request" {
             let (sel_id, sel_hash, cancel_id) =
@@ -266,7 +277,10 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             ok = rec.clean_ok;
             mutated = rec.mutated;
             if rec.blocked_by_unity {
-                return Err(Err("Close Unity Editor first".into()));
+                return Err(Err(
+                    "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。"
+                        .into(),
+                ));
             }
         } else if is_create {
             if !unity_only {
@@ -334,7 +348,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
     if should_open_review_after_create(review, ok, mutated) {
         if let Err(exc) = open_review(root, &paths.unity, &data, false, &selection_ids) {
             println!(
-                "KAIHEN_REVIEW_NOTICE: Cannot open Unity for review; open the project manually. {exc}"
+                "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動できませんでした。Unityプロジェクトを手動で開いて確認してください。 {exc}"
             );
         }
     }

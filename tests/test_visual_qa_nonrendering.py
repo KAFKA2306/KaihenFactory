@@ -22,6 +22,7 @@ using KaihenFactory;
 
 public static class Program {
     public static int Main(string[] args) {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
         var inv = CultureInfo.InvariantCulture;
         if (args.Length >= 4 && args[0] == "scale") {
             var zero = KaihenVisualQa.IsEffectivelyZeroScale(
@@ -35,6 +36,27 @@ public static class Program {
                 float.Parse(args[4], inv), float.Parse(args[5], inv), float.Parse(args[6], inv),
                 float.Parse(args[7], inv), float.Parse(args[8], inv), float.Parse(args[9], inv));
             Console.WriteLine(dist.ToString("R", inv));
+            return 0;
+        }
+        if (args.Length >= 2 && args[0] == "package_hint") {
+            Console.WriteLine(KaihenVisualQa.PackageHintFromAssetPath(args[1]));
+            return 0;
+        }
+        if (args.Length >= 7 && args[0] == "format") {
+            var detail = new KaihenVisualQa.MaterialIssueDetail {
+                RendererPath = args[1],
+                MaterialNames = new[] { args[2] },
+                ShaderNames = new[] { args[3] },
+                MaterialAssetPaths = new[] { args[4] },
+                PackageHint = args[5],
+            };
+            Console.WriteLine(KaihenVisualQa.FormatMaterialIssueMessage(
+                new[] { detail }, int.Parse(args[6], inv), 0f));
+            return 0;
+        }
+        if (args.Length >= 2 && args[0] == "magenta") {
+            Console.WriteLine(KaihenVisualQa.FormatMaterialIssueMessage(
+                Array.Empty<KaihenVisualQa.MaterialIssueDetail>(), 0, float.Parse(args[1], inv)));
             return 0;
         }
         if (args.Length < 6) return 2;
@@ -224,6 +246,42 @@ class VisualQaNonRenderingMaterialTests(unittest.TestCase):
         self.assertFalse(self.is_zero_scale(1.0, -50.11, 1.0))
         self.assertFalse(self.is_zero_scale(50.11, -50.11, 50.11))
 
+    def run_harness(self, *args: str) -> str:
+        proc = subprocess.run(
+            [str(self.harness), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout.strip()
+
+    def test_material_issue_message_includes_renderer_material_shader_and_package_clues(self):
+        message = self.run_harness(
+            "format",
+            "Body/Outfit_Dress",
+            "Dress_Material",
+            "liltoon",
+            "Assets/PackageA/Materials/Dress.mat",
+            "Assets/PackageA",
+            "1",
+        )
+        self.assertIn("レンダラー「Body/Outfit_Dress」", message)
+        self.assertIn("マテリアル「Dress_Material」", message)
+        self.assertIn("シェーダー「liltoon」", message)
+        self.assertIn("参照元「Assets/PackageA/Materials/Dress.mat」", message)
+        self.assertIn("パッケージ候補「Assets/PackageA」", message)
+        self.assertIn("マテリアル設定と同梱パッケージを確認", message)
+        self.assertEqual(self.run_harness("package_hint", "Assets/PackageA/Materials/Dress.mat"), "Assets/PackageA")
+        self.assertEqual(self.run_harness("package_hint", "Packages/com.vrchat.base/Materials/X.mat"), "Packages/com.vrchat.base")
+
+    def test_magenta_only_message_uses_japanese_magenta_wording(self):
+        message = self.run_harness("magenta", "0.015")
+        self.assertIn("マゼンタ色の異常", message)
+        self.assertIn("マテリアル設定と同梱パッケージを確認", message)
+
 
 class VisualQaIntegrationContractTests(unittest.TestCase):
     def test_batch_uses_non_rendering_classifier_without_downgrading_real_errors(self):
@@ -246,6 +304,22 @@ class VisualQaIntegrationContractTests(unittest.TestCase):
         self.assertIn("if (IsHelperRenderer(r)) continue;", loop)
         self.assertIn("errorShaders.Add(rel);", loop)
         self.assertIn("ignoredNonRenderingMaterials.Add(rel);", loop)
+
+    def test_batch_collects_renderer_material_shader_and_package_clues_for_visual_qa(self):
+        batch = BATCH.read_text(encoding="utf-8")
+        self.assertIn("var materialIssueDetails = new List<KaihenVisualQa.MaterialIssueDetail>();", batch)
+        self.assertIn("RendererPath = rel,", batch)
+        self.assertIn("MaterialNames = materialNames.ToArray(),", batch)
+        self.assertIn("ShaderNames = shaderNames.ToArray(),", batch)
+        self.assertIn("MaterialAssetPaths = materialAssetPaths.ToArray(),", batch)
+        self.assertIn("PackageHint = string.Join(\" / \", packageHints.Distinct().ToArray()),", batch)
+        self.assertIn("var hint = KaihenVisualQa.PackageHintFromAssetPath(matPath);", batch)
+        self.assertIn("var hint = KaihenVisualQa.PackageHintFromAssetPath(rel);", batch)
+        self.assertIn("materialNames.Add(string.IsNullOrWhiteSpace(m.name) ? \"名称未設定\" : m.name);", batch)
+        self.assertIn("shaderNames.Add(m.shader == null ? \"シェーダーなし\" : (m.shader.name ?? \"シェーダーなし\"));", batch)
+        self.assertIn("var materialSummary = KaihenVisualQa.FormatMaterialIssueMessage(", batch)
+        self.assertIn("AddCheck(\"error_shader_or_missing_material\", \"critical\",", batch)
+        self.assertIn("materialSummary,", batch)
 
     def test_visual_qa_classifier_has_no_unity_dependency(self):
         source = SOURCE.read_text(encoding="utf-8")

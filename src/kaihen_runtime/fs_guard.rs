@@ -26,6 +26,10 @@ pub struct AppPaths {
 #[derive(Debug)]
 pub struct WriterBusy {
     pub message: String,
+    // Raw owner metadata stays available for diagnostics/tests; user-facing
+    // messages (Display) never expose pid/command/timestamp.
+    #[allow(dead_code)]
+    pub owner: Value,
 }
 
 impl std::fmt::Display for WriterBusy {
@@ -141,7 +145,7 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     };
     let clean_root = clean_lexical(root)?;
     if !path_starts_with_ci_aware(&joined, &clean_root) {
-        return Err("Path outside local root".into());
+        return Err("安全な場所の外にあるパスです".into());
     }
     // Verify canonicalized deepest existing ancestor stays inside canonicalized root.
     if let Ok(canon_root) = fs::canonicalize(&clean_root) {
@@ -149,7 +153,7 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf, String> {
             if anc.exists() {
                 let canon_anc = fs::canonicalize(anc).map_err(|e| e.to_string())?;
                 if !path_starts_with_ci_aware(&canon_anc, &canon_root) {
-                    return Err("Path outside local root".into());
+                    return Err("安全な場所の外にあるパスです".into());
                 }
                 break;
             }
@@ -157,7 +161,7 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     }
     for part in joined.ancestors() {
         if !no_links(part) {
-            return Err("Link in managed path".into());
+            return Err("管理対象のパスにリンクが含まれています".into());
         }
         if part == clean_root {
             break;
@@ -239,10 +243,10 @@ pub fn request_hash(row: &Value) -> Result<String, String> {
 }
 
 pub fn validate_uuid_str(id: &str) -> Result<String, String> {
-    let parsed = Uuid::parse_str(id).map_err(|_| "Invalid selection ID".to_owned())?;
+    let parsed = Uuid::parse_str(id).map_err(|_| "選択IDの形式が不正です".to_owned())?;
     let formatted = parsed.hyphenated().to_string();
     if formatted != id {
-        return Err("Invalid selection ID".into());
+        return Err("選択IDの形式が不正です".into());
     }
     Ok(formatted)
 }
@@ -252,20 +256,20 @@ pub fn validate_target_path(raw: Option<&str>, allow_empty: bool) -> Result<Stri
         return if allow_empty {
             Ok(String::new())
         } else {
-            Err("Modification target path must not be empty".into())
+            Err("変更対象のパスが空です".into())
         };
     };
     if s.is_empty() {
         return if allow_empty {
             Ok(String::new())
         } else {
-            Err("Modification target path must not be empty".into())
+            Err("変更対象のパスが空です".into())
         };
     }
     let normalized = s.trim().replace('\\', "/");
     let cleaned = normalized.trim_matches('/');
     if cleaned.is_empty() || cleaned.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
-        return Err(format!("Invalid modification target path: {s:?}"));
+        return Err(format!("変更対象のパスが不正です: {s:?}"));
     }
     Ok(cleaned.to_owned())
 }
@@ -305,7 +309,7 @@ pub fn validate_overrides(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 let target_raw = match obj.get("target_path") {
                     None | Some(Value::Null) => Some(""),
                     Some(Value::String(s)) => Some(s.as_str()),
-                    Some(_) => return Err("Modification target path must be a string".into()),
+                    Some(_) => return Err("変更対象のパスは文字列で指定してください".into()),
                 };
                 let target = validate_target_path(target_raw, true)?;
                 let name = obj
@@ -338,22 +342,22 @@ pub fn validate_overrides(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 let prop = match obj.get("name") {
                     None | Some(Value::Null) => "",
                     Some(Value::String(s)) => s.trim(),
-                    Some(_) => return Err("material_color name must be a string".into()),
+                    Some(_) => return Err("色変更のプロパティ名は文字列で指定してください".into()),
                 };
                 let rgba_arr = obj
                     .get("rgba")
                     .and_then(Value::as_array)
-                    .ok_or("material_color requires rgba array of 4 floats in [0, 1]")?;
+                    .ok_or("色変更には 0 から 1 の範囲の RGBA 4値を指定してください")?;
                 if rgba_arr.len() != 4 {
-                    return Err("material_color requires rgba array of 4 floats in [0, 1]".into());
+                    return Err("色変更には 0 から 1 の範囲の RGBA 4値を指定してください".into());
                 }
                 let mut rgba = Vec::with_capacity(4);
                 for c in rgba_arr {
                     let f = c
                         .as_f64()
-                        .ok_or("material_color requires rgba array of 4 floats in [0, 1]")?;
+                        .ok_or("色変更には 0 から 1 の範囲の RGBA 4値を指定してください")?;
                     if !f.is_finite() || !(0.0..=1.0).contains(&f) {
-                        return Err("material_color requires rgba array of 4 floats in [0, 1]".into());
+                        return Err("色変更には 0 から 1 の範囲の RGBA 4値を指定してください".into());
                     }
                     rgba.push(f);
                 }
@@ -366,7 +370,7 @@ pub fn validate_overrides(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                     "rgba": rgba,
                 }));
             }
-            _ => return Err(format!("Unsupported override kind: {kind:?}")),
+            _ => return Err(format!("未対応の変更種別です: {kind:?}")),
         }
     }
     Ok(out)
@@ -490,32 +494,13 @@ fn read_lock_owner(file: &mut File) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn format_writer_busy(owner: &Value, alive: Option<bool>) -> WriterBusy {
-    let mut parts = Vec::new();
-    if let Some(pid) = owner.get("pid").and_then(Value::as_u64) {
-        let state = match alive {
-            Some(true) => "running",
-            Some(false) => "not running",
-            None => "liveness unknown",
-        };
-        parts.push(format!("pid={pid} ({state})"));
+fn format_writer_busy(owner: &Value, _alive: Option<bool>) -> WriterBusy {
+    // Keep raw owner metadata (pid/command/timestamp) in .owner and writer.lock
+    // only; user-facing messages must stay concise Japanese without internal IDs.
+    WriterBusy {
+        message: "別の処理が実行中です。完了してから再試行してください。".to_owned(),
+        owner: owner.clone(),
     }
-    if let Some(cmd) = owner.get("command").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        parts.push(format!("command={cmd}"));
-    }
-    if let Some(started) = owner
-        .get("started_at_utc")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(format!("started_at_utc={started}"));
-    }
-    let message = if parts.is_empty() {
-        "another local writer holds the lock".to_owned()
-    } else {
-        format!("another local writer holds the lock ({})", parts.join(", "))
-    };
-    WriterBusy { message }
 }
 
 #[cfg(windows)]
@@ -673,11 +658,11 @@ pub fn extract_template_zip(archive_path: &Path, project_dir: &Path) -> Result<(
 pub fn initialize_unity(unity: &Path) -> Result<(), String> {
     if unity.exists() {
         if !unity.is_dir() {
-            return Err("Workspace project is not empty; preserve its contents".into());
+            return Err("作業プロジェクトに既存のファイルがあります。上書きせず保持してください".into());
         }
         let mut entries = fs::read_dir(unity).map_err(|e| e.to_string())?;
         if entries.next().is_some() {
-            return Err("Workspace project is not empty; preserve its contents".into());
+            return Err("作業プロジェクトに既存のファイルがあります。上書きせず保持してください".into());
         }
     }
     let parent = unity.parent().ok_or("Unity workspace has no parent directory")?;
@@ -708,7 +693,7 @@ pub fn initialize_unity(unity: &Path) -> Result<(), String> {
     if !project.join("ProjectSettings/ProjectVersion.txt").is_file()
         || !project.join("Packages/vpm-manifest.json").is_file()
     {
-        return Err("Downloaded template archive is incomplete".into());
+        return Err("テンプレートの取得が完了していません".into());
     }
     save_json(
         &project.join(".kaihenfactory/project.json"),
@@ -817,7 +802,7 @@ pub fn resolve_paths(root: &Path, create: bool) -> Result<AppPaths, String> {
         );
     }
     if !unity.join("Packages/vpm-manifest.json").is_file() {
-        return Err("Workspace has no VRChat VPM manifest".into());
+        return Err("作業プロジェクトに VRChat の VPM 設定ファイルがありません".into());
     }
     Ok(AppPaths {
         booth,

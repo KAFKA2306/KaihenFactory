@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 
 namespace KaihenFactory {
     // Deterministic material classification for 0-token Visual QA (Item 232).
@@ -38,6 +39,77 @@ namespace KaihenFactory {
             if (!renderableMeshRenderer) return MaterialIssueVerdict.Ok;
             if (zeroScale) return MaterialIssueVerdict.IgnoredNonRendering;
             return MaterialIssueVerdict.Critical;
+        }
+
+        public sealed class MaterialIssueDetail {
+            public string RendererPath = "";
+            public string[] MaterialNames = Array.Empty<string>();
+            public string[] ShaderNames = Array.Empty<string>();
+            public string[] MaterialAssetPaths = Array.Empty<string>();
+            public string PackageHint = "";
+        }
+
+        private static string JoinClues(string[] values, string fallback) {
+            if (values == null || values.Length == 0) return fallback;
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (var value in values) {
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                var trimmed = value.Trim();
+                if (!parts.Contains(trimmed)) parts.Add(trimmed);
+            }
+            return parts.Count == 0 ? fallback : string.Join(" / ", parts.ToArray());
+        }
+
+        public static string PackageHintFromAssetPath(string assetPath) {
+            if (string.IsNullOrWhiteSpace(assetPath)) return "";
+            var normalized = assetPath.Replace('\\', '/').Trim();
+            var parts = normalized.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && (parts[0] == "Packages" || parts[0] == "Assets")) {
+                return parts[0] + "/" + parts[1];
+            }
+            return "";
+        }
+
+        // Turn renderer/material scan details into a natural Japanese explanation
+        // that names the affected renderer, material, shader, asset path, and package hint.
+        public static string FormatMaterialIssueMessage(
+            MaterialIssueDetail[] details,
+            int criticalRendererCount,
+            float magentaRatio) {
+            var sb = new StringBuilder();
+            if (criticalRendererCount > 0) {
+                sb.Append("描画に使うマテリアルが未設定か、シェーダーが壊れています。");
+                var shown = 0;
+                if (details != null) {
+                    foreach (var detail in details) {
+                        if (detail == null) continue;
+                        if (shown >= 3) break;
+                        if (shown > 0) sb.Append(" / ");
+                        var renderer = string.IsNullOrWhiteSpace(detail.RendererPath) ? "名称不明" : detail.RendererPath.Trim();
+                        sb.Append("レンダラー「").Append(renderer).Append("」");
+                        sb.Append("のマテリアル「").Append(JoinClues(detail.MaterialNames, "未設定")).Append("」");
+                        sb.Append("・シェーダー「").Append(JoinClues(detail.ShaderNames, "未設定")).Append("」");
+                        var assetPaths = JoinClues(detail.MaterialAssetPaths, "");
+                        if (assetPaths.Length > 0) sb.Append("・参照元「").Append(assetPaths).Append("」");
+                        if (!string.IsNullOrWhiteSpace(detail.PackageHint)) {
+                            sb.Append("・パッケージ候補「").Append(detail.PackageHint.Trim()).Append("」");
+                        }
+                        shown++;
+                    }
+                }
+                if (criticalRendererCount > shown) {
+                    if (shown > 0) sb.Append(" / ");
+                    sb.Append("ほか ").Append((criticalRendererCount - shown).ToString()).Append(" 件");
+                }
+            } else if (magentaRatio > 0.002f) {
+                sb.Append("4アングル試着の描画にマゼンタ色の異常が見つかりました");
+                sb.Append("（検出率 ").Append(magentaRatio.ToString("P1")).Append("）。");
+            }
+            if (magentaRatio > 0.002f && criticalRendererCount > 0) {
+                sb.Append(" マゼンタ色の検出率は ").Append(magentaRatio.ToString("P1")).Append(" です。");
+            }
+            sb.Append("衣装またはアバター側のマテリアル設定と同梱パッケージを確認してください。");
+            return sb.ToString();
         }
 
         // Compute perspective camera distance so the full 3D AABB fits inside the

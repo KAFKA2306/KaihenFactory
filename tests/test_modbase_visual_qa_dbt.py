@@ -209,7 +209,7 @@ class ModBaseAndVisualQaPythonTests(unittest.TestCase):
             self.assertEqual(json.loads(ev_files[0].read_text())["event_type"], "visual_review_approved")
             (prev_dir / "feet.png").unlink()
             self.assertFalse(next(kaihen.current_results(unity, res_dir))["has_complete_previews"])
-            with self.assertRaisesRegex(ValueError, "previews are incomplete"):
+            with self.assertRaisesRegex(ValueError, "プレビューが揃っていません"):
                 kaihen.approve_visual_review(unity, data, sel_id)
 
 
@@ -1332,6 +1332,108 @@ class UploadResultReconciliationTests(unittest.TestCase):
             )
             cols = [c[0] for c in cur.description]
             return {row[0]: dict(zip(cols, row)) for row in cur.fetchall()}
+
+    def test_writer_lock_busy_event_marks_stopped_while_winner_completes(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            db_dir = root / "db"
+            sources = db_dir / "sources"
+            public = db_dir / "public"
+            sources.mkdir(parents=True)
+            public.mkdir(parents=True)
+
+            avatar_guid = "a" * 32
+            lock_sid = "11111111-1111-4111-8111-111111111111"
+            win_sid = "22222222-2222-4222-8222-222222222222"
+            lock_hash = "1" * 64
+            win_hash = "2" * 64
+
+            def req(sid, name, rhash):
+                return {
+                    "selection_id": sid, "origin": "manual", "decision": "accepted",
+                    "request_hash": rhash, "saved_at_ns": 1, "avatar_name": name,
+                    "compatibility_confirmed": True, "compatibility_source": "manual",
+                    "platforms": ["windows"], "supersedes_selection_id": None,
+                    "update_from_selection_id": None, "upload_mode": "new", "visibility": "private",
+                    "public_confirmed": False, "fit_mode": "native", "source_character": None,
+                    "target_character": None, "profile_id": None, "strip_base_clothing": False,
+                    "mod_base_remove_objects": [], "mod_base_keep_objects": [], "remove_objects": [],
+                    "floor_adjust_offset": None, "overrides": [], "avatar_product_key": "local:av",
+                    "avatar_prefab_guid": avatar_guid,
+                    "avatar_package": {"source": "av.unitypackage", "sha256": "a" * 64},
+                    "items": [], "proposal_key": None, "proposal_score": None,
+                    "proposal_budget_jpy": None, "extra_cost_jpy": None, "conversion_required": False,
+                    "actionable_now": True, "external_product_id": None, "external_booth_url": None,
+                    "external_thumbnail_url": None, "caveats": [], "proposal_reason": None,
+                    "condition_hash": None,
+                }
+
+            out_guid = "3" * 32
+            prefab_sha = "4" * 64
+            result = {
+                "selection_id": win_sid, "request_hash": win_hash, "state": "cau_registered",
+                "attempt_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "output_prefab_guid": out_guid,
+                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{win_sid}.asset",
+                "current_prefab_sha256": prefab_sha, "current_cau_present": True,
+                "fit_mode": "native", "source_character": None, "target_character": None,
+                "profile_id": None, "mochifitter_stage1_config": None,
+                "mochifitter_stage2_config": None, "converted_outfit_prefab_paths": [],
+                "converted_outfit_prefab_guids": [], "requested_visibility": "private",
+                "visibility_note": "private", "scale_compensation": None,
+                "retarget_max_pos_delta": None, "retarget_max_rot_delta": None,
+                "sdk_autofix_applied": False, "preview_status": "rendered", "preview_reason": None,
+                "preview_paths": [f"sources/previews/variants/{win_sid}/{angle}.png" for angle in ("front", "diagonal", "back", "feet")],
+                "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok",
+                "visual_qa_checks": [], "mod_base_applied_removals": [], "mod_base_remaining_active": [],
+                "combination_rule_hits": [], "auto_combination_adjustments": [],
+                "validation_warnings": [], "validation_errors": [],
+            }
+            event = {
+                "event_id": "evt-lock", "event_type": "error",
+                "attempt_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "selection_id": lock_sid,
+                "stage": "入力確認", "symptom": "別の処理が実行中のため、改変を開始できませんでした。",
+                "occurred_at": "2026-12-01T02:00:00Z", "request_hash": lock_hash,
+                "output_prefab_guid": None, "prefab_sha256": None, "upload_setting_id": None,
+                "platform": None, "upload_result": None, "blueprint_id": None, "source": "writer_lock",
+                "occurred_at_epoch_ms": 1764554400000, "error_code": "writer_lock_busy",
+                "missing_guids": [], "script_guids": [], "target_guid": None, "issue_id": None,
+                "occurrence_event_id": None, "cause": None, "resolution": None, "evidence": None,
+                "resolution_result": None,
+                "resume_condition": "実行中の処理が完了してから「保存済みを実行」で再開してください。",
+                "condition_hash": None, "referenced_by": [], "missing_prerequisites": [],
+                "dependency_hashes": [],
+            }
+            payloads = {
+                "products": [], "requests": [req(lock_sid, "Locked", lock_hash), req(win_sid, "Winner", win_hash)],
+                "results": [result], "events": [event], "assets": [], "combination_rules": [],
+                "free_candidates": [], "local_mochifitter_configs": [], "mod_base_overrides": [],
+                "mochifitter_profiles": [], "prefab_inspections": [], "public_knowledge": [],
+            }
+            for name, rows in payloads.items():
+                (sources / f"{name}.ndjson").write_text(
+                    "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + ("\n" if rows else ""),
+                    encoding="utf-8",
+                )
+            self._run_dbt(db_dir, public)
+
+            import duckdb
+            with duckdb.connect(str(db_dir / "kaihen.duckdb")) as con:
+                uploads = dict(con.execute(
+                    "select selection_id, state from main.mart_uploads where selection_id in (?, ?)",
+                    [lock_sid, win_sid],
+                ).fetchall())
+                issue = con.execute(
+                    "select event_type, error_code, symptom_summary, condition_hash from main.mart_issues where selection_id = ?",
+                    [lock_sid],
+                ).fetchone()
+            self.assertEqual(uploads[lock_sid], "stopped")
+            self.assertEqual(uploads[win_sid], "cau_registered")
+            self.assertIsNotNone(issue)
+            self.assertEqual(issue[0], "error")
+            self.assertEqual(issue[1], "writer_lock_busy")
+            self.assertIn("別の処理が実行中", issue[2])
+            self.assertIsNone(issue[3])
 
     def test_upload_reconciliation_is_order_independent_idempotent_and_relinks_late_events(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

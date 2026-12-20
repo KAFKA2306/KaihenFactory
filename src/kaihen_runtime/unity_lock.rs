@@ -377,7 +377,7 @@ pub fn unity_project_is_open(unity: &Path) -> bool {
 
 pub fn ensure_unity_project_closed(unity: &Path) -> Result<(), String> {
     if unity_project_is_open(unity) {
-        Err("Close Unity Editor first".into())
+        Err("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。".into())
     } else {
         Ok(())
     }
@@ -503,13 +503,13 @@ mod tests {
         {
             assert_eq!(
                 ensure_unity_project_closed(tmp.path()).unwrap_err(),
-                "Close Unity Editor first"
+                "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。"
             );
         }
         let _held = File::create(&lock).unwrap();
         assert_eq!(
             ensure_unity_project_closed(tmp.path()).unwrap_err(),
-            "Close Unity Editor first"
+            "Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。"
         );
     }
 }
