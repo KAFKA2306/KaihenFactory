@@ -951,6 +951,12 @@ fn humanize_user_message(raw: &str) -> String {
     if low.contains("missing unity build support") || trimmed.contains("Build Support が未導入") {
         return "必要なプラットフォームのUnity Build Supportが未導入です。Unity Hubから追加してから再試行してください。".to_owned();
     }
+    if let Some(pos) = trimmed.find("依存アセットの候補が複数あり") {
+        return trimmed[pos..].to_owned();
+    }
+    if low.contains("conflicting dependency candidates") {
+        return "依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。".to_owned();
+    }
     if low.contains("missing dependency guid")
         || low.contains("missing script dependency guid")
         || low.contains("missing non-script dependency")
@@ -10546,6 +10552,82 @@ mod tests {
     }
 
     #[test]
+    fn current_events_preserves_upload_confirmations_across_control_manifest_rewrites() {
+        let unity = tempfile::tempdir().unwrap();
+        let root = unity.path();
+        let sel_id = "11111111-1111-4111-8111-111111111111";
+        let setting = format!("Assets/Uploader/KaihenFactory/{sel_id}.asset");
+        let prefab_meta = format!("Assets/KaihenFactory/Prefabs/{sel_id}.prefab.meta");
+        let files = [
+            prefab_meta.clone(),
+            setting.clone(),
+            format!("{setting}.meta"),
+            "Assets/Shared/Tex.png".to_owned(),
+            "Packages/manifest.json".to_owned(),
+            "Packages/packages-lock.json".to_owned(),
+            "Packages/vpm-manifest.json".to_owned(),
+            "ProjectSettings/ProjectVersion.txt".to_owned(),
+        ];
+        for (index, relative) in files.iter().enumerate() {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("initial-{index}-{relative}")).unwrap();
+        }
+        let mut dependencies: Vec<Value> = files
+            .iter()
+            .map(|relative| {
+                json!({
+                    "path": relative,
+                    "sha256": crate::kaihen_runtime::fs_guard::hash_file_hex(&root.join(relative)).unwrap(),
+                })
+            })
+            .collect();
+        dependencies.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+        let events = root.join(".kaihenfactory/events");
+        fs::create_dir_all(&events).unwrap();
+        fs::write(
+            events.join("upload.json"),
+            json!({
+                "event_id": "upload-1",
+                "event_type": "upload",
+                "selection_id": sel_id,
+                "upload_setting_id": setting,
+                "upload_result": "success",
+                "platform": "windows",
+                "blueprint_id": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "dependencies": dependencies,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let rows = crate::kaihen_runtime::catalog_sync::current_events(root, &events).unwrap();
+        let hashes = rows[0]["dependency_hashes"].as_array().unwrap();
+        // The three mutable package-manager manifests stay required in the snapshot but are not compared.
+        assert_eq!(hashes.len(), files.len() - 3);
+        assert!(hashes.iter().all(|pair| pair["expected"] == pair["actual"]));
+
+        // Relocating/restoring a workspace can rewrite these manifests without touching package assets.
+        for relative in [
+            "Packages/manifest.json",
+            "Packages/packages-lock.json",
+            "Packages/vpm-manifest.json",
+        ] {
+            fs::write(root.join(relative), format!("rewritten-{relative}")).unwrap();
+        }
+        let rows = crate::kaihen_runtime::catalog_sync::current_events(root, &events).unwrap();
+        let hashes = rows[0]["dependency_hashes"].as_array().unwrap();
+        assert_eq!(hashes.len(), files.len() - 3);
+        assert!(hashes.iter().all(|pair| pair["expected"] == pair["actual"]));
+
+        // A real dependency content change still invalidates the confirmation.
+        fs::write(root.join("Assets/Shared/Tex.png"), b"changed").unwrap();
+        let rows = crate::kaihen_runtime::catalog_sync::current_events(root, &events).unwrap();
+        let hashes = rows[0]["dependency_hashes"].as_array().unwrap();
+        assert!(hashes.iter().any(|pair| pair["expected"] != pair["actual"]));
+    }
+
+    #[test]
     fn gallery_upload_labels_use_rule_based_display_name_and_confirmation_state() {
         let confirmed = json!({
             "selection_id": "11111111-1111-4111-8111-111111111111",
@@ -12034,6 +12116,13 @@ mod tests {
         assert!(!with_ids.contains("avtr_"));
         assert!(!with_ids.contains("11111111-2222"));
 
+        let conflict = humanize_user_message(
+            "stopped: 11111111-1111-4111-8111-111111111111 依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました（候補: b12345/a.unitypackage、b12345/b.unitypackage）。このままでは衣装の依存関係を確定できないため改変を開始できません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
+        );
+        assert!(conflict.starts_with("依存アセットの候補が複数あり"));
+        assert!(!conflict.contains("11111111-2222"));
+        assert!(conflict.contains("b12345/a.unitypackage"));
+        assert!(conflict.contains("再同期してください"));
         let cli_stripped = humanize_user_message("check-setup --fix を実行するか mise run open-app");
         assert!(!cli_stripped.contains("check-setup --fix"));
         assert!(!cli_stripped.contains("mise run"));

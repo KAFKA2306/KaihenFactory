@@ -615,6 +615,110 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_dependency_candidates_stop_concise_and_deterministically() {
+        let prefab_guid = "b".repeat(32);
+        let shared_guid = "a".repeat(32);
+        let prefab_yaml = format!(
+            "%YAML 1.1\nGameObject:\n  m_Material: {{fileID: 2100000, guid: {shared_guid}, type: 2}}\n"
+        );
+        let prefab_meta = format!("fileFormatVersion: 2\nguid: {prefab_guid}\nPrefabImporter:\n");
+        let shared_meta = format!(
+            "fileFormatVersion: 2\nguid: {shared_guid}\nNativeFormatImporter:\n"
+        );
+        let run = |reverse: bool| -> (String, Value) {
+            let tmp = tempfile::tempdir().unwrap();
+            let booth = tmp.path().join("booth");
+            let unity = tmp.path().join("unity");
+            let data = unity.join("Library/KaihenFactory");
+            fs::create_dir_all(unity.join("Assets")).unwrap();
+            fs::create_dir_all(unity.join("Packages")).unwrap();
+            fs::create_dir_all(&data).unwrap();
+            let product = booth.join("b12345");
+            let selected = product.join("selestia.unitypackage");
+            build_synthetic_unitypackage(
+                &selected,
+                &[(
+                    &prefab_guid,
+                    "Assets/Selestia/Avatar.prefab",
+                    prefab_yaml.as_bytes(),
+                    prefab_meta.as_bytes(),
+                )],
+            );
+            let mut candidates = vec![
+                (
+                    "crimson_a.unitypackage",
+                    b"%YAML 1.1\nMaterial:\n  m_Name: A\n".to_vec(),
+                ),
+                (
+                    "crimson_b.unitypackage",
+                    b"%YAML 1.1\nMaterial:\n  m_Name: B\n".to_vec(),
+                ),
+            ];
+            if reverse {
+                candidates.reverse();
+            }
+            let mut lookup_rows = Vec::new();
+            for (name, asset) in &candidates {
+                let package = product.join(name);
+                build_synthetic_unitypackage(
+                    &package,
+                    &[(
+                        &shared_guid,
+                        "Assets/Shared/Material.mat",
+                        asset.as_slice(),
+                        shared_meta.as_bytes(),
+                    )],
+                );
+                lookup_rows.push((format!("b12345/{name}"), hash_file_hex(&package).unwrap()));
+            }
+            let selected_sha = hash_file_hex(&selected).unwrap();
+            let lookup = |guid: &str| -> Result<Vec<(String, String)>, String> {
+                Ok(if guid == shared_guid { lookup_rows.clone() } else { Vec::new() })
+            };
+            let no_prov = |_g: &str, _p: &str| Ok(None);
+            let mut on_plan = |_items: &[PlannedWrite]| Ok(());
+            let err = import_prefabs(
+                &booth,
+                &unity,
+                &data,
+                &[("b12345/selestia.unitypackage".into(), prefab_guid.clone(), selected_sha)],
+                &lookup,
+                &mut on_plan,
+                &no_prov,
+                None,
+            )
+            .unwrap_err();
+            assert!(!unity.join("Assets/Shared/Material.mat").exists());
+            match err {
+                PackageImportError::Import(info) => {
+                    assert_eq!(info.error_code, "conflicting_dependency_candidates");
+                    assert!(info.message.contains("依存アセットの候補が複数あり"), "{}", info.message);
+                    assert!(info.message.contains("内容が異なるため上書きせず停止しました"), "{}", info.message);
+                    assert!(info.message.contains("crimson_a.unitypackage"), "{}", info.message);
+                    assert!(info.message.contains("crimson_b.unitypackage"), "{}", info.message);
+                    assert!(info.message.contains("改変を開始できません"), "{}", info.message);
+                    assert!(info.message.contains("再同期してください"), "{}", info.message);
+                    assert!(info.message.chars().count() < 500, "{}", info.message);
+                    (info.message, info.details)
+                }
+                other => panic!("Expected ImportErrorInfo, got {other:?}"),
+            }
+        };
+        let forward = run(false);
+        let reversed = run(true);
+        assert_eq!(forward.0, reversed.0);
+        assert_eq!(forward.1, reversed.1);
+        let candidates = forward.1["candidates_by_guid"][shared_guid.as_str()]
+            .as_array()
+            .unwrap();
+        let sources: Vec<&str> = candidates
+            .iter()
+            .map(|c| c["source"].as_str().unwrap())
+            .collect();
+        assert_eq!(sources, vec!["b12345/crimson_a.unitypackage", "b12345/crimson_b.unitypackage"]);
+    }
+
+    #[test]
     fn actions_combination_rules_and_checkpoint_user_modified() {
         let row = json!({
             "selection_id": "11111111-1111-1111-1111-111111111111",

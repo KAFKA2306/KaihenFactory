@@ -808,6 +808,36 @@ def _open_selected_packages(booth, stack, package_specs, scratch_dir):
     return archives, entries, archive_paths, entry_sources, mochifitter_sources
 
 
+def _sorted_candidates(candidates):
+    return sorted(
+        candidates,
+        key=lambda candidate: (
+            candidate.get("source", ""),
+            candidate.get("sha256", ""),
+            candidate.get("path", ""),
+        ),
+    )
+
+
+def _conflict_candidate_names(candidates):
+    return "、".join(sorted({candidate["source"] for candidate in candidates}))
+
+
+def _conflicting_candidates_message(candidates_by_guid):
+    candidates = [candidate for group in candidates_by_guid.values() for candidate in group]
+    names = _conflict_candidate_names(candidates)
+    if len(candidates_by_guid) > 1:
+        detail = f"対象GUID {len(candidates_by_guid)}件、候補: {names}"
+    else:
+        detail = f"候補: {names}"
+    return (
+        "依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました"
+        f"（{detail}）。"
+        "このままでは衣装の依存関係を確定できないため改変を開始できません。"
+        "対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。"
+    )
+
+
 def _make_dependency_resolver(
     booth, stack, archives, entries, archive_paths, entry_sources, mochifitter_sources, lookup_dependencies, scratch_dir
 ):
@@ -817,7 +847,7 @@ def _make_dependency_resolver(
     def resolve_missing(guid):
         if lookup_dependencies is None:
             return False
-        rows = lookup_dependencies(guid)
+        rows = sorted(lookup_dependencies(guid), key=lambda row: (row[0], row[1]))
         preferred = [row for row in rows if row[0].split("/", 1)[0] in product_roots]
         rows = preferred or rows
         matches = []
@@ -846,26 +876,24 @@ def _make_dependency_resolver(
             other_path, other_meta, other_asset = other
             if (other_path != path or other_meta != meta
                     or member_hash(other_tf, other_asset) != member_hash(tf, asset)):
-                candidates = [
+                candidates = _sorted_candidates([
                     {
                         "source": cand_pkg.relative_to(booth).as_posix(),
                         "sha256": cand_exp,
                         "path": cand_item[0],
                     }
                     for cand_item, _, _, _, cand_pkg, cand_exp in matches
-                ]
-                candidate_summary = ", ".join(
-                    f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in candidates
-                )
+                ])
+                candidate_names = _conflict_candidate_names(candidates)
                 raise ConflictingDependencyCandidates(
-                    f"Conflicting dependency candidates for GUID: {guid} ({candidate_summary})",
+                    _conflicting_candidates_message({guid: candidates}),
                     error_code="conflicting_dependency_candidates",
                     target_guid=guid,
                     missing_guids=[guid],
                     missing_prerequisites=[{
                         "kind": "conflicting_dependency_candidates",
                         "target": guid,
-                        "summary": f"GUID {guid} に内容の異なる依存パッケージ候補が {len(candidates)}件あります: {candidate_summary}",
+                        "summary": f"GUID {guid} の依存候補が内容不一致: {candidate_names}",
                         "referrers": [],
                     }],
                     resume_condition=f"依存GUID {guid} の候補パッケージが複数あり内容が一致しません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
@@ -1111,29 +1139,24 @@ def import_archives(
         if conflict_errors:
             conflict_guids = sorted(conflict_errors)
             candidates_by_guid = {
-                g: conflict_errors[g].details.get("candidates", [])
+                g: _sorted_candidates(conflict_errors[g].details.get("candidates", []))
                 for g in conflict_guids
             }
             conflict_refs = {
                 g: sorted(referenced_by.get(g, ())) for g in conflict_guids
             }
             prerequisites = []
-            parts = []
             for g in conflict_guids:
                 cands = candidates_by_guid[g]
-                cand_text = ", ".join(
-                    f"{c['source']} ({c['sha256'][:12]}) -> {c['path']}" for c in cands
-                )
                 refs = conflict_refs[g]
-                parts.append(f"{g} ({cand_text}) <- {', '.join(refs) or 'selected'}")
                 prerequisites.append({
                     "kind": "conflicting_dependency_candidates",
                     "target": g,
-                    "summary": f"GUID {g} に異なる候補が {len(cands)}件あります: {cand_text}",
+                    "summary": f"GUID {g} の依存候補が内容不一致: {_conflict_candidate_names(cands)}",
                     "referrers": refs,
                 })
             raise ConflictingDependencyCandidates(
-                "Conflicting dependency candidates for GUID: " + "; ".join(parts),
+                _conflicting_candidates_message(candidates_by_guid),
                 error_code="conflicting_dependency_candidates",
                 target_guid=conflict_guids[0] if len(conflict_guids) == 1 else None,
                 missing_guids=conflict_guids,

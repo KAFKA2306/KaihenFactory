@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src" / "kaihenfactory"))
 
 from unitypackage import (
+    ConflictingDependencyCandidates,
     MissingDependencies,
     classify_missing_dependencies,
     import_prefabs,
@@ -32,6 +33,102 @@ def _write_unitypackage(path, assets):
                 info = tarfile.TarInfo(f"{guid}/{suffix}")
                 info.size = len(payload)
                 tf.addfile(info, io.BytesIO(payload))
+
+
+class ConflictingDependencyCandidateTests(unittest.TestCase):
+    def _fixture(self, root, reverse_lookup=False):
+        booth = root / "booth"
+        unity = root / "unity"
+        data = root / "data"
+        (unity / "Assets").mkdir(parents=True)
+        (unity / "Packages").mkdir(parents=True)
+        data.mkdir()
+        product = booth / "b12345"
+        product.mkdir(parents=True)
+
+        prefab_guid = "b" * 32
+        shared_guid = "a" * 32
+        prefab = (
+            "%YAML 1.1\nGameObject:\n  m_Material: {fileID: 2100000, guid: "
+            + shared_guid
+            + ", type: 2}\n"
+        ).encode()
+        selected = product / "selestia.unitypackage"
+        _write_unitypackage(selected, [
+            (prefab_guid, "Assets/Selestia/Avatar.prefab",
+             f"fileFormatVersion: 2\nguid: {prefab_guid}\nPrefabImporter:\n".encode(),
+             prefab),
+        ])
+        selected_sha = hashlib.sha256(selected.read_bytes()).hexdigest()
+
+        def candidate(name, asset_bytes):
+            package = product / name
+            _write_unitypackage(package, [
+                (shared_guid, "Assets/Shared/Material.mat",
+                 f"fileFormatVersion: 2\nguid: {shared_guid}\nNativeFormatImporter:\n".encode(),
+                 asset_bytes),
+            ])
+            return f"b12345/{name}", hashlib.sha256(package.read_bytes()).hexdigest()
+
+        rows = [
+            candidate("crimson_a.unitypackage", b"%YAML 1.1\nMaterial:\n  m_Name: A\n"),
+            candidate("crimson_b.unitypackage", b"%YAML 1.1\nMaterial:\n  m_Name: B\n"),
+        ]
+        if reverse_lookup:
+            rows.reverse()
+        lookup = lambda guid: rows if guid == shared_guid else []
+        return booth, unity, data, selected_sha, prefab_guid, shared_guid, lookup
+
+    def test_conflicting_dependency_candidates_stop_concise_and_detect_reverse_order_identically(self):
+        results = []
+        for reverse_lookup in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                booth, unity, data, selected_sha, prefab_guid, shared_guid, lookup = self._fixture(
+                    root, reverse_lookup=reverse_lookup
+                )
+                with self.assertRaises(ConflictingDependencyCandidates) as ctx:
+                    import_prefabs(
+                        booth, unity, data,
+                        [("b12345/selestia.unitypackage", prefab_guid, selected_sha)],
+                        lookup_dependencies=lookup,
+                    )
+                exc = ctx.exception
+                self.assertFalse((unity / "Assets/Shared/Material.mat").exists())
+                self.assertEqual(exc.error_code, "conflicting_dependency_candidates")
+                self.assertIn("依存アセットの候補が複数あり", str(exc))
+                self.assertIn("内容が異なるため上書きせず停止しました", str(exc))
+                self.assertIn("crimson_a.unitypackage", str(exc))
+                self.assertIn("crimson_b.unitypackage", str(exc))
+                self.assertIn("改変を開始できません", str(exc))
+                self.assertIn("再同期してください", str(exc))
+                self.assertLess(len(str(exc)), 400)
+                candidates = exc.details["candidates_by_guid"][shared_guid]
+                self.assertEqual(
+                    [c["source"] for c in candidates],
+                    ["b12345/crimson_a.unitypackage", "b12345/crimson_b.unitypackage"],
+                )
+                self.assertEqual(
+                    candidates,
+                    sorted(
+                        candidates,
+                        key=lambda c: (c["source"], c["sha256"], c["path"]),
+                    ),
+                )
+                # Package sha256 includes the gzip header timestamp and differs per temporary fixture.
+                normalized = {
+                    guid: [(c["source"], c["path"]) for c in items]
+                    for guid, items in exc.details["candidates_by_guid"].items()
+                }
+                results.append((str(exc), normalized))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(
+            results[0][1][shared_guid],
+            [
+                ("b12345/crimson_a.unitypackage", "Assets/Shared/Material.mat"),
+                ("b12345/crimson_b.unitypackage", "Assets/Shared/Material.mat"),
+            ],
+        )
 
 
 class MissingDependencyClassificationTests(unittest.TestCase):

@@ -18,6 +18,23 @@ import unitypackage  # noqa: E402
 
 
 class LifecycleHygieneTests(unittest.TestCase):
+    def test_light_limit_changer_upstream_crash_doc_is_linked_from_support(self):
+        doc = ROOT / "docs" / "light-limit-changer-batchmode-crash.md"
+        support = (ROOT / "SUPPORT.md").read_text(encoding="utf-8")
+        self.assertTrue(doc.is_file())
+        self.assertIn("docs/light-limit-changer-batchmode-crash.md", support)
+        text = doc.read_text(encoding="utf-8")
+        for expected in (
+            "io.github.azukimochi.light-limit-changer",
+            "1.14.4",
+            "99d564dc03bc7412064a94708ee8e008d1f764d5ec62ba2e40eeeb9b7b4ac9b0",
+            "Editor/Utils.cs:13",
+            "EditorStyles.foldout",
+            "UUM-3423",
+            "上流への引き継ぎ",
+        ):
+            self.assertIn(expected, text)
+
     def test_invalid_create_selection_is_rejected_before_lock_refresh_or_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
