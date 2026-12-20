@@ -1905,7 +1905,11 @@ class ProposalActionableFormulaTests(unittest.TestCase):
             booth = root / "booth"
             booth.mkdir()
             (root / "config.json").write_text(
-                json.dumps({"paths": {"BOOTH_ROOT": str(booth)}}), encoding="utf-8"
+                json.dumps({
+                    "paths": {"BOOTH_ROOT": str(booth)},
+                    "booth_library_db": str(root / "missing-booth-metadata.db"),
+                }),
+                encoding="utf-8",
             )
             with mock.patch.object(kaihen, "ROOT", root):
                 self.assertFalse(kaihen.mochifitter_package_downloaded(None))
