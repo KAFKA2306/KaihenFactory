@@ -379,16 +379,76 @@ AnimatorStateTransition:
   m_Name:
   m_Conditions:
   - m_ConditionMode: 1
-    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_LEFT
+    m_ConditionEvent: CN_EMOTE_SELECT_ONLY_LEFT
     m_EventTreshold: 0
   - m_ConditionMode: 2
-    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_RIGHT
+    m_ConditionEvent: CN_EMOTE_SELECT_ONLY_RIGHT
     m_EventTreshold: 0
   - m_ConditionMode: 3
-    m_ConditionEvent: EN_EMOTE_SELECT_ONLY_PRIORITY_RIGHT
+    m_ConditionEvent: CN_EMOTE_SELECT_PRIORITY_RIGHT
     m_EventTreshold: 0
 """
         path.write_text(text, encoding="utf-8", newline="\n")
+    elif name == "fx_condition_params_defined":
+        path = root / FX
+        text = path.read_text(encoding="utf-8")
+        added = "".join(
+            "  - m_Name: " + param + "\n"
+            "    m_Type: 4\n"
+            "    m_DefaultFloat: 0\n"
+            "    m_DefaultInt: 0\n"
+            "    m_DefaultBool: 0\n"
+            "    m_Controller: {fileID: 9100000}\n"
+            for param in (
+                "CN_EMOTE_SELECT_ONLY_LEFT",
+                "CN_EMOTE_SELECT_ONLY_RIGHT",
+                "CN_EMOTE_SELECT_PRIORITY_RIGHT",
+            )
+        )
+        marker = "  m_AnimatorLayers:"
+        if marker not in text:
+            raise AssertionError("fixture FX controller is missing m_AnimatorLayers")
+        path.write_text(text.replace(marker, added + marker, 1), encoding="utf-8", newline="\n")
+        mutate(root, "fx_undefined_condition_params")
+    elif name == "auto_generated_neutral_only":
+        _patch(
+            root,
+            PROJECT,
+            "  Types:\n"
+            "  - 0\n"
+            "  - 0\n"
+            "  Ids:\n"
+            "  - mode-1\n"
+            "  - mode-2\n"
+            "  Modes:\n"
+            "  - {fileID: 1001}\n"
+            "  - {fileID: 1002}",
+            "  Types:\n"
+            "  - 0\n"
+            "  Ids:\n"
+            "  - mode-1\n"
+            "  Modes:\n"
+            "  - {fileID: 1001}",
+        )
+        _patch(
+            root,
+            PROJECT,
+            "  ChangeDefaultFace: 0\n"
+            "  DisplayName: friendly smile\n"
+            "  UseAnimationNameAsDisplayName: 0\n"
+            "  BlinkEnabled: 1\n"
+            "  Animation: {fileID: 0}\n"
+            "  Branches:\n"
+            "  - {fileID: 2001}",
+            "  ChangeDefaultFace: 1\n"
+            "  DisplayName: Neutral\n"
+            "  UseAnimationNameAsDisplayName: 0\n"
+            "  BlinkEnabled: 1\n"
+            "  Animation: {fileID: 0}\n"
+            "  Branches: []",
+        )
+        _patch(root, EXMENU, "  - name: friendly smile", "  - name: Neutral")
+        mutate(root, "fx_condition_params_defined")
     else:
         raise AssertionError(f"unknown mutation {name}")
 
@@ -660,8 +720,35 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
         self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=0 -> OK", output)
         self.assertEqual(fails, [])
         self.assertIn("[WARN] fx.condition_params:", output)
-        for param in ("EN_EMOTE_SELECT_ONLY_LEFT", "EN_EMOTE_SELECT_ONLY_RIGHT", "EN_EMOTE_SELECT_ONLY_PRIORITY_RIGHT"):
+        for param in ("CN_EMOTE_SELECT_ONLY_LEFT", "CN_EMOTE_SELECT_ONLY_RIGHT", "CN_EMOTE_SELECT_PRIORITY_RIGHT"):
             self.assertIn(param, output)
+
+    def test_integration_mode_accepts_restored_fx_condition_params(self):
+        project = self.make_case(
+            "integration-fx-condition-params-defined",
+            ("fx_condition_params_defined", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=2 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertNotIn("[WARN] fx.condition_params:", output)
+
+    def test_integration_mode_accepts_generated_neutral_only_menu_without_fx_warning(self):
+        project = self.make_case(
+            "integration-auto-generated-neutral-only",
+            ("auto_generated_neutral_only", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(
+            project, *INTEGRATION,
+            "--expect-expression", "Neutral",
+            "--require-registered",
+        )
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(fails, [])
+        self.assertNotIn("[WARN] fx.condition_params:", output)
+        self.assertIn("default-face mode", output)
+        self.assertIn("all 1 Registered mode display names appear in ExpressionsMenu controls", output)
 
     def test_duplicate_launcher_blocks(self):
         self.assert_case("duplicate_launcher", [], 1,
@@ -855,7 +942,56 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         self.assertIn("--validate-target-avatar-path", checker)
         self.assertIn("--distinguish-default-shell", checker)
         self.assertIn("Item 241 (BUG10)", checker)
+        self.assertIn("TemplateFxGenerator.RemoveParameters()", checker)
         self.assertIn("report.Warn(\"fx.condition_params\"", checker)
+
+    def test_batch_auto_faceemo_registers_neutral_and_restores_fx_condition_params(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
+        preserve_idx = batch.index("static FaceEmoSetupResult PreserveExistingFaceEmoSetup")
+        ensure_idx = batch.index("static FaceEmoSetupResult EnsureFaceEmoSetup")
+        preserve_block = batch[preserve_idx:ensure_idx]
+        auto_block = batch[ensure_idx:]
+        self.assertIn('const string FaceEmoNeutralModeDisplayName = "Neutral";', batch)
+        self.assertIn("var neutralModeId = menu.AddMode(Suzuryg.FaceEmo.Domain.Menu.RegisteredId);", auto_block)
+        self.assertIn("changeDefaultFace: true,", auto_block)
+        self.assertIn("displayName: FaceEmoNeutralModeDisplayName,", auto_block)
+        self.assertIn("useAnimationNameAsDisplayName: false);", auto_block)
+        self.assertIn(
+            'menuRepository.Save(string.Empty, menu, "KaihenFactory initial Neutral expression");',
+            auto_block,
+        )
+        self.assertIn("var menuAsset = menuComponent.SerializableMenu;", auto_block)
+        self.assertIn('AddFaceEmoSubAsset(menuAsset, project, "SerializableMenu");', auto_block)
+        self.assertIn("menuAsset.Save(menu, isAsset: true);", auto_block)
+        self.assertIn("EnsureFaceEmoGeneratedNeutralMenu(rootObject);", auto_block)
+        self.assertIn("EnsureFaceEmoGeneratedFxParameters(rootObject);", auto_block)
+        self.assertIn('parameterName, "SYNC_EM_EMOTE"', batch)
+        self.assertIn("nameProperty.stringValue = FaceEmoNeutralModeDisplayName;", batch)
+        self.assertIn("controller.AddParameter(new AnimatorControllerParameter", batch)
+        self.assertIn("type = AnimatorControllerParameterType.Bool,", batch)
+        self.assertIn("defaultBool = false,", batch)
+        for param in (
+            "CN_EMOTE_SELECT_PRIORITY_RIGHT",
+            "CN_EMOTE_SELECT_ONLY_LEFT",
+            "CN_EMOTE_SELECT_ONLY_RIGHT",
+        ):
+            self.assertIn('"' + param + '"', batch)
+            self.assertIn(param, checker)
+            self.assertNotIn(param, preserve_block)
+        # Existing user Face Emo setups must never receive auto-registration or
+        # generated-artifact rewrites.
+        self.assertNotIn("menu.AddMode", preserve_block)
+        self.assertNotIn("menuRepository.Save", preserve_block)
+        self.assertNotIn("EnsureFaceEmoGeneratedNeutralMenu", preserve_block)
+        self.assertNotIn("EnsureFaceEmoGeneratedFxParameters", preserve_block)
+        generate_idx = auto_block.index("installer.Container.Resolve<IFxGenerator>().Generate(menu, new HashSet<string>())")
+        neutral_idx = auto_block.index("EnsureFaceEmoGeneratedNeutralMenu(rootObject);")
+        fx_idx = auto_block.index("EnsureFaceEmoGeneratedFxParameters(rootObject);")
+        save_idx = auto_block.index("AssetDatabase.SaveAssets();", fx_idx)
+        self.assertLess(generate_idx, neutral_idx)
+        self.assertLess(neutral_idx, fx_idx)
+        self.assertLess(fx_idx, save_idx)
 
     def test_python_and_rust_classify_faceemo_precheck_failure(self):
         checks = [{
