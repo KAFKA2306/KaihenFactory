@@ -1128,6 +1128,86 @@ namespace KaihenFactory {
             AssetDatabase.AddObjectToAsset(asset, container);
         }
 
+        static int EnsureFaceEmoGeneratedNeutralMenuRecursive(UnityEngine.Object menuObject, HashSet<int> visited) {
+            if (menuObject == null) return 0;
+            if (!visited.Add(menuObject.GetInstanceID())) return 0;
+            var serialized = new SerializedObject(menuObject);
+            var controls = serialized.FindProperty("controls");
+            if (controls == null || !controls.isArray) return 0;
+            var matched = 0;
+            var changed = false;
+            var subMenus = new List<UnityEngine.Object>();
+            for (var i = 0; i < controls.arraySize; i++) {
+                var control = controls.GetArrayElementAtIndex(i);
+                var parameter = control.FindPropertyRelative("parameter");
+                var parameterNameProperty = parameter == null ? null : parameter.FindPropertyRelative("name");
+                var parameterName = parameterNameProperty == null ? null : parameterNameProperty.stringValue;
+                var value = control.FindPropertyRelative("value");
+                if (string.Equals(parameterName, "SYNC_EM_EMOTE", StringComparison.Ordinal) &&
+                    value != null && Mathf.Approximately(value.floatValue, 0f)) {
+                    matched++;
+                    var nameProperty = control.FindPropertyRelative("name");
+                    if (nameProperty == null)
+                        throw new InvalidOperationException("FaceEmo generated Neutral menu control has no name field");
+                    if (!string.Equals(nameProperty.stringValue, FaceEmoNeutralModeDisplayName, StringComparison.Ordinal)) {
+                        nameProperty.stringValue = FaceEmoNeutralModeDisplayName;
+                        changed = true;
+                    }
+                }
+                var subMenu = control.FindPropertyRelative("subMenu");
+                if (subMenu != null && subMenu.objectReferenceValue != null)
+                    subMenus.Add(subMenu.objectReferenceValue);
+            }
+            if (changed) {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(menuObject);
+            }
+            foreach (var subMenu in subMenus)
+                matched += EnsureFaceEmoGeneratedNeutralMenuRecursive(subMenu, visited);
+            return matched;
+        }
+
+        // Upstream Face Emo only creates the mode-switch control when there are
+        // multiple modes, and names the single default-face branch from the absent
+        // animation clip ("NoExpression"). Auto-initialization registers one
+        // Neutral default-face mode, so make that control display the real mode
+        // name instead of rewriting the Face Emo project or ExMenu structure.
+        static void EnsureFaceEmoGeneratedNeutralMenu(GameObject rootObject) {
+            var installer = rootObject == null ? null :
+                rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMenuInstaller>();
+            if (installer == null)
+                throw new InvalidOperationException("FaceEmo generated menu installer is missing");
+            var installerSerialized = new SerializedObject(installer);
+            var menuProperty = installerSerialized.FindProperty("menuToAppend");
+            var rootMenu = menuProperty == null ? null : menuProperty.objectReferenceValue;
+            if (rootMenu == null)
+                throw new InvalidOperationException("FaceEmo generated menuToAppend is missing");
+            var matched = EnsureFaceEmoGeneratedNeutralMenuRecursive(rootMenu, new HashSet<int>());
+            if (matched == 0)
+                throw new InvalidOperationException("FaceEmo generated Neutral menu control was not found");
+        }
+
+        static void EnsureFaceEmoGeneratedFxParameters(GameObject rootObject) {
+            var mergeAnimator = rootObject == null ? null :
+                rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMergeAnimator>();
+            var controller = mergeAnimator == null ? null : mergeAnimator.animator as AnimatorController;
+            if (controller == null)
+                throw new InvalidOperationException("FaceEmo generated FX controller is missing");
+            var existing = new HashSet<string>(controller.parameters.Select(p => p.name), StringComparer.Ordinal);
+            var added = 0;
+            foreach (var parameterName in FaceEmoRestoredFxConditionParameters) {
+                if (existing.Contains(parameterName)) continue;
+                controller.AddParameter(new AnimatorControllerParameter {
+                    name = parameterName,
+                    type = AnimatorControllerParameterType.Bool,
+                    defaultBool = false,
+                });
+                existing.Add(parameterName);
+                added++;
+            }
+            if (added > 0) EditorUtility.SetDirty(controller);
+        }
+
         sealed class FaceEmoSetupResult {
             public FaceEmoLauncherComponent Launcher;
             public FaceEmoProject Project;
@@ -1135,9 +1215,20 @@ namespace KaihenFactory {
             public bool Preserved;
         }
 
+        const string FaceEmoNeutralModeDisplayName = "Neutral";
         static readonly string[] FaceEmoLauncherReferenceFields = {
             "AV3Setting", "ThumbnailSetting", "ExpressionEditorSetting",
             "HierarchyViewState", "MenuItemListViewState", "ViewSelection", "InspectorViewState",
+        };
+        // Face Emo 1.7.0 TemplateFxGenerator.RemoveParameters() removes these
+        // booleans from the shipped templates while FxTemplate_Basic.controller
+        // retains orphan transition docs that still name them. Restore the
+        // definitions on generated FX so condition events resolve without
+        // changing the generated layers, Write Defaults, or menu.
+        static readonly string[] FaceEmoRestoredFxConditionParameters = {
+            "CN_EMOTE_SELECT_PRIORITY_RIGHT",
+            "CN_EMOTE_SELECT_ONLY_LEFT",
+            "CN_EMOTE_SELECT_ONLY_RIGHT",
         };
 
         static string FaceEmoProjectSourcePath(UnityEngine.Object obj) {
@@ -1305,8 +1396,22 @@ namespace KaihenFactory {
             var menuRepository = installer.Container.Resolve<IMenuRepository>();
             var menu = menuRepository.Load(string.Empty);
             var menuComponent = launcherObject.GetComponent<MenuRepositoryComponent>();
-            var menuAsset = menuComponent == null ? null : menuComponent.SerializableMenu;
-            if (menuAsset == null)
+            if (menuComponent == null)
+                throw new InvalidOperationException("FaceEmo menu repository initialization failed");
+            // Item 235: leave a usable initial ExpressionsMenu. A registered
+            // Neutral default-face mode uses Face Emo's normal ChangeDefaultFace
+            // path (safe avatar face-blendshape reset via the DEFAULT FACE layer)
+            // instead of an empty Registered list. The repository Save API keeps
+            // the SerializableMenu shape identical to Face Emo's own editor.
+            var neutralModeId = menu.AddMode(Suzuryg.FaceEmo.Domain.Menu.RegisteredId);
+            menu.ModifyModeProperties(
+                neutralModeId,
+                changeDefaultFace: true,
+                displayName: FaceEmoNeutralModeDisplayName,
+                useAnimationNameAsDisplayName: false);
+            menuRepository.Save(string.Empty, menu, "KaihenFactory initial Neutral expression");
+            var menuAsset = menuComponent.SerializableMenu;
+            if (menuAsset == null || menuAsset.Registered == null || menuAsset.Unregistered == null)
                 throw new InvalidOperationException("FaceEmo menu repository initialization failed");
 
             // Unity drops non-asset ScriptableObjects when a prefab/variant is saved,
@@ -1326,8 +1431,11 @@ namespace KaihenFactory {
             AddFaceEmoSubAsset(launcher.ViewSelection, project, "ViewSelection");
             AddFaceEmoSubAsset(launcher.InspectorViewState, project, "InspectorViewState");
             AddFaceEmoSubAsset(menuAsset, project, "SerializableMenu");
-            AddFaceEmoSubAsset(menuAsset.Registered, project, "Registered");
-            AddFaceEmoSubAsset(menuAsset.Unregistered, project, "UnRegistered");
+            // Persist Registered/Unregistered modes, groups, branches, and conditions
+            // as nested sub-assets with the same asset layout Face Emo's own
+            // MenuRepository.Export uses. Without isAsset:true the newly registered
+            // Neutral mode would be dropped when the project asset serializes.
+            menuAsset.Save(menu, isAsset: true);
             project.SerializableMenu = menuAsset;
             project.AV3Setting = launcher.AV3Setting;
             project.ExpressionEditorSetting = launcher.ExpressionEditorSetting;
@@ -1377,6 +1485,8 @@ namespace KaihenFactory {
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMenuInstaller>() == null ||
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarParameters>() == null)
                 throw new InvalidOperationException("FaceEmo generated components are incomplete");
+            EnsureFaceEmoGeneratedNeutralMenu(rootObject);
+            EnsureFaceEmoGeneratedFxParameters(rootObject);
             AssetDatabase.SaveAssets();
             return new FaceEmoSetupResult { Launcher = launcher, Project = project, Setting = launcher.AV3Setting };
         }

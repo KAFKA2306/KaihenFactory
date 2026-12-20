@@ -1629,9 +1629,12 @@ namespace KaihenFactory {
                         }
                         if (fxInfo.Layers == 0) report.Fail("fx.layers", "AnimatorController has no layers", fxRel, "m_AnimatorLayers");
                         var undefinedEvents = fxInfo.ConditionEvents.Where(e => !fxInfo.Parameters.Contains(e)).OrderBy(x => x, StringComparer.Ordinal).ToList();
-                        // Item 241 (BUG10): EN_EMOTE_SELECT_ONLY_LEFT/RIGHT/PRIORITY_RIGHT are
-                        // known advance warnings in generated FaceEmo_FX controllers. Keep them as
-                        // non-blocking WARN findings; do not escalate to FAIL.
+                        // Item 241 (BUG10): Face Emo 1.7.0 TemplateFxGenerator.RemoveParameters()
+                        // strips CN_EMOTE_SELECT_PRIORITY_RIGHT,
+                        // CN_EMOTE_SELECT_ONLY_LEFT, and CN_EMOTE_SELECT_ONLY_RIGHT while
+                        // FxTemplate_Basic.controller keeps orphan condition docs naming them.
+                        // KaihenFactory auto-init restores those Bool definitions on generated
+                        // FX; arbitrary undefined transition conditions stay non-blocking WARN.
                         if (undefinedEvents.Count > 0) report.Warn("fx.condition_params", "transition condition events not in AnimatorParameters: " + PyListRepr(undefinedEvents), fxRel, "m_ConditionEvent");
                         var undefinedStateParams = fxInfo.StateParamRefs.Where(e => !fxInfo.Parameters.Contains(e)).OrderBy(x => x, StringComparer.Ordinal).ToList();
                         if (undefinedStateParams.Count > 0) report.Warn("fx.state_params", "state parameter references not in AnimatorParameters: " + PyListRepr(undefinedStateParams), fxRel, "AnimatorState parameters");
