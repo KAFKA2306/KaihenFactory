@@ -535,7 +535,36 @@ pub fn current_events(unity: &Path, directory: &Path) -> Result<Vec<Value>, Stri
         Ok(val)
     };
 
-    let mut rows = history_rows(directory, false)?;
+    let raw_rows = history_rows(directory, false)?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut distinct: Vec<Value> = Vec::with_capacity(raw_rows.len());
+    for row in raw_rows {
+        let key = serde_json::to_string(&row).map_err(|e| e.to_string())?;
+        if seen.insert(key) {
+            distinct.push(row);
+        }
+    }
+    let mut id_counts: HashMap<String, usize> = HashMap::new();
+    for row in &distinct {
+        if let Some(id) = row
+            .get("event_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            *id_counts.entry(id.to_owned()).or_default() += 1;
+        }
+    }
+    let mut rows: Vec<Value> = distinct
+        .into_iter()
+        .filter(|row| {
+            row.get("event_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|id| id_counts.get(id).copied().unwrap_or(0) <= 1)
+        })
+        .collect();
     for row in &mut rows {
         let snapshot = row.as_object_mut().and_then(|o| o.remove("dependencies"));
         if row.get("event_type").and_then(Value::as_str) != Some("upload")
@@ -1707,7 +1736,7 @@ pub fn refresh_locked(
             ("outfit_suggestion_cards", OUTFIT_SUGGESTION_CARDS_SQL),
             ("free_booth_candidates", "select product_id, title, category, selection_role, discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url, matched_avatar_keys, matched_avatar_names, matched_count from main.mart_free_candidates order by discovery_priority, matched_count desc, like_count desc, product_id asc limit 120"),
             ("update_targets", "select selection_id, avatar_product_key, avatar_name, platforms from main.mart_update_targets where pending_updates = 0 order by saved_at_ns desc nulls last, selection_id"),
-            ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
+            ("uploads", "select * from main.mart_uploads order by selection_id, platform"),
             ("proposals", "select * from main.mart_proposals order by (decision = 'proposed') desc, proposal_score desc, selection_id"),
             ("issues", "select issue_id, event_type, state, selection_id, stage, stage_label, error_code, target_guid, symptom, symptom_summary, symptom_detail, occurrences, resolution, last_event_id, occurrence_source, missing_guids, referenced_by, missing_prerequisites, resume_condition, condition_hash, public_remedy_candidates from main.mart_issues order by (state = 'open') desc, occurrences desc, issue_id"),
             ("public_knowledge", "select entry_id, kind, source_url, source_title, published_at, updated_at, tool_name, tool_version, installed_version, update_available, symptom, apply_condition, remedy_candidates, error_codes, stage, evidence_type, outfit_product_id, avatar_product_id from main.stg_public__knowledge order by kind, update_available desc, published_at desc nulls last, entry_id"),

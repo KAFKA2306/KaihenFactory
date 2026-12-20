@@ -617,6 +617,30 @@ def current_results(unity, directory):
         }
 
 
+def normalize_event_rows(rows):
+    # Mirror stg_local__events: drop exact duplicate rows, then exclude any
+    # event_id that still has conflicting content. Order-independent.
+    distinct = []
+    seen = set()
+    for row in rows:
+        key = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if key in seen:
+            continue
+        seen.add(key)
+        distinct.append(row)
+    counts = {}
+    for row in distinct:
+        event_id = row.get("event_id")
+        if isinstance(event_id, str) and event_id.strip():
+            key = event_id.strip()
+            counts[key] = counts.get(key, 0) + 1
+    for row in distinct:
+        event_id = row.get("event_id")
+        if isinstance(event_id, str) and event_id.strip() and counts[event_id.strip()] > 1:
+            continue
+        yield row
+
+
 def current_events(unity, directory):
     # Share content reads between uploads that depend on the same assets. Do not
     # trust the old prefab hash to represent changed materials or base prefabs.
@@ -642,7 +666,7 @@ def current_events(unity, directory):
                 hashes[relative] = value
         return hashes[relative]
 
-    for row in history_rows(directory):
+    for row in normalize_event_rows(history_rows(directory)):
         snapshot = row.pop("dependencies", None)
         if row.get("event_type") != "upload" or row.get("upload_result") != "success":
             yield row
@@ -2760,7 +2784,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                 ("update_targets", """select selection_id, avatar_product_key, avatar_name, platforms
                     from main.mart_update_targets where pending_updates = 0
                     order by saved_at_ns desc nulls last, selection_id"""),
-                ("uploads", "select * exclude (blueprint_id) from main.mart_uploads order by selection_id, platform"),
+                ("uploads", "select * from main.mart_uploads order by selection_id, platform"),
                 ("proposals", "select * from main.mart_proposals order by (decision = 'proposed') desc, proposal_score desc, selection_id"),
                 ("issues", """select issue_id, event_type, state, selection_id, stage, stage_label,
                     error_code, target_guid, symptom, symptom_summary, symptom_detail,
@@ -6434,6 +6458,7 @@ def main(argv=None):
                 "  refresh-catalog                 Refresh the local catalog and Vault\n"
                 "  background-sync                 Zero-token catalog/queue refresh (noop if Unity/GUI/lock is busy)\n"
                 "  background-sync-install         Register Windows Task Scheduler periodic background-sync task\n"
+                "  reconcile-uploads               Re-reconcile VRChat upload results with saved selections (no upload, no Unity launch)\n"
                 "  check-setup [--fix]             Verify (and optionally install/repair) VPM, Unity, and MochiFitter dependencies\n"
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
@@ -6485,6 +6510,8 @@ def main(argv=None):
             if args != ["background-sync-install"]:
                 raise ValueError("Usage: kaihen.py background-sync-install")
             return install_background_sync_task()
+        if args[0] == "reconcile-uploads" and args != ["reconcile-uploads"]:
+            raise ValueError("Usage: kaihen.py reconcile-uploads")
         is_propose = len(args) >= 1 and args[0] == "propose"
         if is_propose and args != ["propose"]:
             raise ValueError("Usage: kaihen.py propose")
@@ -6519,8 +6546,10 @@ def main(argv=None):
                 approve_visual_review(unity, data, args[1])
             elif len(args) == 2 and args[0] == "save-combination-rule":
                 save_combination_rule(unity, data, args[1])
-            elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"]):
+            elif not is_propose and args not in (["create-avatar"], ["refresh-catalog"], ["reconcile-uploads"]):
                 raise ValueError("Unknown command")
+            if args == ["reconcile-uploads"]:
+                print("KAIHEN_PROGRESS: VRChat送信結果を再照合中（再送・Unity起動なし）", flush=True)
             ok = True
             public_inputs = None
             mutated_state = {"mutated": False}

@@ -1,16 +1,38 @@
-with requests as (
+with product_names as (
+    select product_key, coalesce(nullif(trim(name), ''), product_key) as name
+    from {{ ref('stg_booth__products') }}
+), requests as (
     select r.*,
         case when r.decision = 'dismissed' and nullif(trim(coalesce(r.supersedes_selection_id, '')), '') is not null
              then r.supersedes_selection_id
              else r.selection_id end as artifact_selection_id,
-        unnest(platforms) as platform
+        unnest(r.platforms) as platform,
+        (select string_agg(pn.name, '＋' order by it.ord)
+         from unnest(r.items) with ordinality as it(item, ord)
+         left join product_names pn on pn.product_key = it.item.product_key) as request_item_names,
+        (select pn.name from product_names pn where pn.product_key = r.avatar_product_key limit 1) as avatar_product_name
     from {{ ref('stg_local__requests') }} r
     where r.decision in ('accepted', 'cancelled', 'dismissed') and r.is_current
+), result_facts as (
+    select res.*,
+        lower(trim(coalesce(res.request_hash, ''))) as norm_request_hash,
+        lower(trim(coalesce(res.output_prefab_guid, ''))) as norm_output_prefab_guid,
+        lower(trim(coalesce(res.upload_setting_id, ''))) as norm_upload_setting_id,
+        lower(nullif(trim(coalesce(res.current_prefab_sha256, '')), '')) as norm_current_prefab_sha256,
+        nullif(trim(coalesce(res.attempt_id, '')), '') as norm_attempt_id
+    from {{ ref('stg_local__results') }} res
 ), upload_evidence as (
-    select *
-    from {{ ref('stg_local__events') }}
-    where event_type = 'upload' and source in ('manual_content_manager', 'cau_0_3_12') and upload_result = 'success'
-      and regexp_full_match(blueprint_id, 'avtr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+    select e.*,
+        lower(trim(coalesce(e.request_hash, ''))) as norm_request_hash,
+        lower(trim(coalesce(e.output_prefab_guid, ''))) as norm_output_prefab_guid,
+        lower(trim(coalesce(e.upload_setting_id, ''))) as norm_upload_setting_id,
+        lower(nullif(trim(coalesce(e.prefab_sha256, '')), '')) as norm_prefab_sha256,
+        lower(trim(coalesce(e.platform, ''))) as norm_platform,
+        nullif(trim(coalesce(e.attempt_id, '')), '') as norm_attempt_id,
+        lower(trim(coalesce(e.blueprint_id, ''))) as norm_blueprint_id
+    from {{ ref('stg_local__events') }} e
+    where e.event_type = 'upload' and e.source in ('manual_content_manager', 'cau_0_3_12') and e.upload_result = 'success'
+      and regexp_full_match(e.blueprint_id, 'avtr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 ), visual_approvals as (
     select selection_id, request_hash, lower(output_prefab_guid) as output_prefab_guid, prefab_sha256,
         bool_or(true) as visual_approved
@@ -18,17 +40,33 @@ with requests as (
     where event_type = 'visual_review_approved'
       and nullif(trim(coalesce(prefab_sha256, '')), '') is not null
     group by all
-), confirmed as (
-    select selection_id, request_hash, output_prefab_guid, prefab_sha256, upload_setting_id, platform,
-        case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id,
-        bool_or(source = 'cau_0_3_12') as cau_confirmed
-    from upload_evidence
-    where dependency_state = 'match'
-    group by all
-), historical as (
-    select selection_id, request_hash, output_prefab_guid, upload_setting_id, platform,
-        case when count(distinct blueprint_id) = 1 then min(blueprint_id) end as blueprint_id
-    from upload_evidence group by all
+), matched_upload_events as (
+    select r.artifact_selection_id, r.platform, r.platform as request_platform,
+        e.event_id, e.norm_attempt_id, e.norm_blueprint_id, e.source,
+        (e.norm_prefab_sha256 is not null
+         and e.norm_prefab_sha256 = res.norm_current_prefab_sha256
+         and e.dependency_state = 'match') as confirmed_candidate
+    from requests r
+    join result_facts res on res.selection_id = r.artifact_selection_id
+    join upload_evidence e
+      on e.selection_id = r.artifact_selection_id
+     and e.norm_platform = lower(r.platform)
+     and e.norm_request_hash = res.norm_request_hash
+     and e.norm_output_prefab_guid = res.norm_output_prefab_guid
+     and e.norm_upload_setting_id = res.norm_upload_setting_id
+     and (res.norm_attempt_id is null or e.norm_attempt_id is null or e.norm_attempt_id = res.norm_attempt_id)
+), upload_match_summary as (
+    select artifact_selection_id, platform,
+        count(*) as matched_upload_event_count,
+        count(*) filter (where confirmed_candidate) as confirmed_event_count,
+        count(distinct norm_blueprint_id) filter (where confirmed_candidate) as confirmed_blueprint_count,
+        min(norm_blueprint_id) filter (where confirmed_candidate) as candidate_blueprint_id,
+        bool_or(confirmed_candidate and source = 'cau_0_3_12') as candidate_cau,
+        count(distinct norm_attempt_id) filter (where confirmed_candidate) as confirmed_attempt_count,
+        min(norm_attempt_id) filter (where confirmed_candidate) as confirmed_attempt_id,
+        min(norm_attempt_id) as any_attempt_id
+    from matched_upload_events
+    group by artifact_selection_id, platform
 ), stopped as (
     select i.selection_id, e.request_hash, i.symptom, i.resume_condition, i.issue_id,
         i.stage as stopped_stage
@@ -40,7 +78,8 @@ with requests as (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
 ), joined as (
-    select r.selection_id, r.artifact_selection_id, r.platform, r.avatar_name, r.decision, r.visibility,
+    select r.selection_id, r.artifact_selection_id, r.platform, r.avatar_name, r.avatar_product_key,
+        r.avatar_product_name, r.request_item_names, r.decision, r.visibility,
         coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload', 'mochifitter')) as unconfirmed_outfit,
         r.decision in ('accepted', 'dismissed') and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
@@ -58,25 +97,46 @@ with requests as (
         coalesce(va.visual_approved, false) as visual_approved,
         coalesce(result.has_complete_previews, false) as has_complete_previews,
         result.scale_compensation, result.sdk_autofix_applied, result.validation_warnings,
-        c.blueprint_id as confirmed_blueprint, c.cau_confirmed,
-        h.blueprint_id as historical_blueprint, h.selection_id is not null as historical_upload,
+        case when coalesce(m.confirmed_event_count, 0) > 0 and m.confirmed_blueprint_count = 1
+             then m.candidate_blueprint_id end as confirmed_blueprint,
+        case when coalesce(m.confirmed_event_count, 0) > 0 and m.confirmed_blueprint_count = 1
+             then coalesce(m.candidate_cau, false) else false end as cau_confirmed,
+        coalesce(m.matched_upload_event_count, 0) > 0 as historical_upload,
+        coalesce(m.confirmed_event_count, 0) > 0 and coalesce(m.confirmed_blueprint_count, 0) > 1 as ambiguous_blueprint,
+        coalesce(m.matched_upload_event_count, 0) as matched_upload_event_count,
+        coalesce(m.confirmed_event_count, 0) as confirmed_event_count,
+        coalesce(result.norm_attempt_id, m.confirmed_attempt_id, m.any_attempt_id) as attempt_id,
         s.issue_id, s.symptom, s.resume_condition, s.stopped_stage
     from requests r
-    left join {{ ref('stg_local__results') }} result
+    left join result_facts result
       on r.artifact_selection_id = result.selection_id
     left join visual_approvals va
       on va.selection_id = r.artifact_selection_id
      and va.request_hash = result.request_hash
      and va.output_prefab_guid = lower(result.output_prefab_guid)
      and va.prefab_sha256 = result.current_prefab_sha256
-    left join confirmed c on c.selection_id = r.artifact_selection_id and c.request_hash = result.request_hash
-        and c.platform = r.platform and c.output_prefab_guid = result.output_prefab_guid
-        and c.upload_setting_id = result.upload_setting_id and c.prefab_sha256 = result.current_prefab_sha256
-    left join historical h on h.selection_id = r.artifact_selection_id and h.request_hash = result.request_hash
-        and h.platform = r.platform and h.output_prefab_guid = result.output_prefab_guid
-        and h.upload_setting_id = result.upload_setting_id
+    left join upload_match_summary m
+      on m.artifact_selection_id = r.artifact_selection_id
+     and m.platform = r.platform
     left join stopped s on s.selection_id = r.artifact_selection_id and s.request_hash = coalesce(result.request_hash, r.request_hash)
     where r.is_current
+), named as (
+    select *,
+        (case
+            when nullif(trim(avatar_name), '') is not null
+                 and lower(trim(avatar_name)) not in (lower(coalesce(selection_id, '')), lower(coalesce(artifact_selection_id, '')))
+                then trim(avatar_name)
+            when nullif(trim(avatar_product_name), '') is not null then trim(avatar_product_name)
+            when nullif(trim(avatar_product_key), '') is not null then trim(avatar_product_key)
+            else '名称未設定アバター'
+        end) || ' / ' || coalesce(nullif(trim(request_item_names), ''), 'アバター単体') ||
+        ' (' || upper(coalesce(nullif(trim(platform), ''), 'windows')) || ')' as base_display_name
+    from joined
+), numbered as (
+    select *,
+        row_number() over (partition by base_display_name order by selection_id, platform) as display_index,
+        count(*) over (partition by base_display_name) as display_count
+    from named
 ), classified as (
     select *, case
         when decision = 'dismissed' then 'dismissed'
@@ -93,10 +153,17 @@ with requests as (
         when decision = 'accepted' and unconfirmed_outfit then 'compatibility_unconfirmed'
         when decision = 'accepted' and issue_id is not null then 'stopped'
         when decision = 'accepted' then 'pending'
-        else decision end as state
-    from joined
+        else decision end as state,
+        case
+            when confirmed_blueprint is not null then 'confirmed'
+            when ambiguous_blueprint then 'ambiguous'
+            else 'pending'
+        end as confirmation_status
+    from numbered
 )
-select selection_id, platform, avatar_name, state,
+select selection_id, platform, avatar_name,
+    base_display_name || case when display_count > 1 then ' #' || display_index::varchar else '' end as display_name,
+    state,
     case state
         when 'pending' then '改変待ち'
         when 'stopped' then '改変停止'
@@ -112,7 +179,10 @@ select selection_id, platform, avatar_name, state,
         when 'cancelled' then '取消済み'
         else '状態不明'
     end as progress_label,
-    output_prefab_guid, upload_setting_id,
+    output_prefab_guid, upload_setting_id, attempt_id,
+    matched_upload_event_count, confirmed_event_count,
+    confirmation_status,
+    coalesce(confirmed_blueprint, '確認中') as confirmation_label,
     coalesce(nullif(requested_visibility, ''), nullif(visibility, ''), 'private') as visibility,
     visibility_note,
     preview_status, preview_reason, preview_paths,
@@ -184,5 +254,5 @@ select selection_id, platform, avatar_name, state,
             then concat_ws(' / ', coalesce(nullif(symptom, ''), visual_qa_summary), '再開条件: ' || trim(resume_condition))
          when decision = 'accepted' and not coalesce(registered, false) then coalesce(nullif(symptom, ''), visual_qa_summary)
     end as stop_reason,
-    case when registered then coalesce(confirmed_blueprint, historical_blueprint) end as blueprint_id
+    confirmed_blueprint as blueprint_id
 from classified

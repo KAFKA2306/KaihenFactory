@@ -31,6 +31,7 @@ class CliHelpTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("create-avatar [--review]", result.stdout)
         self.assertIn("open-review", result.stdout)
+        self.assertIn("reconcile-uploads", result.stdout)
         self.assertIn("save-combination-rule <id>", result.stdout)
         self.assertIn("archive-stopped-requests", result.stdout)
         self.assertIn("--selection-id", result.stdout)
@@ -559,6 +560,32 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             self.assertEqual(seen, {"unity_only": True, "selection_ids": [sid]})
             mock_refresh.assert_not_called()
 
+    def test_reconcile_uploads_cli_refreshes_without_unity_or_upload(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            db_dir = root / "db"
+            vault = root / "vault"
+            booth.mkdir()
+            unity.mkdir()
+            buf = StringIO()
+            with (
+                mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, vault)),
+                mock.patch.object(kaihen, "refresh_locked") as mock_refresh,
+                mock.patch.object(kaihen, "editor", side_effect=AssertionError("reconcile must not launch Unity")),
+                mock.patch.object(kaihen.subprocess, "Popen", side_effect=AssertionError("reconcile must not spawn upload")),
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = kaihen.main(["reconcile-uploads"])
+            self.assertEqual(rc, 0)
+            self.assertIn("KAIHEN_SYNC_COMPLETE", buf.getvalue())
+            mock_refresh.assert_called_once()
+            args = mock_refresh.call_args.args
+            self.assertEqual(args[:5], (booth, unity, unity / "Library" / "KaihenFactory", db_dir, vault))
+
     def test_open_review_subcommand_checks_pending_lock_and_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             booth, unity, db_dir, target, data = self._make_workspace(Path(tmp))
@@ -968,6 +995,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("cauWindow.Focus()", batch_cs)
         self.assertNotIn("StartUpload(", batch_cs)
         self.assertNotIn("DoStartUpload(", batch_cs)
+        self.assertIn("attempt_id = result.attempt_id", batch_cs)
+        self.assertIn("attempt_id, output_prefab_guid, prefab_sha256", batch_cs)
         # Item 201: fail-closed explicit selection is validated before touching the CAU window.
         self.assertIn("review-selection.json", batch_cs)
         self.assertIn("-kaihenReviewSelection", batch_cs)
