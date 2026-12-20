@@ -7,9 +7,10 @@ with product_names as (
              then r.supersedes_selection_id
              else r.selection_id end as artifact_selection_id,
         unnest(r.platforms) as platform,
-        (select string_agg(pn.name, '＋' order by it.ord)
+        (select string_agg(coalesce(nullif(trim(it.item.display_name), ''), pn.name, '衣装名未確認'), '＋' order by it.ord)
          from unnest(r.items) with ordinality as it(item, ord)
          left join product_names pn on pn.product_key = it.item.product_key) as request_item_names,
+        coalesce(len(r.items), 0) as request_item_count,
         (select pn.name from product_names pn where pn.product_key = r.avatar_product_key limit 1) as avatar_product_name
     from {{ ref('stg_local__requests') }} r
     where r.decision in ('accepted', 'cancelled', 'dismissed') and r.is_current
@@ -78,8 +79,9 @@ with product_names as (
         partition by i.selection_id, e.request_hash order by i.last_seen desc nulls last, i.last_event_id desc
     ) = 1
 ), joined as (
-    select r.selection_id, r.artifact_selection_id, r.platform, r.avatar_name, r.avatar_product_key,
-        r.avatar_product_name, r.request_item_names, r.decision, r.visibility,
+    select r.selection_id, r.artifact_selection_id, r.platform, r.avatar_name, r.avatar_display_name,
+        r.display_name_schema, r.avatar_product_key,
+        r.avatar_product_name, r.request_item_names, r.request_item_count, r.decision, r.visibility,
         coalesce(len(r.items), 0) > 0 and (r.compatibility_confirmed is not true or coalesce(r.compatibility_source, '') not in ('manual', 'previous_upload', 'mochifitter')) as unconfirmed_outfit,
         r.decision in ('accepted', 'dismissed') and result.state = 'cau_registered' as registered,
         result.current_prefab_sha256 is null as prefab_missing,
@@ -128,14 +130,21 @@ with product_names as (
 ), named as (
     select *,
         (case
+            when nullif(trim(avatar_display_name), '') is not null
+                 and lower(trim(avatar_display_name)) not in (lower(coalesce(selection_id, '')), lower(coalesce(artifact_selection_id, '')))
+                then trim(avatar_display_name)
             when nullif(trim(avatar_name), '') is not null
                  and lower(trim(avatar_name)) not in (lower(coalesce(selection_id, '')), lower(coalesce(artifact_selection_id, '')))
                 then trim(avatar_name)
             when nullif(trim(avatar_product_name), '') is not null then trim(avatar_product_name)
             when nullif(trim(avatar_product_key), '') is not null then trim(avatar_product_key)
-            else '名称未設定アバター'
-        end) || ' / ' || coalesce(nullif(trim(request_item_names), ''), 'アバター単体') ||
-        ' (' || upper(coalesce(nullif(trim(platform), ''), 'windows')) || ')' as base_display_name
+            else 'アバター名未確認'
+        end) || ' / ' || case
+            when request_item_count = 0 then 'アバター単体'
+            when nullif(trim(request_item_names), '') is not null then trim(request_item_names)
+            else '衣装名未確認'
+        end ||
+        ' (' || upper(coalesce(nullif(trim(platform), ''), '未確認')) || ')' as base_display_name
     from joined
 ), numbered as (
     select *,
@@ -188,7 +197,7 @@ select selection_id, platform, avatar_name,
     matched_upload_event_count, confirmed_event_count,
     confirmation_status,
     coalesce(confirmed_blueprint, '確認中') as confirmation_label,
-    coalesce(nullif(requested_visibility, ''), nullif(visibility, ''), 'private') as visibility,
+    coalesce(nullif(requested_visibility, ''), nullif(visibility, ''), '未確認') as visibility,
     visibility_note,
     preview_status, preview_reason, preview_paths,
     face_preview_path, expression_status, expression_reason,

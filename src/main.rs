@@ -1363,7 +1363,26 @@ fn strip_internal_identifiers(raw: &str) -> String {
         .join(" ")
 }
 
-fn humanize_user_message(raw: &str) -> String {
+/// Sanitize a live runtime message without translating it. New runtime paths
+/// must emit Japanese causes directly; masking English logs here would hide
+/// regressions instead of surfacing them.
+fn sanitize_user_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    strip_internal_identifiers(trimmed)
+        .replace("check-setup --fix", "「足りない準備を自動修復」")
+        .replace("mise run ", "")
+        .replace("Config.json", "設定")
+        .replace("config.json", "設定")
+        .trim()
+        .to_owned()
+}
+
+/// Legacy persisted history/events may still contain older English messages.
+/// Translate them only for catalog/history display, never for new live output.
+fn humanize_legacy_history_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -1439,7 +1458,7 @@ fn humanize_user_message(raw: &str) -> String {
         return "必要なプラットフォームのUnity Build Supportが未導入です。Unity Hubから追加してから再試行してください。".to_owned();
     }
     if let Some(pos) = trimmed.find("依存アセットの候補が複数あり") {
-        return trimmed[pos..].to_owned();
+        return sanitize_user_message(&trimmed[pos..]);
     }
     if low.contains("conflicting dependency candidates") {
         return "依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。".to_owned();
@@ -1464,12 +1483,7 @@ fn humanize_user_message(raw: &str) -> String {
     if low.contains("blocked:") {
         return "別の処理が実行中です。完了を待つか、少し待ってから再試行してください。".to_owned();
     }
-    let cleaned = strip_internal_identifiers(trimmed)
-        .replace("check-setup --fix", "「足りない準備を自動修復」")
-        .replace("mise run ", "")
-        .replace("Config.json", "設定")
-        .replace("config.json", "設定");
-    cleaned.trim().to_owned()
+    sanitize_user_message(trimmed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1709,6 +1723,15 @@ fn apply_accesskit_text_value(ui: &egui::Ui, resp: &mut egui::Response, text: &m
     });
 }
 
+fn explicit_accessible_label(label: &str) -> &str {
+    let trimmed = label.trim();
+    assert!(
+        !trimmed.is_empty(),
+        "AccessKit text field requires an explicit non-empty label"
+    );
+    trimmed
+}
+
 fn accessible_singleline_text_edit_named(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -1716,34 +1739,21 @@ fn accessible_singleline_text_edit_named(
     hint: &str,
     desired_width: f32,
 ) -> egui::Response {
-    let accessible_label = if label.trim().is_empty() {
-        "入力欄"
-    } else {
-        label.trim()
-    };
+    let accessible_label = explicit_accessible_label(label);
     let mut edit = egui::TextEdit::singleline(text).desired_width(desired_width);
     if !hint.is_empty() {
         edit = edit.hint_text(hint);
     }
     let mut resp = ui.add(edit);
     apply_accesskit_text_value(ui, &mut resp, text);
-    // AccessKit text fields must always expose a non-empty descriptive name.
+    // Every call site must pass an explicit descriptive name; never mask a
+    // missing label with a generic "入力欄" fallback.
     ui.ctx().accesskit_node_builder(resp.id, |builder| {
         builder.set_label(accessible_label);
         builder.add_action(egui::accesskit::Action::SetValue);
         builder.add_action(egui::accesskit::Action::ReplaceSelectedText);
     });
     resp
-}
-
-fn accessible_singleline_text_edit(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    hint: &str,
-    desired_width: f32,
-) -> egui::Response {
-    let label = if hint.trim().is_empty() { "入力欄" } else { hint };
-    accessible_singleline_text_edit_named(ui, text, label, hint, desired_width)
 }
 
 struct IssuePartition<'a> {
@@ -1893,8 +1903,9 @@ struct ReviewTargetView {
 
 fn cau_review_visibility_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "private" => "非公開 (private)".to_owned(),
+        "private" => "非公開 (private)".to_owned(),
         "public" => "公開 (public)".to_owned(),
+        "" => "公開範囲未確認".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -1939,32 +1950,39 @@ fn build_review_confirmation(
         kaihen_runtime::setup::resolve_review_selection_from_uploads(&catalog.uploads, selected_ids)?;
     let mut bases = Vec::with_capacity(targets.len());
     for target in &targets {
+        let avatar = target.avatar_name.trim();
+        if avatar.is_empty()
+            || kaihen_runtime::naming::is_uuid_like(avatar)
+            || !kaihen_runtime::naming::is_valid_display_segment(avatar)
+        {
+            return Err(
+                "選択したアバターの表示名が未設定または内部IDのみです。GUIで確認してから再同期してください。"
+                    .into(),
+            );
+        }
+        if target.platforms.is_empty()
+            || target.platforms.iter().any(|p| !matches!(p.as_str(), "windows" | "quest" | "ios"))
+        {
+            return Err(
+                "選択したコーデの対象プラットフォームが未確認です。再同期して選び直してください。".into(),
+            );
+        }
+        if !matches!(target.visibility.as_str(), "private" | "public") {
+            return Err(
+                "選択したコーデの公開範囲が未確認です。再同期して選び直してください。".into(),
+            );
+        }
         let request = catalog
             .requests
             .iter()
             .find(|row| row["selection_id"].as_str() == Some(target.selection_id.as_str()));
-        let avatar = {
-            let trimmed = target.avatar_name.trim();
-            if trimmed.is_empty() || kaihen_runtime::naming::is_uuid_like(trimmed) {
-                request
-                    .map(|req| request_card_display_name(req, &catalog.products))
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "名称未設定アバター".to_owned())
-            } else {
-                trimmed.to_owned()
-            }
-        };
         let costume = review_costume_label(request, &catalog.products);
-        let platforms = if target.platforms.is_empty() {
-            "WINDOWS".to_owned()
-        } else {
-            target
-                .platforms
-                .iter()
-                .map(|p| p.to_uppercase())
-                .collect::<Vec<_>>()
-                .join("/")
-        };
+        let platforms = target
+            .platforms
+            .iter()
+            .map(|p| p.to_uppercase())
+            .collect::<Vec<_>>()
+            .join("/");
         bases.push(format!("{avatar} / {costume} ({platforms})"));
     }
     let mut counts: HashMap<String, usize> = HashMap::new();
@@ -1983,16 +2001,12 @@ fn build_review_confirmation(
             } else {
                 base
             };
-            let platforms = if target.platforms.is_empty() {
-                "WINDOWS".to_owned()
-            } else {
-                target
-                    .platforms
-                    .iter()
-                    .map(|p| p.to_uppercase())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
-            };
+            let platforms = target
+                .platforms
+                .iter()
+                .map(|p| p.to_uppercase())
+                .collect::<Vec<_>>()
+                .join(" / ");
             ReviewTargetView {
                 selection_id: target.selection_id,
                 display_name,
@@ -2101,6 +2115,56 @@ fn request_card_display_name(row: &Value, products: &[Product]) -> String {
     } else {
         name
     }
+}
+
+fn normalize_new_generation_display_names(row: &mut Value, products: &[Product]) -> Result<(), String> {
+    let valid = |value: &str| {
+        !kaihen_runtime::naming::is_uuid_like(value)
+            && kaihen_runtime::naming::is_valid_display_segment(value)
+    };
+    let product_name = |product_key: &str| {
+        products
+            .iter()
+            .find(|p| p.product_key == product_key)
+            .map(|p| p.name.trim().to_owned())
+            .filter(|name| valid(name))
+    };
+    let avatar = row["avatar_display_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            row["avatar_product_key"]
+                .as_str()
+                .and_then(product_name)
+        })
+        .filter(|name| valid(name))
+        .ok_or("元のコーデにアバターの表示名がありません。再同期してから選び直してください。")?;
+    let items = row["items"]
+        .as_array_mut()
+        .ok_or("元のコーデの衣装リストが不正です。再同期して確認してください。")?;
+    for (idx, item) in items.iter_mut().enumerate() {
+        let item_name = item["display_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| item["product_key"].as_str().and_then(product_name))
+            .filter(|name| valid(name))
+            .ok_or_else(|| {
+                format!(
+                    "元のコーデに衣装 #{} の表示名がありません。再同期してから選び直してください。",
+                    idx + 1
+                )
+            })?;
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("display_name".into(), json!(item_name));
+        }
+    }
+    row["avatar_display_name"] = json!(avatar);
+    row["display_name_schema"] = json!(2);
+    Ok(())
 }
 
 fn upload_confirmation_summary(row: &Value) -> Option<(String, theme::Tone)> {
@@ -3185,7 +3249,7 @@ fn failure_resume_condition(phase: StatusPhase, active_attempt: bool, status: &s
     if active_attempt {
         return "前回の未完了作業を元に戻してから再同期してください。".to_owned();
     }
-    let human = humanize_user_message(status);
+    let human = sanitize_user_message(status);
     if phase == StatusPhase::NetworkFailure {
         return "ネットワーク・プロキシ設定を確認してから再同期してください。".to_owned();
     }
@@ -3787,7 +3851,7 @@ fn comparison_platforms_label(request: Option<&Value>, upload: &Value) -> String
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_uppercase())
-        .unwrap_or_else(|| "WINDOWS".to_owned())
+        .unwrap_or_else(|| "Platform未確認".to_owned())
 }
 
 fn comparison_visibility_label(request: Option<&Value>, upload: &Value) -> String {
@@ -3795,7 +3859,7 @@ fn comparison_visibility_label(request: Option<&Value>, upload: &Value) -> Strin
         .and_then(|row| row["visibility"].as_str())
         .filter(|s| !s.trim().is_empty())
         .or_else(|| upload["visibility"].as_str())
-        .unwrap_or("private");
+        .unwrap_or("");
     cau_review_visibility_label(raw)
 }
 
@@ -7369,7 +7433,7 @@ impl App {
                         .filter(|s| !s.is_empty())
                 });
             if let Some(summary) = summary {
-                return humanize_user_message(summary);
+                return humanize_legacy_history_message(summary);
             }
         }
         if let Some(text) = format_upload_guidance(row, true) {
@@ -7822,7 +7886,8 @@ impl App {
             "proposal_reason".into(),
             json!("比較スタジオの候補を複製して作成した別案です。"),
         );
-        let new_request = Value::Object(obj.clone());
+        let mut new_request = Value::Object(obj.clone());
+        normalize_new_generation_display_names(&mut new_request, &self.catalog.products)?;
         let title = request_card_display_name(&new_request, &self.catalog.products);
         let path = Path::new(&self.project_root())
             .join(".kaihenfactory/requests")
@@ -7974,28 +8039,54 @@ impl App {
         if !self.ready {
             return Err("先に「再同期」を完了してください".into());
         }
-        let target_id = row["selection_id"].as_str().ok_or("Missing proposal selection_id")?;
+        let target_id = row["selection_id"]
+            .as_str()
+            .ok_or("提案の識別子が未確認です。再同期してから見送ってください。")?;
+        let origin = row["origin"]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("提案の取得元が未確認です。再同期してから見送ってください。")?;
+        let avatar_name = row["avatar_name"]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("提案のアバター名が未確認です。再同期してから見送ってください。")?;
+        let platforms = row["platforms"]
+            .as_array()
+            .cloned()
+            .filter(|values| !values.is_empty())
+            .ok_or("提案の対象プラットフォームが未確認です。再同期してから見送ってください。")?;
+        let visibility = row["visibility"]
+            .as_str()
+            .filter(|value| matches!(*value, "private" | "public"))
+            .ok_or("提案の公開範囲が未確認です。再同期してから見送ってください。")?;
+        let fit_mode = row["fit_mode"]
+            .as_str()
+            .filter(|value| matches!(*value, "native" | "mochifitter"))
+            .ok_or("提案の適用方式が未確認です。再同期してから見送ってください。")?;
+        let actionable_now = row["actionable_now"]
+            .as_bool()
+            .ok_or("提案の実行可否が未確認です。再同期してから見送ってください。")?;
         let id = uuid::Uuid::new_v4().to_string();
         let rejection = json!({
             "selection_id": id,
-            "origin": row["origin"].as_str().unwrap_or("scheduled"),
+            "origin": origin,
             "decision": "rejected",
             "supersedes_selection_id": target_id,
             "avatar_product_key": row["avatar_product_key"],
             "avatar_prefab_guid": row["avatar_prefab_guid"],
             "avatar_package": row["avatar_package"],
             "items": row["items"],
-            "avatar_name": row["avatar_name"].as_str().unwrap_or("Rejected Proposal"),
+            "avatar_name": avatar_name,
             "avatar_display_name": row["avatar_display_name"],
-            "platforms": row["platforms"].as_array().cloned().unwrap_or_else(|| vec![json!("windows")]),
-            "visibility": "private",
+            "platforms": platforms,
+            "visibility": visibility,
             "upload_mode": "new",
-            "fit_mode": row["fit_mode"].as_str().unwrap_or("native"),
+            "fit_mode": fit_mode,
             "overrides": [],
             "compatibility_confirmed": false,
             "compatibility_source": "proposal",
             "proposal_key": row["proposal_key"],
-            "actionable_now": row["actionable_now"].as_bool().unwrap_or(false),
+            "actionable_now": actionable_now,
             "condition_hash": row["condition_hash"],
         });
         let path = Path::new(&self.project_root())
@@ -8015,6 +8106,15 @@ impl App {
         Ok(())
     }
 
+    fn platform_installed(&self, key: &str) -> bool {
+        if self.catalog.platform_support.is_empty() {
+            // Legacy catalogs without platform_support remain compatible.
+            return key == "windows";
+        }
+        // A missing key in a populated support map is unconfirmed, never assumed.
+        self.catalog.platform_support.get(key).copied().unwrap_or(false)
+    }
+
     fn missing_selected_platform_names(&self) -> Vec<&'static str> {
         if self.catalog.platform_support.is_empty() {
             return Vec::new();
@@ -8022,9 +8122,7 @@ impl App {
         [("windows", "Windows"), ("quest", "Quest"), ("ios", "iOS")]
             .into_iter()
             .zip(self.platforms)
-            .filter_map(|((k, lbl), sel)| {
-                (sel && !self.catalog.platform_support.get(k).copied().unwrap_or(k == "windows")).then_some(lbl)
-            })
+            .filter_map(|((k, lbl), sel)| (sel && !self.platform_installed(k)).then_some(lbl))
             .collect()
     }
 
@@ -8143,6 +8241,17 @@ impl App {
             return Err("先に「再同期」を完了してください".into());
         }
         let avatar = self.avatar.as_ref().ok_or("アバターを選んでください")?.clone();
+        let avatar_display_name = self
+            .catalog
+            .products
+            .iter()
+            .find(|p| p.product_key == avatar)
+            .map(|p| p.name.trim().to_owned())
+            .filter(|name| {
+                !kaihen_runtime::naming::is_uuid_like(name)
+                    && kaihen_runtime::naming::is_valid_display_segment(name)
+            })
+            .ok_or("選択したアバターの表示名が未設定または内部IDのみです。再同期して選び直してください。")?;
         let name = if self.name.trim().is_empty() {
             std::iter::once(&avatar)
                 .chain(self.items.iter())
@@ -8159,21 +8268,6 @@ impl App {
         } else {
             self.name.trim().to_owned()
         };
-        let avatar_display_name = self
-            .catalog
-            .products
-            .iter()
-            .find(|p| p.product_key == avatar)
-            .map(|p| p.name.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                name.split(" + ")
-                    .next()
-                    .unwrap_or(name.as_str())
-                    .trim()
-                    .to_owned()
-            });
         let source = self.selection_source().ok_or("衣装と選択したPrefabの対応・変換元/先を確認してください")?;
         let (remove_objects, floor_adjust_offset, overrides) = serialize_modifications(
             &self.remove_objects_input,
@@ -8192,8 +8286,15 @@ impl App {
                 .iter()
                 .find(|p| &p.product_key == key)
                 .map(|p| p.name.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_default();
+                .filter(|name| {
+                    !kaihen_runtime::naming::is_uuid_like(name)
+                        && kaihen_runtime::naming::is_valid_display_segment(name)
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "衣装の表示名が未設定または内部IDのみです（{key}）。再同期して選び直してください。"
+                    )
+                })?;
             let item_rem = self
                 .item_removals
                 .get(key)
@@ -8242,6 +8343,7 @@ impl App {
         let mut request = json!({
             "selection_id": id,
             "origin": origin_str,
+            "display_name_schema": 2,
             "avatar_product_key": avatar,
             "avatar_prefab_guid": self.selections.get(&avatar).map(|s| &s.guid),
             "avatar_package": self.selections.get(&avatar).and_then(|s| s.package.as_ref()),
@@ -8296,7 +8398,7 @@ fn extract_lock_owner_diagnostics(output: &str) -> String {
         .map(str::trim)
         .filter_map(|line| line.strip_prefix("blocked:").map(str::trim))
         .filter(|line| !line.is_empty())
-        .map(humanize_user_message)
+        .map(sanitize_user_message)
         .filter(|line| !line.is_empty())
         .collect();
     if lines.is_empty() {
@@ -8310,7 +8412,7 @@ fn extract_lock_owner_diagnostics(output: &str) -> String {
 fn issue_card_cause_summary(row: &Value) -> String {
     let summary_raw = row["symptom_summary"].as_str().unwrap_or("").trim();
     let detail_raw = row["symptom_detail"].as_str().unwrap_or("").trim();
-    let summary = humanize_user_message(summary_raw);
+    let summary = humanize_legacy_history_message(summary_raw);
     let detail = if detail_raw.is_empty() || detail_raw == summary_raw {
         String::new()
     } else {
@@ -8319,7 +8421,7 @@ fn issue_card_cause_summary(row: &Value) -> String {
             .map(str::trim)
             .find(|line| !line.is_empty())
             .unwrap_or("");
-        let cleaned = humanize_user_message(first);
+        let cleaned = humanize_legacy_history_message(first);
         if cleaned.is_empty() || cleaned == summary {
             String::new()
         } else {
@@ -8705,12 +8807,9 @@ impl App {
                                 "CAU準備完了のアバターがありません。".into()
                             }
                         } else {
-                            humanize_user_message(&notice)
+                            sanitize_user_message(&notice)
                         };
-                        if status.success()
-                            && (notice.contains("確認用にUnityを起動しました")
-                                || notice.contains("Unity launched"))
-                        {
+                        if status.success() && notice.contains("確認用にUnityを起動しました") {
                             let now = Instant::now();
                             let mut ids = self.last_open_review_ids.clone();
                             if ids.is_empty() {
@@ -8794,7 +8893,7 @@ impl App {
                                     if reason.is_empty() {
                                         "処理の一部が停止しました。エラー内容を確認してください。".to_owned()
                                     } else {
-                                        format!("処理の一部が停止しました：{}", humanize_user_message(&reason))
+                                        format!("処理の一部が停止しました：{}", sanitize_user_message(&reason))
                                     }
                                 };
                                 if status.success() {
@@ -8876,7 +8975,7 @@ impl App {
                         } else if task == "install-vrc-get" {
                             "VPM管理ツール (vrc-get) の自動導入に失敗しました。".to_owned()
                         } else if let Some(reason) = extract_stopped_or_last_reason(&output) {
-                            format!("処理を完了できませんでした：{}", humanize_user_message(&reason))
+                            format!("処理を完了できませんでした：{}", sanitize_user_message(&reason))
                         } else {
                             format!("処理の完了とカタログ更新を確認できませんでした ({status})")
                         };
@@ -9056,7 +9155,7 @@ impl App {
             });
 
             // Single concise status line (full logs & paths live inside 環境・詳細)
-            let display_status = humanize_user_message(&self.status);
+            let display_status = sanitize_user_message(&self.status);
             let phase = self.status_phase;
             let phase_failure = phase.is_failure();
             let active_attempt_pending = self.cached_flags.active_attempt_exists && idle;
@@ -9072,7 +9171,7 @@ impl App {
                     "▲ 前回の作成処理が途中で止まっています。「安全に中断を取り消して再開」で元に戻して再開できます。".to_owned()
                 }
             } else if let Some(error) = &self.watch_error {
-                format!("▲ 自動更新の監視が停止しています（右上の「再同期」で更新できます）：{}", concise_status_line(&humanize_user_message(error)))
+                format!("▲ 自動更新の監視が停止しています（右上の「再同期」で更新できます）：{}", concise_status_line(&sanitize_user_message(error)))
             } else if self.ready && idle && changed_at.is_some() {
                 "ファイルの変更を検知しました。更新が落ち着くと自動で再同期します。".to_owned()
             } else if !display_status.is_empty() {
@@ -9148,7 +9247,7 @@ impl App {
             if show_recovery_bar {
                 let blocked = self.blocked_retry.clone();
                 let cause = if let Some((_, _, diag)) = &blocked {
-                    humanize_user_message(diag)
+                    sanitize_user_message(diag)
                 } else if active_attempt_pending {
                     if phase_failure && !display_status.is_empty() {
                         format!(
@@ -9161,7 +9260,7 @@ impl App {
                 } else if let Some(error) = &self.watch_error {
                     format!(
                         "自動更新の監視が停止しています。{}",
-                        concise_status_line(&humanize_user_message(error))
+                        concise_status_line(&sanitize_user_message(error))
                     )
                 } else if !display_status.is_empty() {
                     concise_status_line(&display_status)
@@ -10224,13 +10323,16 @@ impl App {
                                 self.public_confirmed = false;
                                 ui.label(egui::RichText::new("対応機種 (Platform)").small().color(theme::MUTED_FOREGROUND));
                                 ui.horizontal_wrapped(|ui| {
-                                    for ((selected, label), key) in self
+                                    let installed_by_platform =
+                                        ["windows", "quest", "ios"].map(|key| self.platform_installed(key));
+                                    for (((selected, label), key), installed) in self
                                         .platforms
                                         .iter_mut()
                                         .zip(["Windows", "Quest", "iOS"])
                                         .zip(["windows", "quest", "ios"])
+                                        .zip(installed_by_platform)
                                     {
-                                        let installed = self.catalog.platform_support.get(key).copied().unwrap_or(key == "windows");
+                                        let _ = key;
                                         let caption = if installed { label.to_owned() } else { format!("{label} (未導入)") };
                                         ui.checkbox(selected, caption);
                                     }
@@ -13981,12 +14083,21 @@ mod tests {
     #[test]
     fn lock_diagnostics_and_action_required_classification_work() {
         let diag = extract_lock_owner_diagnostics(
-            "KaihenFactory 0.1.0 | task: create-avatar\nblocked: another local writer holds the lock (pid=1234 (running), command=refresh-catalog)\n",
+            "KaihenFactory 0.1.0 | task: create-avatar\nblocked: 別の処理が実行中です (pid=1234 (running), command=refresh-catalog)\n",
         );
         assert!(diag.contains("別の処理が実行中"));
         assert!(!diag.contains("pid="));
         assert!(!diag.contains("command="));
         assert!(!diag.contains("refresh-catalog"));
+        // English lock diagnostics from legacy producers are sanitized but not
+        // masked by translation on live paths.
+        let english_diag = extract_lock_owner_diagnostics(
+            "KaihenFactory 0.1.0 | task: create-avatar\nblocked: another local writer holds the lock (pid=1234 (running), command=refresh-catalog)\n",
+        );
+        assert!(english_diag.contains("another local writer holds the lock"));
+        assert!(!english_diag.contains("別の処理が実行中"));
+        assert!(!english_diag.contains("pid="));
+        assert!(!english_diag.contains("command="));
         let fallback = extract_lock_owner_diagnostics("KaihenFactory 0.1.0 | task: create-avatar\n");
         assert_eq!(fallback, "別の処理が実行中です。完了してから再試行してください。");
 
@@ -14822,7 +14933,7 @@ mod tests {
         let mut widget_id = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let resp = accessible_singleline_text_edit(ui, &mut buf, "検索", 180.0);
+                let resp = accessible_singleline_text_edit_named(ui, &mut buf, "検索", "検索", 180.0);
                 widget_id = Some(resp.id);
             });
         });
@@ -14841,12 +14952,17 @@ mod tests {
         };
         let _ = ctx.run(raw_input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let resp = accessible_singleline_text_edit(ui, &mut buf, "検索", 180.0);
+                let resp = accessible_singleline_text_edit_named(ui, &mut buf, "検索", "検索", 180.0);
                 changed = resp.changed();
             });
         });
         assert!(changed);
         assert_eq!(buf, "MikoDress");
+
+        // Missing labels fail closed instead of receiving the generic "入力欄" fallback.
+        assert_eq!(explicit_accessible_label("  クローゼット検索  "), "クローゼット検索");
+        let unnamed = std::panic::catch_unwind(|| explicit_accessible_label("   "));
+        assert!(unnamed.is_err(), "unnamed AccessKit text input must fail closed");
     }
 
     #[test]
@@ -14971,7 +15087,7 @@ mod tests {
         app.input_watch = Some(watch);
 
         let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
-        writeln!(log, "stopped: Close Unity Editor first").unwrap();
+        writeln!(log, "stopped: Unity Editorが開いているため処理できません。Unity Editorを閉じてから再試行してください。").unwrap();
         writeln!(log, "KAIHEN_SYNC_COMPLETE").unwrap();
         log.as_file_mut().flush().unwrap();
 
@@ -15337,7 +15453,7 @@ mod tests {
 
         // Verify open-review task completion surfaces KAIHEN_REVIEW_NOTICE and restores ready state.
         let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
-        writeln!(log, "KAIHEN_REVIEW_NOTICE: Unity launched for review.").unwrap();
+        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。").unwrap();
         log.as_file_mut().flush().unwrap();
         #[cfg(target_os = "windows")]
         let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
@@ -16505,6 +16621,13 @@ mod tests {
         assert!(app.missing_selected_platform_names().is_empty());
         assert!(app.action_disabled_reason().is_none());
         assert!(app.selection_source().is_some());
+
+        // A populated support map missing a platform key is unconfirmed, never assumed.
+        app.catalog.platform_support.remove("windows");
+        assert_eq!(app.missing_selected_platform_names(), vec!["Windows"]);
+        assert!(app.action_disabled_reason().unwrap().contains("Windows"));
+        app.catalog.platform_support.insert("windows".into(), true);
+        assert!(app.missing_selected_platform_names().is_empty());
     }
 
     #[test]
@@ -16619,26 +16742,31 @@ mod tests {
         );
         assert!(parse_progress_step("通常の状態テキスト").is_none());
 
-        let humanized = humanize_user_message("Close Unity Editor first");
+        let humanized = humanize_legacy_history_message("Close Unity Editor first");
         assert!(humanized.contains("Unity Editorが開いているため"));
         assert!(!humanized.contains("Close Unity"));
-        let with_ids = humanize_user_message(
+
+        // Live runtime messages must not be silently translated from English;
+        // new runtime paths are expected to emit Japanese causes directly.
+        let live_english = sanitize_user_message("Close Unity Editor first");
+        assert_eq!(live_english, "Close Unity Editor first");
+        let live_ids = sanitize_user_message(
             "処理を完了できませんでした：pid=1234 command=create-avatar avtr_11111111-2222-3333-4444-555555555555",
         );
-        assert!(with_ids.contains("Unity") || !with_ids.is_empty());
-        assert!(!with_ids.contains("pid="));
-        assert!(!with_ids.contains("command="));
-        assert!(!with_ids.contains("avtr_"));
-        assert!(!with_ids.contains("11111111-2222"));
+        assert!(live_ids.contains("Unity") || !live_ids.is_empty());
+        assert!(!live_ids.contains("pid="));
+        assert!(!live_ids.contains("command="));
+        assert!(!live_ids.contains("avtr_"));
+        assert!(!live_ids.contains("11111111-2222"));
 
-        let conflict = humanize_user_message(
+        let conflict = sanitize_user_message(
             "stopped: 11111111-1111-4111-8111-111111111111 依存アセットの候補が複数あり、同じGUIDの内容が異なるため上書きせず停止しました（候補: b12345/a.unitypackage、b12345/b.unitypackage）。このままでは衣装の依存関係を確定できないため改変を開始できません。対象パッケージの版を整理するか、Unityへ目的の依存アセットを手動導入して再同期してください。",
         );
-        assert!(conflict.starts_with("依存アセットの候補が複数あり"));
+        assert!(conflict.contains("依存アセットの候補が複数あり"));
         assert!(!conflict.contains("11111111-2222"));
         assert!(conflict.contains("b12345/a.unitypackage"));
         assert!(conflict.contains("再同期してください"));
-        let cli_stripped = humanize_user_message("check-setup --fix を実行するか mise run open-app");
+        let cli_stripped = sanitize_user_message("check-setup --fix を実行するか mise run open-app");
         assert!(!cli_stripped.contains("check-setup --fix"));
         assert!(!cli_stripped.contains("mise run"));
         assert!(cli_stripped.contains("足りない準備を自動修復"));
@@ -18664,7 +18792,7 @@ mod tests {
         let mut app2 = ux_ready_gallery_app(root2.path(), ctx2.clone());
         app2.review_watch_frozen = true;
         let mut log = tempfile::NamedTempFile::new_in(root2.path().join("logs")).unwrap();
-        writeln!(log, "KAIHEN_REVIEW_NOTICE: Unity launched for review.").unwrap();
+        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。").unwrap();
         log.as_file_mut().flush().unwrap();
         #[cfg(target_os = "windows")]
         let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();

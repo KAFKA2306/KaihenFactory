@@ -17,6 +17,10 @@ namespace KaihenFactory {
         public const string AvatarFallback = "Avatar";
         public const string OutfitFallback = "Outfit";
         public const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
+
+        public static bool IsValidDisplaySegment(string raw) {
+            return !string.IsNullOrWhiteSpace(raw) && SanitizeSegment(raw, "").Length > 0;
+        }
         static readonly Regex UuidPattern = new Regex(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
             RegexOptions.Compiled);

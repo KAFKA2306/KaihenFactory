@@ -233,7 +233,34 @@ pub fn request_display_name(row: &Value, combination_context: Option<&Value>) ->
     naming::systematic_name(&avatar, &item_names)
 }
 
-pub fn request_display_name_for_id(unity: &Path, selection_id: &str) -> String {
+/// New-generation requests (display_name_schema >= 2) must carry meaningful
+/// explicit display names; never accept values that would fall back to
+/// "Avatar"/"Outfit" or expose UUID-only identifiers.
+pub fn require_new_generation_display_names(
+    avatar_name: &str,
+    item_names: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let avatar = avatar_name.trim();
+    if !naming::is_valid_display_segment(avatar) {
+        return Err(
+            "新方式の予約にはアバターの表示名が必要です。再同期して選び直してください。".into(),
+        );
+    }
+    let mut cleaned_items = Vec::with_capacity(item_names.len());
+    for (idx, name) in item_names.iter().enumerate() {
+        let trimmed = name.trim();
+        if !naming::is_valid_display_segment(trimmed) {
+            return Err(format!(
+                "新方式の予約には衣装 #{} の表示名が必要です。再同期して選び直してください。",
+                idx + 1
+            ));
+        }
+        cleaned_items.push(trimmed.to_owned());
+    }
+    Ok((avatar.to_owned(), cleaned_items))
+}
+
+fn request_display_name_for_id(unity: &Path, selection_id: &str) -> String {
     if let Ok(sid) = validate_uuid_str(selection_id) {
         if let Ok(path) = safe_rel(unity, &format!(".kaihenfactory/requests/{sid}.json")) {
             if path.is_file() {
@@ -1303,19 +1330,29 @@ pub fn job_for(
     }
 
     let upload_mode = row.get("upload_mode").and_then(Value::as_str).unwrap_or("");
-    let raw_vis = row.get("visibility").and_then(Value::as_str);
-    let (allowed_vis, default_vis): (&[&str], Option<&str>) = match upload_mode {
-        "new" => (&["private", "public"], Some("private")),
-        "update" => (&["preserve", "private", "public"], Some("preserve")),
-        _ => (&[], None),
+    let allowed_vis: &[&str] = match upload_mode {
+        "new" => &["private", "public"],
+        "update" => &["preserve", "private", "public"],
+        _ => &[],
     };
-    let visibility = raw_vis.or(default_vis).unwrap_or("");
+    let visibility = row.get("visibility").and_then(Value::as_str).unwrap_or("");
     let public_confirmed = row.get("public_confirmed").and_then(Value::as_bool) == Some(true);
     if visibility == "public" && !public_confirmed {
         return Err(ActionError::Other(
             "公開アップロードには事前確認が必要です。確認してから再実行してください".into(),
         ));
     }
+    let display_schema = match row.get("display_name_schema") {
+        None => 1u64,
+        Some(value) => value
+            .as_u64()
+            .filter(|schema| *schema == 1 || *schema == 2)
+            .ok_or_else(|| {
+                ActionError::Other(
+                    "表示名スキーマが未対応です。再同期して保存し直してください。".into(),
+                )
+            })?,
+    };
 
     let avatar_prefab_guid = row
         .get("avatar_prefab_guid")
@@ -1405,9 +1442,28 @@ pub fn job_for(
         .as_object()
         .cloned()
         .ok_or_else(|| ActionError::Other("処理情報が不正です".into()))?;
-    let (avatar_display_name, item_display_names) = request_display_names(row, combination_context);
+    let (avatar_display_name, item_display_names) = if display_schema >= 2 {
+        let explicit_avatar = row
+            .get("avatar_display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let explicit_items: Vec<String> = items
+            .iter()
+            .map(|item| {
+                item.get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        require_new_generation_display_names(explicit_avatar, &explicit_items)
+            .map_err(ActionError::Other)?
+    } else {
+        request_display_names(row, combination_context)
+    };
     let output_name = naming::systematic_name(&avatar_display_name, &item_display_names);
     out.insert("avatar_name".into(), json!(avatar_name));
+    out.insert("display_name_schema".into(), json!(display_schema));
     out.insert("avatar_display_name".into(), json!(avatar_display_name));
     out.insert("item_display_names".into(), json!(item_display_names));
     out.insert("output_name".into(), json!(output_name));
@@ -2262,6 +2318,27 @@ pub fn propose_edit(
     }
 
     let new_id = Uuid::new_v4().to_string();
+    let base_items = base
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "元コーデの衣装リストが不正です。再同期して確認してください".to_owned())?;
+    let (base_avatar, base_item_names) = request_display_names(&base, None);
+    let (avatar_display_name, item_display_names) =
+        require_new_generation_display_names(&base_avatar, &base_item_names)?;
+    if item_display_names.len() != base_items.len() {
+        return Err("元コーデの衣装表示名を確認できません。再同期して確認してください".into());
+    }
+    let normalized_items: Vec<Value> = base_items
+        .iter()
+        .zip(item_display_names.iter())
+        .map(|(item, name)| {
+            let mut normalized = item.clone();
+            if let Some(obj) = normalized.as_object_mut() {
+                obj.insert("display_name".into(), json!(name));
+            }
+            normalized
+        })
+        .collect();
     let mut prop = Map::new();
     for k in [
         "avatar_product_key",
@@ -2288,6 +2365,9 @@ pub fn propose_edit(
     prop.insert("selection_id".into(), json!(new_id));
     prop.insert("origin".into(), json!("natural_language"));
     prop.insert("decision".into(), json!("proposed"));
+    prop.insert("display_name_schema".into(), json!(2));
+    prop.insert("avatar_display_name".into(), json!(avatar_display_name));
+    prop.insert("items".into(), Value::Array(normalized_items));
     prop.insert("upload_mode".into(), json!("new"));
     prop.insert("visibility".into(), json!("private"));
     prop.insert("compatibility_confirmed".into(), json!(false));
@@ -6431,8 +6511,11 @@ pub fn run_propose(
         } else {
             0.0
         };
-        let av_name = av_prod.get("name").and_then(Value::as_str).unwrap_or("");
-        let it_name = it_prod.get("name").and_then(Value::as_str).unwrap_or("");
+        let av_name_raw = av_prod.get("name").and_then(Value::as_str).unwrap_or("");
+        let it_name_raw = it_prod.get("name").and_then(Value::as_str).unwrap_or("");
+        let (av_name, it_names) =
+            require_new_generation_display_names(av_name_raw, &[it_name_raw.to_owned()])?;
+        let it_name = it_names.into_iter().next().unwrap_or_default();
 
         let (score, reason, caveats): (f64, String, Vec<&str>) = if used_before {
             if conv_req {
@@ -6480,7 +6563,7 @@ pub fn run_propose(
         let mut item_entry = json!({
             "product_key": it_key,
             "prefab_guid": it_guid,
-            "display_name": it_name,
+            "display_name": it_name.clone(),
             "package": {"source": it_src, "sha256": it_sha},
             "remove_objects": [],
             "fit_mode": fit_mode,
@@ -6552,6 +6635,7 @@ pub fn run_propose(
             "selection_id": prop_id,
             "origin": "scheduled",
             "decision": "proposed",
+            "display_name_schema": 2,
             "avatar_product_key": cand["avatar_product_key"],
             "avatar_prefab_guid": cand["avatar_prefab_guid"],
             "avatar_package": cand["avatar_package"],
@@ -7101,6 +7185,68 @@ mod naming_contract_tests {
             result_prefab_path(unity, sid, None),
             format!("Assets/KaihenFactory/Prefabs/{sid}.prefab")
         );
+    }
+
+    #[test]
+    fn job_for_schema2_requires_explicit_display_names_and_visibility() {
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let aid = "22222222-2222-4222-8222-222222222222";
+        let attempt = json!({
+            "attempt_id": aid,
+            "selection_id": sid,
+            "request_hash": "e".repeat(64),
+        });
+        let base = json!({
+            "selection_id": sid,
+            "decision": "accepted",
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "a".repeat(32),
+            "avatar_name": "Aster + Dress A",
+            "avatar_display_name": "Aster",
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "b".repeat(32),
+                "display_name": "Dress A",
+            }],
+            "display_name_schema": 2,
+            "platforms": ["windows"],
+            "upload_mode": "new",
+            "visibility": "private",
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual",
+        });
+        let job = job_for(&base, &attempt, None, None, None).unwrap();
+        assert_eq!(job["display_name_schema"], json!(2));
+        assert_eq!(job["output_name"], json!("Aster_Dress_A"));
+
+        let expect_err = |mutate: &dyn Fn(&mut Value), needle: &str| {
+            let mut bad = base.clone();
+            mutate(&mut bad);
+            let err = job_for(&bad, &attempt, None, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(needle), "error was: {err}");
+            assert!(!err.contains("Invalid"), "error must be Japanese: {err}");
+            assert!(!err.contains("Unsupported"), "error must be Japanese: {err}");
+        };
+        expect_err(&|row| row["avatar_display_name"] = json!(""), "表示名");
+        expect_err(&|row| row["avatar_display_name"] = json!("   "), "表示名");
+        expect_err(&|row| row["avatar_display_name"] = json!(sid), "表示名");
+        expect_err(&|row| row["avatar_display_name"] = json!("___"), "表示名");
+        expect_err(&|row| row["items"][0]["display_name"] = json!(""), "表示名");
+        expect_err(&|row| row["items"][0]["display_name"] = json!("___"), "表示名");
+        expect_err(&|row| row["display_name_schema"] = json!(3), "表示名スキーマ");
+        expect_err(&|row| row["display_name_schema"] = json!("2"), "表示名スキーマ");
+        expect_err(&|row| {
+            row.as_object_mut().unwrap().remove("visibility");
+        }, "公開範囲");
+
+        let err = require_new_generation_display_names("", &["Dress A".to_owned()]).unwrap_err();
+        assert!(err.contains("表示名") && err.contains("再同期"), "{err}");
+        let err = require_new_generation_display_names("Aster", &["".to_owned()]).unwrap_err();
+        assert!(err.contains("表示名") && err.contains("再同期"), "{err}");
+        let err = require_new_generation_display_names(sid, &["Dress A".to_owned()]).unwrap_err();
+        assert!(err.contains("表示名") && err.contains("再同期"), "{err}");
     }
 
     #[test]

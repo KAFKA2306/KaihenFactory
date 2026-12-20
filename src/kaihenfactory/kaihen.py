@@ -796,6 +796,11 @@ def naming_is_uuid_like(value):
     )
 
 
+def naming_is_valid_display_segment(value):
+    """New-generation requests must not rely on Avatar/Outfit fallbacks."""
+    return isinstance(value, str) and bool(naming_sanitize_segment(value, ""))
+
+
 def prefab_path_for_output_name(output_name):
     return f"{_PREFAB_DIRECTORY}/{output_name}.prefab"
 
@@ -860,6 +865,19 @@ def resolve_request_display_names(row, combination_context=None):
 def request_display_name(row, combination_context=None):
     avatar, item_names = resolve_request_display_names(row, combination_context)
     return naming_systematic_name(avatar, item_names)
+
+
+def require_new_generation_display_names(avatar_name, item_names):
+    """Resolve explicit names for a newly written request (schema 2) without
+    falling back to the legacy Avatar/Outfit defaults."""
+    if not naming_is_valid_display_segment(avatar_name):
+        raise ValueError("新方式の予約にはアバターの表示名が必要です。再同期して選び直してください。")
+    cleaned_items = []
+    for idx, name in enumerate(item_names or ()):
+        if not naming_is_valid_display_segment(name):
+            raise ValueError(f"新方式の予約には衣装 #{idx + 1} の表示名が必要です。再同期して選び直してください。")
+        cleaned_items.append(name.strip())
+    return avatar_name.strip(), cleaned_items
 
 
 def selection_display_name(unity, selection_id, row=None):
@@ -3643,9 +3661,23 @@ def parse_open_review_selection_args(args):
     return selection_ids
 
 
+def _review_selection_row_text(row, field, selection_id):
+    labels = {
+        "avatar_name": "アバター名",
+        "platform": "プラットフォーム",
+        "visibility": "公開範囲",
+    }
+    value = row.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"選択したコーデの{labels.get(field, field)}が未設定です。GUIで送信対象を確認してから再同期してください（{selection_id}）。"
+        )
+    return value.strip()
+
+
 def resolve_review_selection(uploads, selection_ids):
     # Fail closed: empty, duplicate, missing, or non-CAU-ready selections never
-    # fall back to every pending upload.
+    # fall back to every pending upload, nor to guessed name/platform/visibility.
     if not selection_ids:
         raise ValueError("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでください。")
     requested = []
@@ -3663,6 +3695,8 @@ def resolve_review_selection(uploads, selection_ids):
         selection_id = row.get("selection_id")
         if isinstance(selection_id, str) and selection_id:
             groups.setdefault(selection_id, []).append(row)
+    allowed_platforms = ("windows", "quest", "ios")
+    allowed_visibility = ("private", "public")
     targets = []
     for selection_id in requested:
         rows = groups.get(selection_id)
@@ -3673,8 +3707,8 @@ def resolve_review_selection(uploads, selection_ids):
         setting_path = f"{REVIEW_SETTING_DIRECTORY}/{selection_id}.asset"
         output_guids = set()
         platforms = set()
-        visibility = "private"
-        avatar_name = ""
+        visibility = None
+        avatar_name = None
         for row in rows:
             if row.get("upload_setting_id") != setting_path:
                 raise ValueError("選択したコーデのCAU設定が一致しません。再同期して選び直してください。")
@@ -3682,22 +3716,35 @@ def resolve_review_selection(uploads, selection_ids):
             if not isinstance(guid, str) or not guid.strip():
                 raise ValueError("選択したコーデの出力Prefabがありません。再作成してから選び直してください。")
             output_guids.add(guid.strip())
-            platform = row.get("platform")
-            if isinstance(platform, str) and platform.strip():
-                platforms.add(platform.strip())
-            vis = row.get("visibility")
-            if isinstance(vis, str) and vis.strip():
-                visibility = vis.strip()
-            name = row.get("avatar_name")
-            if isinstance(name, str) and name.strip():
-                avatar_name = name.strip()
+            platform = _review_selection_row_text(row, "platform", selection_id)
+            if platform not in allowed_platforms:
+                raise ValueError(
+                    f"選択したコーデのプラットフォームが不正です（対応: windows / quest / ios）: {platform}"
+                )
+            platforms.add(platform)
+            row_visibility = _review_selection_row_text(row, "visibility", selection_id)
+            if row_visibility not in allowed_visibility:
+                raise ValueError(
+                    f"選択したコーデの公開範囲が不正です（対応: private / public）: {row_visibility}"
+                )
+            row_name = _review_selection_row_text(row, "avatar_name", selection_id)
+            if naming_is_uuid_like(row_name) or not naming_is_valid_display_segment(row_name):
+                raise ValueError("選択したコーデのアバター名が未設定または内部IDのみです。GUIで確認してから再同期してください。")
+            if visibility is not None and visibility != row_visibility:
+                raise ValueError("選択したコーデの公開範囲がプラットフォーム間で一致しません。再同期して選び直してください。")
+            if avatar_name is not None and avatar_name != row_name:
+                raise ValueError("選択したコーデのアバター名がプラットフォーム間で一致しません。再同期して選び直してください。")
+            visibility = row_visibility
+            avatar_name = row_name
         if len(output_guids) != 1:
             raise ValueError("選択したコーデの出力が複数あります。再同期して選び直してください。")
+        if not platforms or visibility is None or avatar_name is None:
+            raise ValueError("選択したコーデの確認情報が不足しています。再同期して選び直してください。")
         targets.append({
             "selection_id": selection_id,
             "upload_setting_id": setting_path,
             "output_prefab_guid": next(iter(output_guids)),
-            "avatar_name": avatar_name or "名称未設定アバター",
+            "avatar_name": avatar_name,
             "visibility": visibility,
             "platforms": sorted(platforms),
         })
@@ -4265,11 +4312,11 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
     guid = lambda x: isinstance(x, str) and re.fullmatch("[0-9a-fA-F]{32}", x)
     items = row.get("items")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-        raise ValueError("Invalid item list")
+        raise ValueError("衣装リストの形式が不正です。再同期して選び直してください。")
     raw_fit_mode = row.get("fit_mode")
     fit_mode = "native" if raw_fit_mode is None or raw_fit_mode == "" else str(raw_fit_mode).strip().lower()
     if fit_mode not in ("native", "mochifitter"):
-        raise ValueError(f"Unsupported fit_mode: {fit_mode!r}")
+        raise ValueError(f"未対応の適用方式です: {fit_mode!r}")
     source_character = str(row.get("source_character") or "").strip()
     target_character = str(row.get("target_character") or "").strip()
     profile_id = str(row.get("profile_id") or "").strip()
@@ -4277,7 +4324,7 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
     avatar_only = (not items and row.get("compatibility_source") == "avatar_only"
                    and row.get("compatibility_confirmed") is False)
     if avatar_only and fit_mode != "native":
-        raise ValueError("MochiFitter requires at least one outfit item")
+        raise ValueError("MochiFitterを使うには衣装を1つ以上選んでください")
     if items and (row.get("compatibility_confirmed") is not True
                   or row.get("compatibility_source") not in ("manual", "previous_upload", "mochifitter")):
         raise CompatibilityUnconfirmed(
@@ -4342,22 +4389,21 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
     if (not isinstance(platforms, list) or not platforms
             or any(p not in ("windows", "quest", "ios") for p in platforms)
             or len(set(platforms)) != len(platforms)):
-        raise ValueError("Choose at least one supported platform")
+        raise ValueError("対応するプラットフォームを1つ以上選んでください")
+    display_schema = row.get("display_name_schema", 1)
+    if type(display_schema) is not int or display_schema not in (1, 2):
+        raise ValueError("表示名スキーマが未対応です。再同期して保存し直してください。")
     upload_mode = row.get("upload_mode")
     visibility = row.get("visibility")
     if upload_mode == "new":
         allowed_vis = ("private", "public")
-        if visibility is None:
-            visibility = "private"
     elif upload_mode == "update":
         allowed_vis = ("preserve", "private", "public")
-        if visibility is None:
-            visibility = "preserve"
     else:
         allowed_vis = ()
     public_confirmed = row.get("public_confirmed") is True
     if visibility == "public" and not public_confirmed:
-        raise ValueError("Public upload requires explicit pre-upload confirmation (public_confirmed=true)")
+        raise ValueError("公開アップロードには事前確認が必要です。確認してから再実行してください")
     if (visibility not in allowed_vis or upload_mode not in ("new", "update")
         or (upload_mode == "update") != bool(blueprint_id)
         or (upload_mode == "new" and row.get("update_from_selection_id"))
@@ -4366,7 +4412,7 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only)
         or any(not guid(i.get("prefab_guid")) for i in items)):
-        raise ValueError("Invalid request fields or unsupported upload mode/visibility")
+        raise ValueError("予約内容に不正な項目があるか、未対応のアップロード方法・公開範囲です")
 
     item_attach_targets = []
     for item in items:
@@ -4384,10 +4430,23 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
 
     ids = [i["prefab_guid"].lower() for i in items]
     if len(set(ids)) != len(ids) or row["avatar_prefab_guid"].lower() in ids:
-        raise ValueError("Duplicate or self-referential outfit")
-    avatar_display_name, item_display_names = resolve_request_display_names(row, combo_ctx)
+        raise ValueError("同じ衣装が重複しているか、アバター自身が衣装に含まれています")
+    if display_schema >= 2:
+        avatar_display_name = row.get("avatar_display_name")
+        if not naming_is_valid_display_segment(avatar_display_name):
+            raise ValueError("この予約にはアバターの表示名がありません。再同期して選び直してください。")
+        avatar_display_name = avatar_display_name.strip()
+        item_display_names = []
+        for idx, item in enumerate(items):
+            name = item.get("display_name")
+            if not naming_is_valid_display_segment(name):
+                raise ValueError(f"この予約には衣装 #{idx + 1} の表示名がありません。再同期して選び直してください。")
+            item_display_names.append(name.strip())
+    else:
+        avatar_display_name, item_display_names = resolve_request_display_names(row, combo_ctx)
     output_name = naming_systematic_name(avatar_display_name, item_display_names)
     return {**attempt, "avatar_name": row["avatar_name"],
+            "display_name_schema": display_schema,
             "avatar_display_name": avatar_display_name,
             "item_display_names": item_display_names,
             "output_name": output_name,
@@ -6522,7 +6581,7 @@ def run(
             missing_platforms = [p for p in job["platforms"] if not platform_support.get(p, False)]
             if missing_platforms:
                 raise ImportDependencyError(
-                    "Missing Unity Build Support for platform(s): " + ", ".join(missing_platforms),
+                    "Unity Build Supportが未導入のプラットフォームがあります: " + ", ".join(missing_platforms),
                     error_code="missing_unity_build_support",
                     missing_prerequisites=[{
                         "kind": "unity_build_support",
@@ -6963,12 +7022,22 @@ def propose_edit(unity, data, selection_id, instruction):
         key = lambda o: (o["kind"], o["target_path"], o["name"])
         overrides = [o for o in overrides if key(o) != key(override)] + [override]
     new_id = str(uuid.uuid4())
-    proposal = {k: base[k] for k in ("avatar_product_key", "avatar_prefab_guid", "avatar_package", "items",
-                                    "avatar_name", "avatar_display_name", "platforms", "fit_mode",
-                                    "source_character", "target_character",
-                                    "profile_id", "strip_base_clothing", "mod_base_remove_objects", "mod_base_keep_objects",
-                                    "remove_objects", "floor_adjust_offset") if k in base}
+    base_items = base.get("items")
+    if not isinstance(base_items, list) or any(not isinstance(item, dict) for item in base_items):
+        raise ValueError("元コーデの衣装リストが不正です。再同期して確認してください")
+    avatar_display_name, item_display_names = require_new_generation_display_names(
+        *resolve_request_display_names(base)
+    )
+    if len(item_display_names) != len(base_items):
+        raise ValueError("元コーデの衣装表示名を確認できません。再同期して確認してください")
+    proposal = {k: base[k] for k in ("avatar_product_key", "avatar_prefab_guid", "avatar_package",
+                                     "avatar_name", "platforms", "fit_mode",
+                                     "source_character", "target_character",
+                                     "profile_id", "strip_base_clothing", "mod_base_remove_objects", "mod_base_keep_objects",
+                                     "remove_objects", "floor_adjust_offset") if k in base}
     proposal.update(selection_id=new_id, origin="natural_language", decision="proposed",
+                    display_name_schema=2, avatar_display_name=avatar_display_name,
+                    items=[{**item, "display_name": name} for item, name in zip(base_items, item_display_names)],
                     upload_mode="new", visibility="private", compatibility_confirmed=False,
                     compatibility_source="proposal", actionable_now=True, overrides=overrides,
                     proposal_reason=f"元コーデ {request_display_name(base)} のローカルAI編集案。対象と値を確認してから採用してください。")
@@ -7115,6 +7184,9 @@ def run_propose(booth, unity, data, db_dir, target):
         it_prod = products_by_key.get(it_key)
         if not av_prod or not it_prod or not av_prod["can_select_avatar"] or not it_prod["can_add_item"]:
             continue
+        av_display_name, [it_display_name] = require_new_generation_display_names(
+            av_prod.get("name"), [it_prod.get("name")]
+        )
         default_av = av_prod.get("default_avatar_prefab") or {}
         av_guid = default_av.get("guid")
         av_pkg = (
@@ -7140,11 +7212,11 @@ def run_propose(booth, unity, data, db_dir, target):
                 reason = f"過去の成功設定を再適用できる変換候補 ({src_char} -> {dst_char})"
             else:
                 score = 120.0 + affinity * 5.0 + (10.0 if av_prod.get("single_prefab") else 0.0)
-                reason = f"過去に成功したコーデを再試行 ({it_prod['name']})"
+                reason = f"過去に成功したコーデを再試行 ({it_display_name})"
             caveats = ["過去の成功実績あり・見た目は再確認してください"]
         elif not conv_req:
             score = 100.0 + affinity * 5.0 + (10.0 if av_prod.get("single_prefab") else 0.0)
-            reason = f"所持アバター向け商品記載の未着用コーデ ({it_prod['name']})"
+            reason = f"所持アバター向け商品記載の未着用コーデ ({it_display_name})"
             caveats = ["対応実績が未確認です。対応を確認してから試着してください"]
         else:
             score = (80.0 if mf_owned else (65.0 if mf_free else 45.0)) + affinity * 4.0
@@ -7161,7 +7233,7 @@ def run_propose(booth, unity, data, db_dir, target):
             "items": [{
                 "product_key": it_key,
                 "prefab_guid": it_guid,
-                "display_name": it_prod["name"],
+                "display_name": it_display_name,
                 "package": {"source": it_src, "sha256": it_sha},
                 "remove_objects": [],
                 "fit_mode": fit_mode,
@@ -7171,8 +7243,8 @@ def run_propose(booth, unity, data, db_dir, target):
                     **({"profile_id": prof_id} if prof_id else {}),
                 } if conv_req else {}),
             }],
-            "avatar_name": f"{av_prod['name']} + {it_prod['name']}",
-            "avatar_display_name": av_prod["name"],
+            "avatar_name": f"{av_display_name} + {it_display_name}",
+            "avatar_display_name": av_display_name,
             "fit_mode": fit_mode,
             "source_character": src_char if conv_req else None,
             "target_character": dst_char if conv_req else None,
@@ -7206,6 +7278,7 @@ def run_propose(booth, unity, data, db_dir, target):
             "selection_id": prop_id,
             "origin": "scheduled",
             "decision": "proposed",
+            "display_name_schema": 2,
             "avatar_product_key": cand["avatar_product_key"],
             "avatar_prefab_guid": cand["avatar_prefab_guid"],
             "avatar_package": cand["avatar_package"],

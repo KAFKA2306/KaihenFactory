@@ -194,6 +194,14 @@ pub fn is_uuid_like(value: &str) -> bool {
     true
 }
 
+/// New-generation requests (display_name_schema >= 2) must carry explicit,
+/// meaningful display names. Never accept a name that would silently become
+/// the legacy "Avatar"/"Outfit" fallback (empty, whitespace-only, forbidden
+/// punctuation only, or an internal UUID).
+pub fn is_valid_display_segment(value: &str) -> bool {
+    !value.trim().is_empty() && !sanitize_segment(value, "").is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

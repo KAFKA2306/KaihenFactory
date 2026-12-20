@@ -1469,34 +1469,82 @@ pub fn resolve_review_selection_from_uploads(
             let platform = row
                 .get("platform")
                 .and_then(Value::as_str)
-                .unwrap_or("windows")
-                .trim();
-            if !platform.is_empty() {
-                platforms.insert(platform.to_owned());
+                .map(str::trim)
+                .unwrap_or("");
+            if !matches!(platform, "windows" | "quest" | "ios") {
+                return Err(format!(
+                    "選択したコーデのプラットフォームが未確認または不正です（対応: windows / quest / ios）: {platform}"
+                ));
             }
+            platforms.insert(platform.to_owned());
             let vis = row
                 .get("visibility")
                 .and_then(Value::as_str)
-                .unwrap_or("private")
-                .trim();
-            if !vis.is_empty() {
+                .map(str::trim)
+                .unwrap_or("");
+            if !matches!(vis, "private" | "public") {
+                return Err(format!(
+                    "選択したコーデの公開範囲が未確認または不正です（対応: private / public）: {vis}"
+                ));
+            }
+            if let Some(previous) = &visibility {
+                if previous != vis {
+                    return Err(
+                        "選択したコーデの公開範囲がプラットフォーム間で一致しません。再同期して選び直してください。"
+                            .into(),
+                    );
+                }
+            } else {
                 visibility = Some(vis.to_owned());
             }
-            if let Some(name) = row
+            let name = row
                 .get("avatar_name")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .unwrap_or("");
+            if name.is_empty()
+                || super::naming::is_uuid_like(name)
+                || !super::naming::is_valid_display_segment(name)
             {
+                return Err(
+                    "選択したコーデのアバター名が未設定または内部IDのみです。GUIで確認してから再同期してください。"
+                        .into(),
+                );
+            }
+            if let Some(previous) = &avatar_name {
+                if previous != name {
+                    return Err(
+                        "選択したコーデのアバター名がプラットフォーム間で一致しません。再同期して選び直してください。"
+                            .into(),
+                    );
+                }
+            } else {
                 avatar_name = Some(name.to_owned());
             }
+        }
+        let output_guid = output_guid.ok_or_else(|| {
+            "選択したコーデの出力Prefabがありません。再作成してから選び直してください。"
+                .to_owned()
+        })?;
+        let visibility = visibility.ok_or_else(|| {
+            "選択したコーデの公開範囲が未確認です。再同期して選び直してください。".to_owned()
+        })?;
+        let avatar_name = avatar_name.ok_or_else(|| {
+            "選択したコーデのアバター名が未設定です。GUIで確認してから再同期してください。"
+                .to_owned()
+        })?;
+        if platforms.is_empty() {
+            return Err(
+                "選択したコーデのプラットフォームが未確認です。再同期して選び直してください。"
+                    .into(),
+            );
         }
         targets.push(ReviewTarget {
             selection_id: id.clone(),
             upload_setting_id: setting_path,
-            output_prefab_guid: output_guid.unwrap_or_default(),
-            avatar_name: avatar_name.unwrap_or_else(|| "名称未設定アバター".into()),
-            visibility: visibility.unwrap_or_else(|| "private".into()),
+            output_prefab_guid: output_guid,
+            avatar_name,
+            visibility,
             platforms: platforms.into_iter().collect(),
         });
     }
