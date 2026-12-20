@@ -3032,6 +3032,18 @@ fn create_avatar_task_args(selection_id: Option<&str>) -> Vec<String> {
     }
 }
 
+fn create_avatar_batch_task_args(selection_ids: &[String]) -> Vec<String> {
+    if selection_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["--".to_owned()];
+    for id in selection_ids {
+        args.push("--selection-id".to_owned());
+        args.push(id.clone());
+    }
+    args
+}
+
 fn create_avatar_unity_only_task_args(selection_id: &str) -> Vec<String> {
     vec![
         "--".into(),
@@ -3561,6 +3573,329 @@ struct ProposalTryonPlan {
     center_tab: &'static str,
     opens_unity_review: bool,
     registers_cau_selection: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TryonTrayEntry {
+    id: u64,
+    proposal: Value,
+    confirm_unproven: bool,
+    selection_id: Option<String>,
+    last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayEntryView {
+    title: String,
+    status_label: String,
+    tone: theme::Tone,
+    cause: Option<String>,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct TrayUiActions {
+    batch_requested: bool,
+    clear_requested: bool,
+    remove_entry: Option<u64>,
+    retry_entry: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComparisonCandidate {
+    selection_id: String,
+    title: String,
+    upload: Value,
+    request: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComparisonDiffField {
+    label: &'static str,
+    values: Vec<String>,
+    differs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComparisonColumnSpec {
+    selection_id: String,
+    title: String,
+    angle: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum ComparisonLayout {
+    #[default]
+    TwoUp,
+    FourUp,
+}
+
+impl ComparisonLayout {
+    fn columns(self) -> usize {
+        match self {
+            Self::TwoUp => 2,
+            Self::FourUp => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum TryonAngle {
+    #[default]
+    Front,
+    Diagonal,
+    Back,
+    Feet,
+}
+
+impl TryonAngle {
+    const ALL: [Self; 4] = [Self::Front, Self::Diagonal, Self::Back, Self::Feet];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Diagonal => "diagonal",
+            Self::Back => "back",
+            Self::Feet => "feet",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Front => "正面",
+            Self::Diagonal => "斜め",
+            Self::Back => "背面",
+            Self::Feet => "足元",
+        }
+    }
+}
+
+fn comparison_items_label(request: Option<&Value>, upload: &Value, products: &[Product]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(items) = request.and_then(|row| row["items"].as_array()) {
+        for item in items {
+            let key = item["product_key"].as_str().unwrap_or("");
+            let name = products
+                .iter()
+                .find(|p| p.product_key == key && p.can_item())
+                .map(|p| p.name.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    item["display_name"]
+                        .as_str()
+                        .or_else(|| item["name"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    if key.is_empty() {
+                        None
+                    } else {
+                        let cleaned = strip_internal_identifiers(key);
+                        (!cleaned.is_empty() && cleaned != "（ID省略）").then_some(cleaned)
+                    }
+                });
+            if let Some(name) = name {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            return names.join("＋");
+        }
+        if items.is_empty() {
+            return "アバター単体".to_owned();
+        }
+    }
+    upload_card_display_name(upload, "アバター単体")
+}
+
+fn comparison_fit_label(request: Option<&Value>) -> String {
+    let Some(req) = request else {
+        return "通常適用 (native)".to_owned();
+    };
+    let fit = req["fit_mode"].as_str().unwrap_or("native");
+    if fit.eq_ignore_ascii_case("mochifitter") {
+        let src = req["source_character"].as_str().unwrap_or("").trim();
+        let dst = req["target_character"].as_str().unwrap_or("").trim();
+        let prof = req["profile_id"].as_str().unwrap_or("").trim();
+        if src.is_empty() && dst.is_empty() {
+            "MochiFitter変換".to_owned()
+        } else if prof.is_empty() {
+            format!("MochiFitter変換（{src} → {dst}）")
+        } else {
+            format!("MochiFitter変換（{src} → {dst} / Profile {prof}）")
+        }
+    } else {
+        "通常適用 (native)".to_owned()
+    }
+}
+
+fn comparison_platforms_label(request: Option<&Value>, upload: &Value) -> String {
+    if let Some(platforms) = request
+        .and_then(|row| row["platforms"].as_array())
+        .filter(|a| !a.is_empty())
+    {
+        let names: Vec<String> = platforms
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !names.is_empty() {
+            return names.join(" / ");
+        }
+    }
+    upload["platform"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_uppercase())
+        .unwrap_or_else(|| "WINDOWS".to_owned())
+}
+
+fn comparison_visibility_label(request: Option<&Value>, upload: &Value) -> String {
+    let raw = request
+        .and_then(|row| row["visibility"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| upload["visibility"].as_str())
+        .unwrap_or("private");
+    cau_review_visibility_label(raw)
+}
+
+fn comparison_adjustments_label(request: Option<&Value>) -> String {
+    let Some(req) = request else {
+        return "調整なし".to_owned();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(overrides) = req["overrides"].as_array().filter(|a| !a.is_empty()) {
+        let mut kinds: Vec<String> = Vec::new();
+        for ov in overrides {
+            let kind = match ov["kind"].as_str().unwrap_or("") {
+                "blendshape" => "シェイプキー",
+                "toggle" => "表示切替",
+                "material_color" => "色",
+                "" => continue,
+                other => other,
+            };
+            if !kinds.iter().any(|k| k == kind) {
+                kinds.push(kind.to_owned());
+            }
+        }
+        if kinds.is_empty() {
+            parts.push(format!("調整{}件", overrides.len()));
+        } else {
+            parts.push(format!("{} {}件", kinds.join("・"), overrides.len()));
+        }
+    }
+    if let Some(removed) = req["remove_objects"].as_array().filter(|a| !a.is_empty()) {
+        parts.push(format!("オブジェクト除去{}件", removed.len()));
+    }
+    if let Some(offset) = req["floor_adjust_offset"].as_f64().filter(|v| v.is_finite()) {
+        parts.push(format!("床調整 {offset:+.2}m"));
+    }
+    if req["strip_base_clothing"].as_bool() == Some(true) {
+        parts.push("素体衣装を自動除去".to_owned());
+    }
+    if let Some(removed) = req["mod_base_remove_objects"].as_array().filter(|a| !a.is_empty()) {
+        parts.push(format!("ModBase除去{}件", removed.len()));
+    }
+    if let Some(keep) = req["mod_base_keep_objects"].as_array().filter(|a| !a.is_empty()) {
+        parts.push(format!("ModBase保持{}件", keep.len()));
+    }
+    if let Some(items) = req["items"].as_array() {
+        let removed: usize = items
+            .iter()
+            .map(|item| item["remove_objects"].as_array().map(Vec::len).unwrap_or(0))
+            .sum();
+        if removed > 0 {
+            parts.push(format!("衣装パーツ除去{removed}件"));
+        }
+    }
+    if parts.is_empty() {
+        "調整なし".to_owned()
+    } else {
+        parts.join(" / ")
+    }
+}
+
+fn comparison_status_label(upload: &Value) -> String {
+    if let Some(label) = upload["display_status_label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return label.to_owned();
+    }
+    if let Some(label) = upload["progress_label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return label.to_owned();
+    }
+    match upload["state"].as_str().unwrap_or("") {
+        "pending" => "試着作成待ち",
+        "stopped" => "作成停止",
+        "compatibility_unconfirmed" => "試着確認待ち",
+        "output_missing" => "出力要確認",
+        "cau_registered" => "CAU準備完了",
+        "upload_review_required" => "外観要確認",
+        "upload_confirmed_cau" | "upload_confirmed_manual" => "アップロード済み",
+        _ => "状態不明",
+    }
+    .to_owned()
+}
+
+fn comparison_diff_fields(
+    candidates: &[ComparisonCandidate],
+    products: &[Product],
+) -> Vec<ComparisonDiffField> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let rows: Vec<Vec<(&'static str, String)>> = candidates
+        .iter()
+        .map(|cand| {
+            let req = cand.request.as_ref();
+            vec![
+                ("衣装", comparison_items_label(req, &cand.upload, products)),
+                ("適用方式", comparison_fit_label(req)),
+                ("対象Platform", comparison_platforms_label(req, &cand.upload)),
+                ("公開設定", comparison_visibility_label(req, &cand.upload)),
+                ("調整", comparison_adjustments_label(req)),
+                ("状態", comparison_status_label(&cand.upload)),
+            ]
+        })
+        .collect();
+    let mut fields = Vec::with_capacity(rows[0].len());
+    for idx in 0..rows[0].len() {
+        let label = rows[0][idx].0;
+        let values: Vec<String> = rows.iter().map(|r| r[idx].1.clone()).collect();
+        let differs = values.iter().skip(1).any(|value| value != &values[0]);
+        fields.push(ComparisonDiffField {
+            label,
+            values,
+            differs,
+        });
+    }
+    fields
+}
+
+fn comparison_column_specs(
+    candidates: &[ComparisonCandidate],
+    layout: ComparisonLayout,
+    angle: TryonAngle,
+) -> Vec<ComparisonColumnSpec> {
+    candidates
+        .iter()
+        .take(layout.columns())
+        .map(|cand| ComparisonColumnSpec {
+            selection_id: cand.selection_id.clone(),
+            title: cand.title.clone(),
+            angle: angle.key(),
+        })
+        .collect()
 }
 
 fn resolve_restored_item_fit(
@@ -4187,6 +4522,13 @@ struct App {
     setup_diag: SetupDiagnostics,
     review_selected_ids: Vec<String>,
     review_confirm_open: bool,
+    tryon_tray: Vec<TryonTrayEntry>,
+    next_tray_entry_id: u64,
+    comparison_layout: ComparisonLayout,
+    comparison_angle: TryonAngle,
+    comparison_focus: Option<String>,
+    comparison_zoom: Option<String>,
+    comparison_adopted_id: Option<String>,
 }
 
 impl App {
@@ -4313,6 +4655,13 @@ impl App {
             setup_diag,
             review_selected_ids: Vec::new(),
             review_confirm_open: false,
+            tryon_tray: Vec::new(),
+            next_tray_entry_id: 1,
+            comparison_layout: ComparisonLayout::default(),
+            comparison_angle: TryonAngle::default(),
+            comparison_focus: None,
+            comparison_zoom: None,
+            comparison_adopted_id: None,
         };
         if app.paths.iter().any(|p| p.is_empty()) || app.config_error {
             app.show_env_drawer = true;
@@ -6281,6 +6630,584 @@ impl App {
                 "{}; 作成を開始できませんでした。「保存済みを実行」で再開してください。{e}",
                 plan.saved_message
             )),
+        }
+    }
+
+    fn add_to_tryon_tray(&mut self, row: &Value, confirm_unproven: bool) -> Result<String, String> {
+        let readiness = proposal_readiness(row);
+        match readiness {
+            ProposalReadiness::MissingProfile => return Err(proposal_missing_conditions(row)),
+            ProposalReadiness::NeedsConfirmation if !confirm_unproven => {
+                return Err(proposal_confirmation_reason(row));
+            }
+            _ => {}
+        }
+        let proposal_id = row["selection_id"]
+            .as_str()
+            .ok_or("提案の識別子がありません。")?;
+        if self
+            .tryon_tray
+            .iter()
+            .any(|entry| entry.proposal["selection_id"].as_str() == Some(proposal_id))
+        {
+            return Ok("この提案はすでに試着トレイに追加済みです。".to_owned());
+        }
+        let id = self.next_tray_entry_id;
+        self.next_tray_entry_id = self.next_tray_entry_id.wrapping_add(1);
+        let title = request_card_display_name(row, &self.catalog.products);
+        self.tryon_tray.push(TryonTrayEntry {
+            id,
+            proposal: row.clone(),
+            confirm_unproven,
+            selection_id: None,
+            last_error: None,
+        });
+        Ok(format!(
+            "「{title}」を試着トレイに追加しました（{}件）。「4アングル試着」タブでまとめてバッチ試着を開始できます。",
+            self.tryon_tray.len()
+        ))
+    }
+
+    fn tray_failure_cause(&self, row: &Value) -> String {
+        let selection_id = row["selection_id"].as_str().unwrap_or("");
+        if let Some(issue) = self.catalog.issues.iter().find(|issue| {
+            issue["state"].as_str() == Some("open")
+                && issue["selection_id"].as_str() == Some(selection_id)
+        }) {
+            let summary = issue["symptom_summary"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    issue["symptom"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(summary) = summary {
+                return humanize_user_message(summary);
+            }
+        }
+        if let Some(text) = format_upload_guidance(row, true) {
+            return text;
+        }
+        "試着の作成に失敗しました。原因を確認してから、この案だけ再試行してください。".to_owned()
+    }
+
+    fn tray_entry_view(&self, entry: &TryonTrayEntry) -> TrayEntryView {
+        let title = {
+            let name = request_card_display_name(&entry.proposal, &self.catalog.products);
+            if name.trim().is_empty() || name == "改変予約" {
+                "提案コーデ".to_owned()
+            } else {
+                name
+            }
+        };
+        if let Some(err) = entry.last_error.as_ref().filter(|s| !s.trim().is_empty()) {
+            return TrayEntryView {
+                title,
+                status_label: "開始できません".to_owned(),
+                tone: theme::Tone::Danger,
+                cause: Some(err.clone()),
+                failed: true,
+            };
+        }
+        let Some(selection_id) = entry.selection_id.as_deref() else {
+            return TrayEntryView {
+                title,
+                status_label: "トレイ待機".to_owned(),
+                tone: theme::Tone::Neutral,
+                cause: None,
+                failed: false,
+            };
+        };
+        let Some(row) = self
+            .catalog
+            .uploads
+            .iter()
+            .find(|row| row["selection_id"].as_str() == Some(selection_id))
+        else {
+            return TrayEntryView {
+                title,
+                status_label: "試着待ち（再同期で反映）".to_owned(),
+                tone: theme::Tone::Accent,
+                cause: None,
+                failed: false,
+            };
+        };
+        let state = row["state"].as_str().unwrap_or("");
+        let label = row["display_status_label"]
+            .as_str()
+            .or_else(|| row["progress_label"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| comparison_status_label(row));
+        match state {
+            "stopped" | "compatibility_unconfirmed" | "output_missing" => TrayEntryView {
+                title,
+                status_label: label,
+                tone: upload_state_tone(Some(state)),
+                cause: Some(self.tray_failure_cause(row)),
+                failed: true,
+            },
+            "upload_review_required" => TrayEntryView {
+                title,
+                status_label: label,
+                tone: upload_state_tone(Some(state)),
+                cause: None,
+                failed: false,
+            },
+            "cau_registered" | "upload_confirmed_cau" | "upload_confirmed_manual" | "pending" => {
+                TrayEntryView {
+                    title,
+                    status_label: label,
+                    tone: upload_state_tone(Some(state)),
+                    cause: None,
+                    failed: false,
+                }
+            }
+            _ => TrayEntryView {
+                title,
+                status_label: label,
+                tone: upload_state_tone(Some(state)),
+                cause: format_upload_guidance(row, true),
+                failed: false,
+            },
+        }
+    }
+
+    fn start_tray_batch_tryon(&mut self) -> Result<Vec<String>, String> {
+        if !self.ready {
+            return Err("先に「再同期」を完了してください。".into());
+        }
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("他の処理の完了を待っています…".into());
+        }
+        let pending_indices: Vec<usize> = self
+            .tryon_tray
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.selection_id.is_none())
+            .map(|(idx, _)| idx)
+            .collect();
+        if pending_indices.is_empty() {
+            return Err("トレイに未実行の提案がありません。失敗した案は「この案だけ再試行」で個別に再試行できます。".into());
+        }
+        let mut selection_ids: Vec<String> = Vec::new();
+        for idx in pending_indices {
+            let (proposal, confirm_unproven) = {
+                let entry = &self.tryon_tray[idx];
+                (entry.proposal.clone(), entry.confirm_unproven)
+            };
+            match self.plan_proposal_tryon(&proposal, confirm_unproven) {
+                Ok(plan) => {
+                    if !selection_ids.contains(&plan.selection_id) {
+                        selection_ids.push(plan.selection_id.clone());
+                    }
+                    if let Some(entry) = self.tryon_tray.get_mut(idx) {
+                        entry.selection_id = Some(plan.selection_id);
+                        entry.last_error = None;
+                    }
+                }
+                Err(error) => {
+                    if let Some(entry) = self.tryon_tray.get_mut(idx) {
+                        entry.last_error = Some(error);
+                    }
+                }
+            }
+        }
+        if selection_ids.is_empty() {
+            let causes: Vec<String> = self
+                .tryon_tray
+                .iter()
+                .filter_map(|entry| entry.last_error.clone())
+                .collect();
+            return Err(if causes.is_empty() {
+                "トレイの提案を開始できませんでした。".to_owned()
+            } else {
+                format!("トレイの提案を開始できませんでした: {}", causes.join(" / "))
+            });
+        }
+        let args = create_avatar_batch_task_args(&selection_ids);
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.center_tab = CenterTab::Gallery;
+        if let Err(error) = self.start_task("create-avatar", &args_ref) {
+            return Err(format!(
+                "{}件の提案を保存しましたが、バッチ試着を開始できませんでした。保存済みを実行で再開してください。{error}",
+                selection_ids.len()
+            ));
+        }
+        Ok(selection_ids)
+    }
+
+    fn retry_tray_entry(&mut self, entry_id: u64) -> Result<String, String> {
+        let index = self
+            .tryon_tray
+            .iter()
+            .position(|entry| entry.id == entry_id)
+            .ok_or("再試行するトレイの案が見つかりません。")?;
+        let entry = self.tryon_tray[index].clone();
+        let view = self.tray_entry_view(&entry);
+        if !view.failed {
+            return Err("失敗した案だけを個別に再試行できます。".into());
+        }
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("他の処理の完了を待っています…".into());
+        }
+        let selection_id = if let Some(id) = entry.selection_id.clone() {
+            id
+        } else {
+            match self.plan_proposal_tryon(&entry.proposal, entry.confirm_unproven) {
+                Ok(plan) => {
+                    if let Some(stored) = self.tryon_tray.get_mut(index) {
+                        stored.selection_id = Some(plan.selection_id.clone());
+                        stored.last_error = None;
+                    }
+                    plan.selection_id
+                }
+                Err(error) => {
+                    if let Some(stored) = self.tryon_tray.get_mut(index) {
+                        stored.last_error = Some(error.clone());
+                    }
+                    return Err(error);
+                }
+            }
+        };
+        let args = create_avatar_task_args(Some(selection_id.as_str()));
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.center_tab = CenterTab::Gallery;
+        self.start_task("create-avatar", &args_ref)?;
+        Ok(selection_id)
+    }
+
+    fn apply_tray_actions(&mut self, actions: TrayUiActions) {
+        if let Some(entry_id) = actions.remove_entry {
+            self.tryon_tray.retain(|entry| entry.id != entry_id);
+            self.set_status_idle("試着トレイから案を外しました。");
+        }
+        if actions.clear_requested && !self.tryon_tray.is_empty() {
+            self.tryon_tray.clear();
+            self.comparison_focus = None;
+            self.comparison_zoom = None;
+            self.set_status_idle("試着トレイを空にしました。");
+        }
+        if let Some(entry_id) = actions.retry_entry {
+            match self.retry_tray_entry(entry_id) {
+                Ok(_) => self.set_status_running("失敗した案だけを再試行中…"),
+                Err(error) => self.set_status_error(error),
+            }
+        }
+        if actions.batch_requested {
+            match self.start_tray_batch_tryon() {
+                Ok(ids) => self.set_status_running(format!(
+                    "{}件の提案をまとめてバッチ試着中（1回の実行で順番に処理します）",
+                    ids.len()
+                )),
+                Err(error) => self.set_status_error(error),
+            }
+        }
+    }
+
+    fn render_tryon_tray_panel(
+        &self,
+        ui: &mut egui::Ui,
+        idle: bool,
+        has_catalog: bool,
+    ) -> TrayUiActions {
+        let mut actions = TrayUiActions::default();
+        if self.tryon_tray.is_empty() {
+            return actions;
+        }
+        let pending_count = self
+            .tryon_tray
+            .iter()
+            .filter(|entry| entry.selection_id.is_none())
+            .count();
+        theme::card_frame(false).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("試着トレイ").strong());
+                theme::badge(ui, theme::Tone::Neutral, &format!("{}件", self.tryon_tray.len()));
+                if pending_count > 0 {
+                    theme::badge(ui, theme::Tone::Accent, &format!("未実行 {pending_count}件"));
+                }
+                if ui
+                    .add_enabled(
+                        idle && has_catalog && pending_count > 0,
+                        theme::primary_button("まとめてバッチ試着を開始"),
+                    )
+                    .on_hover_text("トレイの未実行案を1つのバッチで順番に4アングル試着します（Unity (CAU) は自動で開きません）。")
+                    .on_disabled_hover_text("同期・処理完了後、または未実行の案がある場合に開始できます。")
+                    .clicked()
+                {
+                    actions.batch_requested = true;
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("トレイを空にする"))
+                    .on_hover_text("トレイの対応付けだけを空にします。保存済みの履歴や生成結果は削除しません。")
+                    .clicked()
+                {
+                    actions.clear_requested = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new("追加した案をまとめて順番に試着し、結果を横並びで比較できます。比較しただけではCAU送信対象になりません。")
+                    .small()
+                    .color(theme::MUTED_FOREGROUND),
+            );
+            ui.add_space(theme::SPACE_1);
+            for entry in &self.tryon_tray {
+                let view = self.tray_entry_view(entry);
+                theme::card_frame(view.failed).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&view.title).strong());
+                        theme::badge(ui, view.tone, &view.status_label);
+                        if view.failed {
+                            theme::badge(ui, theme::Tone::Danger, "要再試行");
+                        }
+                    });
+                    if let Some(cause) = view.cause.as_deref() {
+                        ui.label(
+                            egui::RichText::new(format!("原因: {cause}"))
+                                .small()
+                                .color(if view.failed {
+                                    theme::DANGER_FG
+                                } else {
+                                    theme::MUTED_FOREGROUND
+                                }),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if view.failed {
+                            if ui
+                                .add_enabled(idle, egui::Button::new("この案だけ再試行"))
+                                .on_hover_text("この失敗した案だけを再試行します。他の案は巻き込みません。")
+                                .on_disabled_hover_text("処理の完了後に実行できます。")
+                                .clicked()
+                            {
+                                actions.retry_entry = Some(entry.id);
+                            }
+                        }
+                        if ui
+                            .add_enabled(idle, egui::Button::new("トレイから外す"))
+                            .on_hover_text("この案を試着トレイから外します。保存済みの履歴は削除しません。")
+                            .clicked()
+                        {
+                            actions.remove_entry = Some(entry.id);
+                        }
+                    });
+                });
+                ui.add_space(theme::SPACE_1);
+            }
+        });
+        ui.add_space(theme::SPACE_2);
+        actions
+    }
+
+    fn comparison_request_for(&self, selection_id: &str) -> Option<Value> {
+        let path = Path::new(&self.project_root())
+            .join(".kaihenfactory/requests")
+            .join(format!("{selection_id}.json"));
+        if let Ok(raw) = fs::read(path) {
+            if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+                if value.is_object() {
+                    return Some(value);
+                }
+            }
+        }
+        self.catalog
+            .requests
+            .iter()
+            .find(|row| row["selection_id"].as_str() == Some(selection_id))
+            .cloned()
+    }
+
+    fn comparison_candidate_from_upload(&self, row: &Value) -> Option<ComparisonCandidate> {
+        let selection_id = row["selection_id"].as_str()?.trim();
+        if selection_id.is_empty() {
+            return None;
+        }
+        let request = self.comparison_request_for(selection_id);
+        let title = {
+            let by_upload = upload_card_display_name(row, "");
+            if !by_upload.is_empty() && by_upload != "試着アバター" {
+                by_upload
+            } else if let Some(req) = request.as_ref() {
+                request_card_display_name(req, &self.catalog.products)
+            } else {
+                "試着アバター".to_owned()
+            }
+        };
+        Some(ComparisonCandidate {
+            selection_id: selection_id.to_owned(),
+            title,
+            upload: row.clone(),
+            request,
+        })
+    }
+
+    fn comparison_candidates(&self, rendered_rows: &[&Value]) -> Vec<ComparisonCandidate> {
+        let tray_ids: HashSet<&str> = self
+            .tryon_tray
+            .iter()
+            .filter_map(|entry| entry.selection_id.as_deref())
+            .collect();
+        let mut tray_candidates: Vec<ComparisonCandidate> = rendered_rows
+            .iter()
+            .filter(|row| {
+                row["selection_id"]
+                    .as_str()
+                    .is_some_and(|id| tray_ids.contains(id))
+            })
+            .filter_map(|row| self.comparison_candidate_from_upload(row))
+            .collect();
+        if tray_candidates.len() >= 2 {
+            tray_candidates.truncate(4);
+            return tray_candidates;
+        }
+        if rendered_rows.len() < 2 {
+            return Vec::new();
+        }
+        rendered_rows
+            .iter()
+            .filter_map(|row| self.comparison_candidate_from_upload(row))
+            .take(4)
+            .collect()
+    }
+
+    fn duplicate_comparison_candidate(
+        &mut self,
+        selection_id: &str,
+    ) -> Result<(String, String), String> {
+        if !self.ready {
+            return Err("先に「再同期」を完了してください。".into());
+        }
+        let base_id = uuid::Uuid::parse_str(selection_id)
+            .map_err(|_| "選択内容の識別子が不正です。".to_owned())?
+            .to_string();
+        let request_path = Path::new(&self.project_root())
+            .join(".kaihenfactory/requests")
+            .join(format!("{base_id}.json"));
+        let mut base: Value = if let Ok(raw) = fs::read(&request_path) {
+            serde_json::from_slice(&raw).map_err(|e| format!("元のコーデを読み込めません: {e}"))?
+        } else {
+            self.catalog
+                .requests
+                .iter()
+                .find(|row| row["selection_id"].as_str() == Some(base_id.as_str()))
+                .cloned()
+                .ok_or("複製する保存済みコーデが見つかりません。再同期してから選び直してください。")?
+        };
+        if base["decision"].as_str() != Some("accepted") {
+            return Err("複製できる保存済みコーデが見つかりません。".into());
+        }
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let fit_mode = base["fit_mode"].as_str().unwrap_or("native").to_owned();
+        let obj = base
+            .as_object_mut()
+            .ok_or("元のコーデの形式が不正です。")?;
+        for derived in [
+            "request_hash",
+            "saved_at_ns",
+            "is_current",
+            "display_name",
+            "base_display_name",
+            "display_status_label",
+            "progress_label",
+            "state",
+            "proposal_key",
+            "proposal_score",
+            "condition_hash",
+            "supersedes_selection_id",
+            "request_item_names",
+            "avatar_product_name",
+        ] {
+            obj.remove(derived);
+        }
+        obj.insert("selection_id".into(), json!(new_id));
+        obj.insert("decision".into(), json!("proposed"));
+        obj.insert("origin".into(), json!("manual"));
+        obj.insert("actionable_now".into(), json!(true));
+        obj.insert(
+            "conversion_required".into(),
+            json!(fit_mode.eq_ignore_ascii_case("mochifitter")),
+        );
+        obj.insert("conversion_prepared".into(), json!(true));
+        obj.insert("caveats".into(), json!([]));
+        obj.insert(
+            "proposal_reason".into(),
+            json!("比較スタジオの候補を複製して作成した別案です。"),
+        );
+        let new_request = Value::Object(obj.clone());
+        let title = request_card_display_name(&new_request, &self.catalog.products);
+        let path = Path::new(&self.project_root())
+            .join(".kaihenfactory/requests")
+            .join(format!("{new_id}.json"));
+        atomic_json(&path, &new_request, false)?;
+        self.catalog.proposals.push(new_request.clone());
+        self.restore_selection_from_request(&new_request, true, true, false)?;
+        self.comparison_focus = Some(base_id);
+        Ok((
+            new_id,
+            format!("「{title}」を複製して別案を作成しました（元の案と履歴は変更していません）。"),
+        ))
+    }
+
+    fn adopt_comparison_candidate(&mut self, selection_id: &str) -> Result<(bool, String), String> {
+        if !self.ready {
+            return Err("先に「再同期」を完了してください。".into());
+        }
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("他の処理の完了を待ってから採用してください。".into());
+        }
+        let id = uuid::Uuid::parse_str(selection_id)
+            .map_err(|_| "選択内容の識別子が不正です。".to_owned())?
+            .to_string();
+        let row = self
+            .catalog
+            .uploads
+            .iter()
+            .find(|row| row["selection_id"].as_str() == Some(id.as_str()))
+            .cloned()
+            .ok_or("採用する試着結果がカタログに見つかりません。再同期してから選び直してください。")?;
+        let state = row["state"].as_str().unwrap_or("");
+        let can_approve = row["can_approve_visual"].as_bool() == Some(true);
+        if !(can_approve || state == "cau_registered") {
+            return Err(format_upload_guidance(&row, true)
+                .unwrap_or_else(|| "この案はまだ採用できる状態ではありません。".to_owned()));
+        }
+        let title = {
+            let name = upload_card_display_name(&row, "");
+            if name.is_empty() {
+                "選択した案".to_owned()
+            } else {
+                name
+            }
+        };
+        let previous_selected = self.review_selected_ids.clone();
+        let previous_adopted = self.comparison_adopted_id.clone();
+        self.review_selected_ids = vec![id.clone()];
+        self.comparison_adopted_id = Some(id.clone());
+        self.comparison_focus = Some(id.clone());
+        if can_approve {
+            if let Err(error) = self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
+                self.review_selected_ids = previous_selected;
+                self.comparison_adopted_id = previous_adopted;
+                return Err(error);
+            }
+            Ok((
+                true,
+                format!(
+                    "「{title}」を採用し、外観OKとしてCAU準備を開始しています（他の案は送信対象に含めません）。"
+                ),
+            ))
+        } else {
+            Ok((
+                false,
+                format!(
+                    "「{title}」をCAU準備完了の送信対象として採用しました（他の案は送信対象に含めません）。"
+                ),
+            ))
         }
     }
 
@@ -9878,6 +10805,10 @@ impl App {
                         let mut review_selection_toggle: Option<String> = None;
                         let mut review_watch_recheck_requested = false;
                         let mut review_watch_retry_requested = false;
+                        let mut comparison_zoom_requested: Option<String> = None;
+                        let mut comparison_zoom_close_requested = false;
+                        let mut comparison_duplicate_requested: Option<String> = None;
+                        let mut comparison_adopt_requested: Option<String> = None;
                         let llm_ready = local_llm_configured();
 
                         // Item 188: persistent Unity (CAU) launch watch with elapsed time and safe recovery.
@@ -10175,6 +11106,9 @@ impl App {
                             }
                         }
                         ui.add_space(theme::SPACE_2);
+
+                        let tray_actions = self.render_tryon_tray_panel(ui, idle, has_catalog);
+                        self.apply_tray_actions(tray_actions);
 
                         let gallery = partition_gallery_uploads(
                             &self.catalog.uploads,
@@ -10692,6 +11626,339 @@ self.status_detail.clear();
                                 });
                         }
 
+                        let comparison_candidates = self.comparison_candidates(&rendered_rows);
+                        if comparison_candidates.len() >= 2 {
+                            let diff_fields =
+                                comparison_diff_fields(&comparison_candidates, &self.catalog.products);
+                            let mut local_layout = self.comparison_layout;
+                            let mut local_angle = self.comparison_angle;
+                            let mut local_focus = self
+                                .comparison_focus
+                                .clone()
+                                .filter(|id| {
+                                    comparison_candidates
+                                        .iter()
+                                        .any(|cand| &cand.selection_id == id)
+                                })
+                                .unwrap_or_else(|| comparison_candidates[0].selection_id.clone());
+                            let zoom_id = self.comparison_zoom.clone();
+                            let adopted_id = self.comparison_adopted_id.clone();
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(egui::RichText::new("比較スタジオ").strong());
+                                    ui.label(
+                                        egui::RichText::new("「これを採用」で選んだ1案だけを外観OK→CAU準備へ進めます（比較しただけでは送信対象になりません）。")
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.selectable_value(
+                                        &mut local_layout,
+                                        ComparisonLayout::TwoUp,
+                                        "2-up",
+                                    );
+                                    ui.selectable_value(
+                                        &mut local_layout,
+                                        ComparisonLayout::FourUp,
+                                        "4-up",
+                                    );
+                                    ui.separator();
+                                    for angle in TryonAngle::ALL {
+                                        ui.selectable_value(&mut local_angle, angle, angle.label());
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(idle, egui::Button::new("拡大表示"))
+                                        .on_hover_text("選択中の案を現在の角度で拡大表示します（画像クリックでも拡大できます）。")
+                                        .clicked()
+                                    {
+                                        comparison_zoom_requested = Some(local_focus.clone());
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            idle && has_catalog,
+                                            egui::Button::new("複製して別案を作る"),
+                                        )
+                                        .on_hover_text("選択中の案を新しい提案として複製して左のコーデ構成へ読み込みます。元の案は変更しません。")
+                                        .clicked()
+                                    {
+                                        comparison_duplicate_requested = Some(local_focus.clone());
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            idle && has_catalog,
+                                            theme::primary_button("これを採用"),
+                                        )
+                                        .on_hover_text("選択中の1案だけを外観OK（CAU準備完了へ）の対象として採用します。他の案は送信対象に含めません。")
+                                        .clicked()
+                                    {
+                                        comparison_adopt_requested = Some(local_focus.clone());
+                                    }
+                                    let focus_title = comparison_candidates
+                                        .iter()
+                                        .find(|cand| cand.selection_id == local_focus)
+                                        .map(|cand| cand.title.as_str())
+                                        .unwrap_or("なし");
+                                    ui.label(
+                                        egui::RichText::new(format!("対象: {focus_title}"))
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                    );
+                                });
+                                if let Some(zoom) = zoom_id
+                                    .as_deref()
+                                    .and_then(|id| {
+                                        comparison_candidates
+                                            .iter()
+                                            .find(|cand| cand.selection_id == id)
+                                    })
+                                    .cloned()
+                                {
+                                    ui.add_space(theme::SPACE_1);
+                                    theme::card_frame(true).show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!("拡大表示: {}", zoom.title))
+                                                    .strong(),
+                                            );
+                                            theme::badge(
+                                                ui,
+                                                theme::Tone::Accent,
+                                                local_angle.label(),
+                                            );
+                                            if ui.button("拡大表示を閉じる").clicked() {
+                                                comparison_zoom_close_requested = true;
+                                            }
+                                        });
+                                        let zoom_size = 320.0_f32;
+                                        match self.preview_loader.get_or_request_variant_angle(
+                                            &zoom.selection_id,
+                                            local_angle.key(),
+                                            true,
+                                        ) {
+                                            PreviewLookup::Ready(tex) => {
+                                                let resp = ui.add(egui::Image::new((
+                                                    tex,
+                                                    egui::vec2(zoom_size, zoom_size),
+                                                )));
+                                                resp.widget_info(|| {
+                                                    egui::WidgetInfo::labeled(
+                                                        egui::WidgetType::Image,
+                                                        true,
+                                                        format!(
+                                                            "拡大表示中の画像: {}（{}）",
+                                                            zoom.title,
+                                                            local_angle.label()
+                                                        ),
+                                                    )
+                                                });
+                                            }
+                                            state => {
+                                                let (rect, resp) = ui.allocate_exact_size(
+                                                    egui::vec2(zoom_size, zoom_size),
+                                                    egui::Sense::hover(),
+                                                );
+                                                resp.widget_info(|| {
+                                                    egui::WidgetInfo::labeled(
+                                                        egui::WidgetType::Image,
+                                                        true,
+                                                        format!(
+                                                            "拡大表示中の画像: {}（{}）",
+                                                            zoom.title,
+                                                            local_angle.label()
+                                                        ),
+                                                    )
+                                                });
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::CornerRadius::same(theme::RADIUS),
+                                                    theme::SURFACE_ALT,
+                                                );
+                                                let placeholder = match state {
+                                                    PreviewLookup::Loading
+                                                    | PreviewLookup::NotRequested => "読込中…",
+                                                    _ => "画像なし",
+                                                };
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    placeholder,
+                                                    egui::FontId::proportional(11.0),
+                                                    theme::MUTED_FOREGROUND,
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                                let specs = comparison_column_specs(
+                                    &comparison_candidates,
+                                    local_layout,
+                                    local_angle,
+                                );
+                                ui.add_space(theme::SPACE_1);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "表示角度: {}（全列同期）",
+                                        local_angle.label()
+                                    ))
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                                );
+                                let col_w = ((ui.available_width()
+                                    - 16.0 * specs.len().saturating_sub(1) as f32)
+                                    / specs.len().max(1) as f32)
+                                    .clamp(120.0, 300.0);
+                                ui.horizontal_top(|ui| {
+                                    for spec in &specs {
+                                        let is_focused = local_focus == spec.selection_id;
+                                        let is_adopted = adopted_id.as_deref()
+                                            == Some(spec.selection_id.as_str());
+                                        theme::card_frame(is_focused || is_adopted).show(ui, |ui| {
+                                            ui.set_width(col_w);
+                                            if ui
+                                                .selectable_label(
+                                                    is_focused,
+                                                    egui::RichText::new(&spec.title)
+                                                        .strong()
+                                                        .small(),
+                                                )
+                                                .on_hover_text("クリックでこの案を選択")
+                                                .clicked()
+                                            {
+                                                local_focus = spec.selection_id.clone();
+                                            }
+                                            if is_adopted {
+                                                theme::badge(ui, theme::Tone::Success, "採用中");
+                                            }
+                                            let img_w = (col_w - 8.0).clamp(96.0, 280.0);
+                                            let clicked = match self
+                                                .preview_loader
+                                                .get_or_request_variant_angle(
+                                                    &spec.selection_id,
+                                                    spec.angle,
+                                                    true,
+                                                ) {
+                                                PreviewLookup::Ready(tex) => {
+                                                    let resp = ui
+                                                        .add(
+                                                            egui::Image::new((
+                                                                tex,
+                                                                egui::vec2(img_w, img_w),
+                                                            ))
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .on_hover_text("クリックで拡大表示");
+                                                    resp.widget_info(|| {
+                                                        egui::WidgetInfo::labeled(
+                                                            egui::WidgetType::ImageButton,
+                                                            true,
+                                                            format!(
+                                                                "{} の{}画像を拡大表示",
+                                                                spec.title,
+                                                                local_angle.label()
+                                                            ),
+                                                        )
+                                                    });
+                                                    resp.clicked()
+                                                }
+                                                state => {
+                                                    let (rect, resp) = ui.allocate_exact_size(
+                                                        egui::vec2(img_w, img_w),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    resp.widget_info(|| {
+                                                        egui::WidgetInfo::labeled(
+                                                            egui::WidgetType::ImageButton,
+                                                            true,
+                                                            format!(
+                                                                "{} の{}画像を拡大表示",
+                                                                spec.title,
+                                                                local_angle.label()
+                                                            ),
+                                                        )
+                                                    });
+                                                    ui.painter().rect_filled(
+                                                        rect,
+                                                        egui::CornerRadius::same(theme::RADIUS),
+                                                        theme::SURFACE_ALT,
+                                                    );
+                                                    let placeholder = match state {
+                                                        PreviewLookup::Loading
+                                                        | PreviewLookup::NotRequested => "読込中…",
+                                                        _ => "画像なし",
+                                                    };
+                                                    ui.painter().text(
+                                                        rect.center(),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        placeholder,
+                                                        egui::FontId::proportional(11.0),
+                                                        theme::MUTED_FOREGROUND,
+                                                    );
+                                                    resp.clicked()
+                                                }
+                                            };
+                                            if clicked {
+                                                local_focus = spec.selection_id.clone();
+                                                comparison_zoom_requested =
+                                                    Some(spec.selection_id.clone());
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "角度: {}",
+                                                    local_angle.label()
+                                                ))
+                                                .small()
+                                                .color(theme::MUTED_FOREGROUND),
+                                            );
+                                        });
+                                        ui.add_space(theme::SPACE_1);
+                                    }
+                                });
+                                ui.add_space(theme::SPACE_1);
+                                ui.label(egui::RichText::new("差分項目").strong());
+                                for field in &diff_fields {
+                                    theme::card_frame(field.differs).show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(egui::RichText::new(field.label).strong());
+                                            theme::badge(
+                                                ui,
+                                                if field.differs {
+                                                    theme::Tone::Warning
+                                                } else {
+                                                    theme::Tone::Neutral
+                                                },
+                                                if field.differs { "差分あり" } else { "一致" },
+                                            );
+                                        });
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (idx, value) in field.values.iter().enumerate() {
+                                                let title = comparison_candidates
+                                                    .get(idx)
+                                                    .map(|cand| cand.title.as_str())
+                                                    .unwrap_or("");
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{title}: {value}"
+                                                    ))
+                                                    .small()
+                                                    .color(if field.differs {
+                                                        theme::FOREGROUND
+                                                    } else {
+                                                        theme::MUTED_FOREGROUND
+                                                    }),
+                                                );
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                            self.comparison_layout = local_layout;
+                            self.comparison_angle = local_angle;
+                            self.comparison_focus = Some(local_focus);
+                            ui.add_space(theme::SPACE_2);
+                        }
+
                         if let Some(id) = review_selection_toggle {
                             if let Some(pos) = self.review_selected_ids.iter().position(|x| x == &id) {
                                 self.review_selected_ids.remove(pos);
@@ -10738,6 +12005,26 @@ self.status_detail.clear();
                         if reconcile_requested {
                             match self.start_task("reconcile-uploads", &[]) {
                                 Ok(()) => self.set_status_running("VRChat送信結果を再照合中（再送なし）..."),
+                                Err(e) => self.set_status_error(e),
+                            }
+                        }
+                        if let Some(id) = comparison_zoom_requested {
+                            self.comparison_focus = Some(id.clone());
+                            self.comparison_zoom = Some(id);
+                        }
+                        if comparison_zoom_close_requested {
+                            self.comparison_zoom = None;
+                        }
+                        if let Some(id) = comparison_duplicate_requested {
+                            match self.duplicate_comparison_candidate(&id) {
+                                Ok((_, message)) => self.set_status_idle(message),
+                                Err(e) => self.set_status_error(e),
+                            }
+                        }
+                        if let Some(id) = comparison_adopt_requested {
+                            match self.adopt_comparison_candidate(&id) {
+                                Ok((true, message)) => self.set_status_running(message),
+                                Ok((false, message)) => self.set_status_idle(message),
                                 Err(e) => self.set_status_error(e),
                             }
                         }
@@ -10823,6 +12110,7 @@ self.status_detail.clear();
                         let mut apply_selected = false;
                         let mut reject_selected = false;
                         let mut proposal_tryon_requested: Option<(Value, bool)> = None;
+                        let mut tray_add_requested: Option<(Value, bool)> = None;
                         let mut free_reserve_request: Option<(String, Option<String>)> = None;
                         ui.horizontal_wrapped(|ui| {
                             if ui.add_enabled(idle, egui::Button::new("提案を更新"))
@@ -10856,6 +12144,9 @@ self.status_detail.clear();
                             };
                             ui.label(egui::RichText::new(proposal_hint).small().color(theme::MUTED_FOREGROUND));
                         });
+                        ui.add_space(theme::SPACE_1);
+                        let tray_actions = self.render_tryon_tray_panel(ui, idle, has_catalog);
+                        self.apply_tray_actions(tray_actions);
                         if apply_selected {
                             if let Some(prop) = active_proposals.iter().find(|row| {
                                 row["selection_id"].as_str() == self.selected_proposal_id.as_deref()
@@ -10941,6 +12232,13 @@ self.status_detail.clear();
                                                             {
                                                                 proposal_tryon_requested = Some((prop.clone(), false));
                                                             }
+                                                            if ui.add_enabled(idle && has_catalog, egui::Button::new("トレイに追加"))
+                                                                .on_hover_text("まとめてバッチ試着・比較スタジオ用にこの案を試着トレイへ追加します。")
+                                                                .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                                                .clicked()
+                                                            {
+                                                                tray_add_requested = Some((prop.clone(), false));
+                                                            }
                                                         }
                                                         ProposalReadiness::NeedsConfirmation => {
                                                             ui.label(
@@ -10955,6 +12253,13 @@ self.status_detail.clear();
                                                             {
                                                                 proposal_tryon_requested = Some((prop.clone(), true));
                                                             }
+                                                            if ui.add_enabled(idle && has_catalog, egui::Button::new("対応を確認してトレイに追加"))
+                                                                .on_hover_text("未確認の対応を確認済みとして試着トレイへ追加します。")
+                                                                .on_disabled_hover_text("同期または処理の完了後に実行できます。")
+                                                                .clicked()
+                                                            {
+                                                                tray_add_requested = Some((prop.clone(), true));
+                                                            }
                                                         }
                                                         ProposalReadiness::MissingProfile => {
                                                             let missing = proposal_missing_conditions(prop);
@@ -10964,6 +12269,8 @@ self.status_detail.clear();
                                                                     .color(theme::WARNING_FG),
                                                             );
                                                             ui.add_enabled(false, egui::Button::new("このコーデで試着する"))
+                                                                .on_disabled_hover_text(missing.as_str());
+                                                            ui.add_enabled(false, egui::Button::new("トレイに追加"))
                                                                 .on_disabled_hover_text(missing.as_str());
                                                         }
                                                     }
@@ -10977,6 +12284,12 @@ self.status_detail.clear();
                         if let Some((prop, confirm_unproven)) = proposal_tryon_requested {
                             match self.start_proposal_tryon(&prop, confirm_unproven) {
                                 Ok(plan) => self.set_status_running(format!("{}。4アングル試着を作成中", plan.saved_message)),
+                                Err(e) => self.set_status_error(e),
+                            }
+                        }
+                        if let Some((prop, confirm_unproven)) = tray_add_requested {
+                            match self.add_to_tryon_tray(&prop, confirm_unproven) {
+                                Ok(msg) => self.set_status_idle(msg),
                                 Err(e) => self.set_status_error(e),
                             }
                         }
@@ -16595,5 +17908,627 @@ mod tests {
         let watch = app2.review_watch.as_ref().expect("open-review launch must start watch");
         assert_eq!(watch.selection_ids, vec![sel_id]);
         assert_eq!(watch.state, ReviewWatchState::Launching);
+    }
+
+    // ---- Item 210 try-on tray and comparison studio regressions ----
+
+    fn ux_clickable_count(update: &egui::accesskit::TreeUpdate, label: &str) -> usize {
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label() == Some(label)
+                    && node.supports_action(egui::accesskit::Action::Click)
+            })
+            .count()
+    }
+
+    fn ux_label_count(update: &egui::accesskit::TreeUpdate, label: &str) -> usize {
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && (node.label() == Some(label) || node.value() == Some(label))
+            })
+            .count()
+    }
+
+    fn ux_selection_ids_from_args(args: &[String]) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut idx = 0;
+        while idx < args.len() {
+            if args[idx] == "--selection-id" && idx + 1 < args.len() {
+                ids.push(args[idx + 1].clone());
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+        }
+        ids
+    }
+
+    fn ux_item210_app(root: &Path, ctx: egui::Context) -> App {
+        let mut app = ux_batch_app_with_ctx(root, ctx);
+        app.show_env_drawer = false;
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let item = ux_batch_prefab_product(
+            "local:item", "Dress B", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        let item2 = ux_batch_prefab_product(
+            "local:item2", "Coat C", "clothing", "2002", &"3".repeat(32),
+            "item2/pkg.unitypackage", &"d".repeat(64), 0,
+        );
+        app.catalog.products = vec![avatar, item, item2];
+        app.ready = true;
+        app.capture_tasks = true;
+        app.center_tab = CenterTab::Gallery;
+        app
+    }
+
+    fn ux_assert_no_cau_submission_artifacts(project_root: &Path) {
+        for dir in [
+            project_root.to_path_buf(),
+            project_root.join("Library/KaihenFactory"),
+        ] {
+            assert!(
+                !dir.join("review-selection.json").exists(),
+                "comparison/tray actions must not write review-selection.json under {}",
+                dir.display()
+            );
+        }
+        assert!(
+            !project_root.join("Assets/Uploader").exists(),
+            "comparison/tray actions must not create CAU upload targets"
+        );
+        assert!(
+            !project_root.join("Assets/Uploader/KaihenFactory").exists(),
+            "comparison/tray actions must not create Assets/Uploader/KaihenFactory"
+        );
+    }
+
+    #[test]
+    fn item210_tryon_tray_batches_three_proposals_and_isolates_failure_with_single_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = ux_item210_app(root.path(), ctx);
+
+        let mut proposals = Vec::new();
+        for (idx, sid) in [
+            "aaaaaaaa-1111-4111-8111-111111111111",
+            "bbbbbbbb-2222-4222-8222-222222222222",
+            "cccccccc-3333-4333-8333-333333333333",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut proposal = ux_batch_proposal_payload(
+                sid, "confirmed", true, true, false, false, "native",
+            );
+            proposal["avatar_name"] = json!(format!("Look {}", idx + 1));
+            proposal["avatar_display_name"] = json!(format!("Look {}", idx + 1));
+            proposal["items"][0]["display_name"] = json!(format!("Dress {}", idx + 1));
+            proposal["proposal_key"] = json!(format!("local:av::local:item::test{idx}"));
+            proposals.push(proposal);
+        }
+        app.catalog.proposals = proposals.clone();
+
+        // Proposals cards add a proposal to the tray without starting anything.
+        app.center_tab = CenterTab::Proposals;
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let add_id = ux_find_clickable(&update, "トレイに追加");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, add_id, None);
+        assert_eq!(app.tryon_tray.len(), 1, "Proposals card must add to the try-on tray");
+        let added_id = app.tryon_tray[0].proposal["selection_id"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            proposals.iter().any(|row| row["selection_id"].as_str() == Some(added_id.as_str())),
+            "clicked proposal card must be the one added: {added_id}"
+        );
+        assert!(app.captured_tasks.is_empty(), "adding to tray must not start a task");
+
+        for proposal in &proposals {
+            if proposal["selection_id"].as_str() != Some(added_id.as_str()) {
+                assert!(app.add_to_tryon_tray(proposal, false).is_ok());
+            }
+        }
+        assert_eq!(app.tryon_tray.len(), 3);
+        assert!(
+            app.add_to_tryon_tray(&proposals[0], false).unwrap().contains("すでに"),
+            "duplicate proposal must not add a second tray row"
+        );
+        assert_eq!(app.tryon_tray.len(), 3);
+
+        // One batch action saves each proposal independently and launches ONE batch task.
+        app.center_tab = CenterTab::Gallery;
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "試着トレイ"));
+        for idx in 1..=3 {
+            assert!(
+                labels.iter().any(|l| l.contains(&format!("Look_{idx}"))),
+                "tray must list proposal {idx}: {labels:?}"
+            );
+        }
+        let batch_id = ux_find_clickable(&update, "まとめてバッチ試着を開始");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, batch_id, None);
+        assert_eq!(
+            app.captured_tasks.len(),
+            1,
+            "batch try-on must launch exactly one task: {:?}",
+            app.captured_tasks
+        );
+        let (task, args) = &app.captured_tasks[0];
+        assert_eq!(task, "create-avatar");
+        assert_eq!(args.first().map(String::as_str), Some("--"));
+        assert!(!args.iter().any(|a| a == "--review" || a == "--unity-only"));
+        let batch_ids = ux_selection_ids_from_args(args);
+        assert_eq!(batch_ids.len(), 3, "each tray proposal must get its own selection_id: {args:?}");
+        let mut parsed_args = vec!["create-avatar".to_owned()];
+        parsed_args.extend(args.iter().filter(|arg| arg.as_str() != "--").cloned());
+        let (review_flag, parsed_ids, unity_only_flag) =
+            kaihen_runtime::actions::parse_create_avatar_request_args(&parsed_args).unwrap();
+        assert!(!review_flag && !unity_only_flag);
+        assert_eq!(parsed_ids, batch_ids);
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == "--selection-id").count(),
+            3
+        );
+        for id in &batch_ids {
+            uuid::Uuid::parse_str(id).expect("saved selection_id must be a UUID");
+            let request_path = Path::new(&app.project_root())
+                .join(".kaihenfactory/requests")
+                .join(format!("{id}.json"));
+            let saved: Value =
+                serde_json::from_str(&fs::read_to_string(&request_path).unwrap()).unwrap();
+            assert_eq!(saved["decision"], "accepted");
+            assert_eq!(saved["selection_id"], id.as_str());
+            assert_eq!(saved["items"][0]["product_key"], "local:item");
+        }
+        let unique_ids: HashSet<&String> = batch_ids.iter().collect();
+        assert_eq!(unique_ids.len(), 3, "selection_ids must be distinct");
+        for (idx, entry) in app.tryon_tray.iter().enumerate() {
+            assert_eq!(
+                entry.selection_id.as_deref(),
+                Some(batch_ids[idx].as_str()),
+                "tray entry {idx} must keep its own selection_id"
+            );
+        }
+        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+
+        // Simulate results: entry 2 failed (stopped + Japanese issue cause), others succeeded.
+        let failed_id = batch_ids[1].clone();
+        app.catalog.uploads = vec![
+            json!({
+                "selection_id": batch_ids[0],
+                "avatar_name": "Look 1",
+                "display_name": "Look 1",
+                "state": "upload_review_required",
+                "display_status_label": "外観要確認",
+                "can_approve_visual": true,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "platform": "windows",
+                "visibility": "private"
+            }),
+            json!({
+                "selection_id": failed_id,
+                "avatar_name": "Look 2",
+                "display_name": "Look 2",
+                "state": "stopped",
+                "display_status_label": "作成停止",
+                "stop_reason": "衣装のPrefabが見つかりません。衣装を追加し直してください。",
+                "can_approve_visual": false,
+                "has_complete_previews": false,
+                "platform": "windows",
+                "visibility": "private"
+            }),
+            json!({
+                "selection_id": batch_ids[2],
+                "avatar_name": "Look 3",
+                "display_name": "Look 3",
+                "state": "cau_registered",
+                "display_status_label": "CAU準備完了",
+                "can_approve_visual": false,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "platform": "windows",
+                "visibility": "private"
+            }),
+        ];
+        app.catalog.issues = vec![json!({
+            "issue_id": "issue-failed",
+            "state": "open",
+            "selection_id": failed_id,
+            "stage": "BOOTH資産の取り込み",
+            "symptom_summary": "衣装の読み込みに失敗しました。対応を確認してください。",
+            "symptom": "衣装の読み込みに失敗しました。対応を確認してください。"
+        })];
+        let views: Vec<TrayEntryView> = app
+            .tryon_tray
+            .iter()
+            .map(|entry| app.tray_entry_view(entry))
+            .collect();
+        assert!(!views[0].failed);
+        assert!(views[1].failed, "stopped entry must be treated as failed");
+        assert!(
+            views[1].cause.as_deref().is_some_and(|c| c.contains("衣装")),
+            "failed entry must show a Japanese cause: {:?}",
+            views[1].cause
+        );
+        assert!(!views[2].failed);
+
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        for idx in 1..=3 {
+            assert!(
+                labels.iter().any(|l| l.contains(&format!("Look_{idx}"))),
+                "all tray cases must remain visible after one failure: {labels:?}"
+            );
+        }
+        assert!(
+            labels.iter().any(|l| l.contains("原因:") && l.contains("衣装")),
+            "Japanese cause must be visible in the tray: {labels:?}"
+        );
+        assert_eq!(
+            ux_clickable_count(&update, "この案だけ再試行"),
+            1,
+            "only the failed tray entry may show a retry button: {labels:?}"
+        );
+        assert_eq!(
+            app.tray_entry_view(&app.tryon_tray[0]).status_label,
+            "外観要確認"
+        );
+        assert_eq!(
+            app.tray_entry_view(&app.tryon_tray[2]).status_label,
+            "CAU準備完了"
+        );
+
+        let retry_id = ux_find_clickable(&update, "この案だけ再試行");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, retry_id, None);
+        assert_eq!(
+            app.captured_tasks.len(),
+            2,
+            "retry must launch one more task: {:?}",
+            app.captured_tasks
+        );
+        assert_eq!(app.captured_tasks[1].0, "create-avatar");
+        assert_eq!(
+            app.captured_tasks[1].1,
+            vec![
+                "--".to_owned(),
+                "--selection-id".to_owned(),
+                failed_id.clone()
+            ],
+            "retry must target only the failed case"
+        );
+        assert_eq!(
+            app.tryon_tray[0].selection_id.as_deref(),
+            Some(batch_ids[0].as_str())
+        );
+        assert_eq!(
+            app.tryon_tray[2].selection_id.as_deref(),
+            Some(batch_ids[2].as_str())
+        );
+        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+    }
+
+    fn ux_item210_request(
+        selection_id: &str,
+        title: &str,
+        item_key: &str,
+        item_guid: &str,
+        item_pkg_source: &str,
+        item_pkg_sha: &str,
+        fit_mode: &str,
+        platforms: Vec<&str>,
+        visibility: &str,
+        overrides: Vec<Value>,
+    ) -> Value {
+        let conv = fit_mode == "mochifitter";
+        json!({
+            "selection_id": selection_id,
+            "origin": "manual",
+            "decision": "accepted",
+            "avatar_product_key": "local:av",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "av/pkg.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": item_key,
+                "prefab_guid": item_guid,
+                "package": {"source": item_pkg_source, "sha256": item_pkg_sha},
+                "display_name": if item_key == "local:item2" { "Coat C" } else { "Dress B" },
+                "fit_mode": fit_mode,
+                "source_character": if conv { json!("shinano") } else { Value::Null },
+                "target_character": if conv { json!("milltina") } else { Value::Null },
+                "profile_id": if conv { json!("520->232") } else { Value::Null },
+                "remove_objects": []
+            }],
+            "avatar_name": title,
+            "avatar_display_name": title,
+            "platforms": platforms,
+            "visibility": visibility,
+            "public_confirmed": visibility == "public",
+            "upload_mode": "new",
+            "fit_mode": fit_mode,
+            "source_character": if conv { json!("shinano") } else { Value::Null },
+            "target_character": if conv { json!("milltina") } else { Value::Null },
+            "profile_id": if conv { json!("520->232") } else { Value::Null },
+            "overrides": overrides,
+            "remove_objects": [],
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        })
+    }
+
+    #[test]
+    fn item210_comparison_studio_layout_angle_zoom_diff_duplicate_and_single_adopt() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = ux_item210_app(root.path(), ctx);
+
+        let id1 = "dddddddd-1111-4111-8111-111111111111";
+        let id2 = "eeeeeeee-2222-4222-8222-222222222222";
+        let id3 = "ffffffff-3333-4333-8333-333333333333";
+        let req1 = ux_item210_request(
+            id1, "Look One", "local:item", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), "native",
+            vec!["windows"], "private", vec![],
+        );
+        let req2 = ux_item210_request(
+            id2, "Look Two", "local:item2", &"3".repeat(32),
+            "item2/pkg.unitypackage", &"d".repeat(64), "mochifitter",
+            vec!["windows", "quest"], "public",
+            vec![json!({"kind": "blendshape", "target_path": "", "name": "Eye", "value": 50.0})],
+        );
+        let req3 = ux_item210_request(
+            id3, "Look Three", "local:item", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), "native",
+            vec!["windows"], "private", vec![],
+        );
+        let requests_dir = Path::new(&app.project_root()).join(".kaihenfactory/requests");
+        for (id, row) in [(id1, &req1), (id2, &req2), (id3, &req3)] {
+            fs::write(
+                requests_dir.join(format!("{id}.json")),
+                serde_json::to_string_pretty(row).unwrap(),
+            )
+            .unwrap();
+        }
+        let original_req2_bytes = fs::read(requests_dir.join(format!("{id2}.json"))).unwrap();
+
+        app.catalog.uploads = vec![
+            json!({
+                "selection_id": id1,
+                "avatar_name": "Look One",
+                "display_name": "Look One",
+                "state": "upload_review_required",
+                "display_status_label": "外観要確認",
+                "can_approve_visual": true,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "platform": "windows",
+                "visibility": "private"
+            }),
+            json!({
+                "selection_id": id2,
+                "avatar_name": "Look Two",
+                "display_name": "Look Two",
+                "state": "cau_registered",
+                "display_status_label": "CAU準備完了",
+                "can_approve_visual": false,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "platform": "windows",
+                "visibility": "public"
+            }),
+            json!({
+                "selection_id": id3,
+                "avatar_name": "Look Three",
+                "display_name": "Look Three",
+                "state": "upload_review_required",
+                "display_status_label": "外観要確認",
+                "can_approve_visual": true,
+                "has_complete_previews": true,
+                "preview_status": "rendered",
+                "platform": "windows",
+                "visibility": "private"
+            }),
+        ];
+        app.catalog.requests = vec![req1.clone(), req2.clone(), req3.clone()];
+        app.center_tab = CenterTab::Gallery;
+        app.refresh_cached_flags();
+
+        // Pure comparison helpers: pool >=2, layout caps, shared-angle sync, diff fields.
+        let gallery = partition_gallery_uploads(&app.catalog.uploads, None);
+        let candidates = app.comparison_candidates(&gallery.rendered);
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(
+            comparison_column_specs(&candidates, ComparisonLayout::TwoUp, TryonAngle::Front)
+                .iter()
+                .map(|spec| spec.selection_id.as_str())
+                .collect::<Vec<_>>()
+                .len(),
+            2
+        );
+        let four_up =
+            comparison_column_specs(&candidates, ComparisonLayout::FourUp, TryonAngle::Diagonal);
+        assert_eq!(four_up.len(), 3);
+        assert!(four_up.iter().all(|spec| spec.angle == "diagonal"));
+        let diff_fields = comparison_diff_fields(&candidates, &app.catalog.products);
+        let diff_map: HashMap<&str, &ComparisonDiffField> =
+            diff_fields.iter().map(|field| (field.label, field)).collect();
+        for label in [
+            "衣装",
+            "適用方式",
+            "対象Platform",
+            "公開設定",
+            "調整",
+            "状態",
+        ] {
+            let field = diff_map.get(label).unwrap_or_else(|| panic!("missing diff field {label}"));
+            assert!(field.differs, "field {label} must be marked as differing: {field:?}");
+        }
+        assert!(diff_map["衣装"].values.iter().any(|v| v == "Dress B"));
+        assert!(diff_map["衣装"].values.iter().any(|v| v == "Coat C"));
+        assert!(diff_map["適用方式"].values.iter().any(|v| v.contains("MochiFitter")));
+        assert!(diff_map["調整"].values.iter().any(|v| v.contains("シェイプキー")));
+
+        // UI: studio labels + 2-up default.
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        for expected in [
+            "比較スタジオ",
+            "2-up",
+            "4-up",
+            "正面",
+            "斜め",
+            "背面",
+            "足元",
+            "拡大表示",
+            "複製して別案を作る",
+            "これを採用",
+            "差分項目",
+            "衣装",
+            "適用方式",
+            "対象Platform",
+            "公開設定",
+            "調整",
+            "状態",
+        ] {
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "missing comparison studio label {expected:?}: {labels:?}"
+            );
+        }
+        assert!(app.captured_tasks.is_empty(), "rendering comparison studio must not start tasks");
+        let two_up_labels = ux_label_count(&update, "角度: 正面");
+        assert_eq!(two_up_labels, 2, "2-up must show two synchronized columns");
+
+        // Switch to 4-up: three candidates render as three columns.
+        let four_up_id = ux_find_clickable(&update, "4-up");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, four_up_id, None);
+        assert_eq!(app.comparison_layout, ComparisonLayout::FourUp);
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let four_up_labels = ux_label_count(&update, "角度: 正面");
+        assert_eq!(four_up_labels, 3, "4-up must show all three candidate columns");
+
+        // Angle tab click synchronizes all columns.
+        let diagonal_id = ux_find_clickable(&update, "斜め");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, diagonal_id, None);
+        assert_eq!(app.comparison_angle, TryonAngle::Diagonal);
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        assert_eq!(ux_label_count(&update, "角度: 斜め"), 3);
+        assert_eq!(ux_label_count(&update, "角度: 正面"), 0);
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l.contains("表示角度: 斜め（全列同期）")));
+        assert!(labels.iter().any(|l| l.contains("差分あり")));
+
+        // Click-to-zoom on a column image opens the zoom card; close restores normal columns.
+        let zoom_image = ux_find_clickable(&update, "Look Two の斜め画像を拡大表示");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, zoom_image, None);
+        assert_eq!(app.comparison_focus.as_deref(), Some(id2));
+        assert_eq!(app.comparison_zoom.as_deref(), Some(id2));
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "拡大表示: Look Two"));
+        assert!(labels.iter().any(|l| l == "拡大表示中の画像: Look Two（斜め）"));
+        let close_zoom = ux_find_clickable(&update, "拡大表示を閉じる");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, close_zoom, None);
+        assert!(app.comparison_zoom.is_none());
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        assert!(!ux_tree_labels(&update).iter().any(|l| l == "拡大表示: Look Two"));
+
+        // Duplicate creates a new proposed request/draft without mutating the original.
+        let request_count_before = fs::read_dir(&requests_dir).unwrap().count();
+        let duplicate_id = ux_find_clickable(&update, "複製して別案を作る");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, duplicate_id, None);
+        assert!(app.captured_tasks.is_empty(), "duplicate must not start a generation task");
+        assert_eq!(app.catalog.proposals.len(), 1);
+        let duplicated = app.catalog.proposals[0].clone();
+        let new_id = duplicated["selection_id"].as_str().unwrap().to_owned();
+        assert_ne!(new_id, id2);
+        uuid::Uuid::parse_str(&new_id).expect("duplicate selection_id must be a UUID");
+        assert_eq!(duplicated["decision"], "proposed");
+        assert_eq!(duplicated["items"][0]["product_key"], "local:item2");
+        assert!(
+            duplicated["proposal_reason"].as_str().unwrap_or("").contains("複製"),
+            "duplicate request must explain it is an alternative"
+        );
+        assert!(duplicated.get("supersedes_selection_id").is_none());
+        assert_eq!(fs::read_dir(&requests_dir).unwrap().count(), request_count_before + 1);
+        let new_request: Value = serde_json::from_str(
+            &fs::read_to_string(requests_dir.join(format!("{new_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(new_request["selection_id"], new_id.as_str());
+        assert_eq!(new_request["decision"], "proposed");
+        assert_eq!(new_request["items"][0]["product_key"], "local:item2");
+        assert_eq!(
+            fs::read(requests_dir.join(format!("{id2}.json"))).unwrap(),
+            original_req2_bytes,
+            "original accepted request must not be mutated"
+        );
+        let original_req2: Value = serde_json::from_slice(&original_req2_bytes).unwrap();
+        assert_eq!(original_req2["decision"], "accepted");
+        assert_eq!(app.avatar.as_deref(), Some("local:av"));
+        assert_eq!(app.items, vec!["local:item2".to_owned()]);
+        assert_eq!(app.active_proposal_id.as_deref(), Some(new_id.as_str()));
+        assert_eq!(app.overrides_draft.len(), 1);
+        assert_eq!(app.platforms, [true, true, false]);
+        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+
+        // Adopt exactly one candidate -> one approve-avatar-visual task and exclusive target.
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let focus_one = ux_find_clickable(&update, "Look One");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, focus_one, None);
+        assert_eq!(app.comparison_focus.as_deref(), Some(id1));
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let adopt_id = ux_find_clickable(&update, "これを採用");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, adopt_id, None);
+        assert_eq!(
+            app.captured_tasks.len(),
+            1,
+            "adopt must start exactly the visual approval task: {:?}",
+            app.captured_tasks
+        );
+        assert_eq!(app.captured_tasks[0].0, "approve-avatar-visual");
+        assert_eq!(
+            app.captured_tasks[0].1,
+            vec!["--".to_owned(), id1.to_owned()]
+        );
+        assert_eq!(app.review_selected_ids, vec![id1.to_owned()]);
+        assert_eq!(app.comparison_adopted_id.as_deref(), Some(id1));
+        assert!(!app.review_selected_ids.iter().any(|id| id == id2 || id == id3));
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "採用中"));
+        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+
+        // Fewer than two rendered candidates hides the studio; normal 4-angle UI stays.
+        app.catalog.uploads.truncate(1);
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(
+            !labels.iter().any(|l| l == "比較スタジオ"),
+            "comparison studio must hide with fewer than two rendered candidates: {labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"));
+        assert_eq!(app.captured_tasks.len(), 1);
     }
 }

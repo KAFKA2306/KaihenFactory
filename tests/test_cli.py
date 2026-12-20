@@ -543,6 +543,121 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
             mock_editor.assert_not_called()
             mock_run.assert_not_called()
 
+    def test_run_batch_selection_ids_isolates_failure_and_continues_remaining_cases(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            booth = root / "booth"
+            unity = root / "unity"
+            data = unity / "Library/KaihenFactory"
+            reqs = unity / ".kaihenfactory/requests"
+            results = unity / ".kaihenfactory/results"
+            events_dir = unity / ".kaihenfactory/events"
+            for directory in (booth, data, reqs, results, events_dir):
+                directory.mkdir(parents=True, exist_ok=True)
+            fail_id = "00000000-0000-4000-8000-000000000001"
+            ok_id = "00000000-0000-4000-8000-000000000002"
+
+            def make_req(sid, name):
+                return {
+                    "selection_id": sid,
+                    "decision": "accepted",
+                    "avatar_product_key": "local:b1",
+                    "avatar_prefab_guid": "a" * 32,
+                    "avatar_package": None,
+                    "items": [],
+                    "avatar_name": name,
+                    "avatar_display_name": name,
+                    "platforms": ["windows"],
+                    "upload_mode": "new",
+                    "visibility": "private",
+                    "public_confirmed": False,
+                    "fit_mode": "native",
+                    "compatibility_confirmed": False,
+                    "compatibility_source": "avatar_only",
+                }
+
+            fail_req = make_req(fail_id, "First Fail")
+            ok_req = make_req(ok_id, "Second Ok")
+            (reqs / f"{fail_id}.json").write_text(json.dumps(fail_req), encoding="utf-8")
+            (reqs / f"{ok_id}.json").write_text(json.dumps(ok_req), encoding="utf-8")
+
+            # Make the first selection fail deterministically at the output-collision
+            # guard while the second selection can complete through mocked Unity.
+            _legacy_fail, fail_cau = kaihen.output_paths(fail_id)
+            fail_cau_path = unity / fail_cau
+            fail_cau_path.parent.mkdir(parents=True, exist_ok=True)
+            fail_cau_path.write_text("existing-output", encoding="utf-8")
+
+            output_guid = "c" * 32
+            subprocess_calls = []
+
+            def fake_subprocess_run(cmd, **kwargs):
+                subprocess_calls.append(cmd)
+                active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
+                output_prefab = active["output_prefab_path"]
+                _, active_cau = kaihen.output_paths(active["selection_id"])
+                prefab = unity / output_prefab
+                prefab_meta = unity / (output_prefab + ".meta")
+                cau = unity / active_cau
+                cau_meta = unity / (active_cau + ".meta")
+                for path in (prefab, prefab_meta, cau, cau_meta):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                prefab.write_bytes(b"prefab-bytes")
+                prefab_meta.write_text(f"fileFormatVersion: 2\nguid: {output_guid}\n", encoding="utf-8")
+                cau.write_bytes(b"cau-bytes")
+                cau_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
+                response = {
+                    "attempt_id": active["attempt_id"],
+                    "selection_id": active["selection_id"],
+                    "request_hash": active["request_hash"],
+                    "state": "cau_registered",
+                    "output_name": active["output_name"],
+                    "output_prefab_path": output_prefab,
+                    "upload_setting_id": active_cau,
+                    "output_prefab_guid": output_guid,
+                    "output_sha256": hashlib.sha256(prefab.read_bytes()).hexdigest(),
+                    "output_meta_sha256": hashlib.sha256(prefab_meta.read_bytes()).hexdigest(),
+                    "setting_sha256": hashlib.sha256(cau.read_bytes()).hexdigest(),
+                    "setting_meta_sha256": hashlib.sha256(cau_meta.read_bytes()).hexdigest(),
+                }
+                (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
+                return mock.Mock(returncode=0)
+
+            mutated = {"mutated": False}
+            with mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
+                 mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True}), \
+                 mock.patch.object(kaihen, "deploy"), \
+                 mock.patch.object(kaihen, "import_prefabs", return_value=[]), \
+                 mock.patch.object(kaihen.subprocess, "run", side_effect=fake_subprocess_run):
+                ok = kaihen.run(
+                    booth,
+                    unity,
+                    data,
+                    lambda _g: [],
+                    lambda _s, _h: [],
+                    lambda _r: None,
+                    db_dir=root / "db",
+                    selection_ids=[fail_id, ok_id],
+                    mutated_out=mutated,
+                )
+
+            self.assertFalse(ok, "overall batch must report failure when one selection fails")
+            self.assertEqual(len(subprocess_calls), 1, "only the succeeding selection runs Unity")
+            self.assertTrue(mutated["mutated"])
+            self.assertFalse((results / f"{fail_id}.json").exists())
+            self.assertTrue((results / f"{ok_id}.json").is_file(), "remaining selection must complete")
+            events = [json.loads(p.read_text(encoding="utf-8")) for p in events_dir.glob("*.json")]
+            fail_events = [
+                event for event in events
+                if event.get("selection_id") == fail_id and event.get("event_type") == "error"
+            ]
+            self.assertEqual(len(fail_events), 1)
+            self.assertIn("既存の部分生成物", fail_events[0]["symptom"])
+            self.assertIn("再同期", fail_events[0]["symptom"])
+            self.assertEqual(fail_events[0]["stage"], "入力確認")
+
     def test_archive_stopped_requests_cancels_only_unstarted_and_resolves_issues(self):
         import duckdb
 
