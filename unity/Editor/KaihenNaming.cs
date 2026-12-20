@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace KaihenFactory {
     // Item 203: single deterministic naming contract shared with the Python
@@ -16,6 +17,9 @@ namespace KaihenFactory {
         public const string AvatarFallback = "Avatar";
         public const string OutfitFallback = "Outfit";
         public const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
+        static readonly Regex UuidPattern = new Regex(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            RegexOptions.Compiled);
         static readonly string[] ReservedWindowsNames = {
             "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
             "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -74,7 +78,9 @@ namespace KaihenFactory {
         public static string SanitizeSegment(string raw, string fallback) {
             var output = new StringBuilder();
             var lastUnderscore = false;
-            foreach (var token in SplitCodePoints(raw ?? "")) {
+            // Item 203: never leak internal random UUIDs into user-facing names.
+            var scrubbed = UuidPattern.Replace(raw ?? "", "_");
+            foreach (var token in SplitCodePoints(scrubbed)) {
                 var cp = CodePointOfToken(token);
                 var mapped = IsForbiddenCodePoint(cp) || IsSpaceLikeCodePoint(cp) ? "_" : token;
                 if (mapped == "_") {

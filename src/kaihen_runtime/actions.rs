@@ -5475,7 +5475,6 @@ pub fn run_create_avatar(
 
         let iter_res: Result<(), ActionError> = (|| {
             let (_, cau) = output_paths(&id);
-            let mut output = String::new();
             if result_path.exists() {
                 let result = read_json(&result_path)?;
                 let recorded_output = result_prefab_path(unity, &id, Some(&result));
@@ -5592,7 +5591,7 @@ pub fn run_create_avatar(
                 .unwrap_or("")
                 .to_owned();
             let output_name = naming::disambiguate(&base_output_name, &existing_prefab_names(unity));
-            output = naming::prefab_path_for_output_name(&output_name);
+            let output = naming::prefab_path_for_output_name(&output_name);
             attempt["output_name"] = json!(output_name);
             attempt["output_prefab_path"] = json!(output);
             attempt["display_name"] = json!(output_name);
@@ -7013,6 +7012,126 @@ mod faceemo_vpm_contract_tests {
                 "com.github.kurotu.vrc-quest-tools".to_string(),
                 "com.vrcfury.vrcfury".to_string()
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod naming_contract_tests {
+    use super::*;
+
+    #[test]
+    fn request_display_names_prefers_display_fields_and_never_leaks_uuid() {
+        let uuid = "11111111-1111-4111-8111-111111111111";
+        let legacy = json!({
+            "avatar_name": "Aster + Dress A",
+            "items": [{"prefab_guid": "b".repeat(32)}]
+        });
+        assert_eq!(request_display_names(&legacy, None), ("Aster".to_owned(), vec!["".to_owned()]));
+
+        let combo = json!({
+            "avatar_meta": {"name": "Aster"},
+            "items_meta": [{"name": "Dress A"}]
+        });
+        assert_eq!(request_display_name(&legacy, Some(&combo)), "Aster_Dress_A");
+
+        let explicit = json!({
+            "avatar_name": "ignored",
+            "avatar_display_name": "Aster",
+            "items": [{"display_name": "Dress A"}]
+        });
+        assert_eq!(request_display_name(&explicit, None), "Aster_Dress_A");
+
+        let uuid_row = json!({
+            "avatar_name": uuid,
+            "items": [{"display_name": format!("Outfit {uuid}")}]
+        });
+        assert_eq!(request_display_name(&uuid_row, None), "Avatar_Outfit");
+    }
+
+    #[test]
+    fn prefab_path_and_names_resolve_new_and_legacy_shapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path();
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let prefab_dir = unity.join("Assets/KaihenFactory/Prefabs");
+        fs::create_dir_all(&prefab_dir).unwrap();
+        fs::write(prefab_dir.join("Aster_Dress_A.prefab"), b"prefab").unwrap();
+        fs::write(prefab_dir.join("Aster_Dress_A.prefab.meta"), b"meta").unwrap();
+        fs::write(prefab_dir.join("notes.txt"), b"ignored").unwrap();
+        assert_eq!(existing_prefab_names(unity), vec!["Aster_Dress_A".to_owned()]);
+
+        let new_path = "Assets/KaihenFactory/Prefabs/Aster_Dress_A.prefab";
+        let row = json!({"output_prefab_path": new_path});
+        assert_eq!(result_prefab_path(unity, sid, Some(&row)), new_path);
+        assert_eq!(
+            result_prefab_path(unity, sid, None),
+            format!("Assets/KaihenFactory/Prefabs/{sid}.prefab")
+        );
+    }
+
+    #[test]
+    fn completed_batch_accepts_new_prefab_path_and_legacy_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path();
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let aid = "22222222-2222-4222-8222-222222222222";
+        let req_hash = "e".repeat(64);
+        let prefab_guid = "c".repeat(32);
+        let setting_guid = "d".repeat(32);
+        let (legacy_path, cau) = output_paths(sid);
+        let new_path = "Assets/KaihenFactory/Prefabs/Aster_Dress_A.prefab";
+        for rel in [new_path, legacy_path.as_str(), cau.as_str()] {
+            let p = unity.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"asset").unwrap();
+        }
+        for (rel, guid) in [
+            (format!("{new_path}.meta"), prefab_guid.as_str()),
+            (format!("{legacy_path}.meta"), prefab_guid.as_str()),
+            (format!("{cau}.meta"), setting_guid.as_str()),
+        ] {
+            fs::write(unity.join(rel), format!("fileFormatVersion: 2\nguid: {guid}\n")).unwrap();
+        }
+        let response = |output: &str| {
+            let hash = |rel: &str| super::super::fs_guard::hash_file_hex(&unity.join(rel)).unwrap();
+            json!({
+                "attempt_id": aid,
+                "selection_id": sid,
+                "request_hash": req_hash,
+                "state": "cau_registered",
+                "output_prefab_path": output,
+                "output_prefab_guid": prefab_guid,
+                "upload_setting_id": cau,
+                "output_sha256": hash(output),
+                "output_meta_sha256": hash(&format!("{output}.meta")),
+                "setting_sha256": hash(&cau),
+                "setting_meta_sha256": hash(&format!("{cau}.meta")),
+            })
+        };
+        let write = |name: &str, value: &Value| {
+            let p = unity.join(name);
+            fs::write(&p, serde_json::to_vec(value).unwrap()).unwrap();
+            p
+        };
+        let attempt = json!({
+            "attempt_id": aid, "selection_id": sid, "request_hash": req_hash,
+            "output_prefab_path": new_path
+        });
+        let new_response = write("new-response.json", &response(new_path));
+        assert_eq!(completed_batch(unity, &new_response, &attempt).unwrap()["output_prefab_path"], new_path);
+
+        let mismatch_attempt = json!({
+            "attempt_id": aid, "selection_id": sid, "request_hash": req_hash,
+            "output_prefab_path": legacy_path
+        });
+        assert!(completed_batch(unity, &new_response, &mismatch_attempt).is_err());
+
+        let legacy_response = write("legacy-response.json", &response(&legacy_path));
+        let legacy_attempt = json!({"attempt_id": aid, "selection_id": sid, "request_hash": req_hash});
+        assert_eq!(
+            completed_batch(unity, &legacy_response, &legacy_attempt).unwrap()["output_prefab_path"],
+            legacy_path
         );
     }
 }

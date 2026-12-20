@@ -437,11 +437,15 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": req_hash},
                 ["Assets/Avatar/Avatar.prefab"],
             )
-            output_prefab, out_cau = kaihen.output_paths(sid)
+            _legacy_prefab, out_cau = kaihen.output_paths(sid)
+            systematic_prefab = kaihen.prefab_path_for_output_name("Avatar_A")
             output_guid = "c" * 32
 
             def fake_subprocess_run(cmd, **kwargs):
                 active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
+                self.assertEqual(active["output_prefab_path"], systematic_prefab)
+                # Item 203: new Unity output uses the systematic name (CAU setting stays selection_id-based).
+                output_prefab = active["output_prefab_path"]
                 prefab = unity / output_prefab
                 prefab_meta = unity / (output_prefab + ".meta")
                 cau = unity / out_cau
@@ -457,6 +461,7 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                     "selection_id": sid,
                     "request_hash": active["request_hash"],
                     "state": "cau_registered",
+                    "output_name": active["output_name"],
                     "output_prefab_path": output_prefab,
                     "upload_setting_id": out_cau,
                     "output_prefab_guid": output_guid,
