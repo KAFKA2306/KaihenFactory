@@ -2333,6 +2333,8 @@ namespace KaihenFactory {
             var hasBounds = false;
             foreach (var r in root.GetComponentsInChildren<Renderer>(true)) {
                 if (!IsRenderableMesh(r, requireActive)) continue;
+                var scale = r.transform.lossyScale;
+                if (KaihenVisualQa.IsEffectivelyZeroScale(scale.x, scale.y, scale.z)) continue;
                 if (predicate != null && !predicate(r)) continue;
                 if (!TryGetRendererWorldBounds(r, out var rb)) continue;
                 if (!hasBounds) { bounds = rb; hasBounds = true; } else bounds.Encapsulate(rb);
@@ -2453,17 +2455,18 @@ namespace KaihenFactory {
                 if (right.sqrMagnitude < 1e-5f) right = Vector3.right;
                 right.Normalize();
                 var focusPoint = bounds.center;
-                float reqHalf;
+                float dist;
                 if (focusLowerFeet) {
                     var footH = Math.Min(bounds.size.y * 0.20f, 0.30f);
                     focusPoint = new Vector3(bounds.center.x, bounds.min.y + footH * 0.5f, bounds.center.z);
-                    reqHalf = Math.Max(Math.Max(bounds.extents.x, bounds.extents.z), Math.Max(footH * 0.55f, 0.14f));
+                    var reqHalf = Math.Max(Math.Max(bounds.extents.x, bounds.extents.z), Math.Max(footH * 0.55f, 0.14f));
+                    dist = (reqHalf / Math.Max(tanHalfFov, 0.05f)) * distanceScale;
                 } else {
-                    var halfH = Mathf.Max(bounds.extents.y, 0.12f);
-                    var halfW = Mathf.Abs(right.x) * bounds.extents.x + Mathf.Abs(right.z) * bounds.extents.z;
-                    reqHalf = Mathf.Max(halfH, halfW / Mathf.Max(util.camera.aspect, 0.5f));
+                    dist = KaihenVisualQa.ComputePreviewCameraDistance(
+                        bounds.extents.x, bounds.extents.y, bounds.extents.z,
+                        vdirNorm.x, vdirNorm.y, vdirNorm.z,
+                        util.cameraFieldOfView, aspect: 1.0f, distanceScale: distanceScale);
                 }
-                var dist = (reqHalf / Math.Max(tanHalfFov, 0.05f)) * distanceScale;
                 util.camera.transform.position = focusPoint + vdirNorm * dist;
                 util.camera.transform.LookAt(focusPoint);
                 util.BeginStaticPreview(new Rect(0, 0, size, size));

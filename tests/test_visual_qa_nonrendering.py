@@ -29,6 +29,14 @@ public static class Program {
             Console.WriteLine(zero ? "zero" : "rendering");
             return 0;
         }
+        if (args.Length >= 10 && args[0] == "dist") {
+            var dist = KaihenVisualQa.ComputePreviewCameraDistance(
+                float.Parse(args[1], inv), float.Parse(args[2], inv), float.Parse(args[3], inv),
+                float.Parse(args[4], inv), float.Parse(args[5], inv), float.Parse(args[6], inv),
+                float.Parse(args[7], inv), float.Parse(args[8], inv), float.Parse(args[9], inv));
+            Console.WriteLine(dist.ToString("R", inv));
+            return 0;
+        }
         if (args.Length < 6) return 2;
         var verdict = KaihenVisualQa.ClassifyMaterialIssue(
             activeAndEnabled: args[0] == "1",
@@ -243,6 +251,61 @@ class VisualQaIntegrationContractTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertNotIn("using UnityEngine", source)
         self.assertNotIn("using UnityEditor", source)
+
+    def test_batch_uses_3d_preview_camera_distance_and_skips_zero_scale_bounds(self):
+        batch = BATCH.read_text(encoding="utf-8")
+        self.assertIn("KaihenVisualQa.ComputePreviewCameraDistance(", batch)
+        self.assertIn("aspect: 1.0f", batch)
+        self.assertIn("if (qaMetrics.has_data && (qaMetrics.min_foreground_ratio < 0.06f || qaMetrics.max_border_clip_ratio > 0.03f))", batch)
+        bounds_fn = batch[batch.index("static bool ComputeVisibleAvatarBounds("):]
+        bounds_fn = bounds_fn[:bounds_fn.index("static RenderPixelMetrics AnalyzeRenderTexture(")]
+        self.assertIn("KaihenVisualQa.IsEffectivelyZeroScale(scale.x, scale.y, scale.z)", bounds_fn)
+
+
+class PreviewFramingDistanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.work = Path(cls._tmp.name)
+        cls.harness = build_harness(cls.work / "harness")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def compute_dist(self, extents, view_dir, fov=30.0, aspect=1.0, scale=1.10):
+        args = [
+            "dist",
+            *(str(v) for v in extents),
+            *(str(v) for v in view_dir),
+            str(fov),
+            str(aspect),
+            str(scale),
+        ]
+        proc = subprocess.run(
+            [str(self.harness), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return float(proc.stdout.strip())
+
+    def test_front_and_diagonal_views_keep_near_face_inside_frustum(self):
+        import math
+
+        extents = (0.50, 0.80, 0.40)
+        fov = 30.0
+        tan_half = math.tan(math.radians(fov * 0.5))
+        for view_dir in [(0.0, 0.06, 1.0), (0.55, 0.12, 0.85), (0.0, 0.08, -1.0)]:
+            vlen = math.sqrt(sum(c * c for c in view_dir))
+            v = tuple(c / vlen for c in view_dir)
+            dist = self.compute_dist(extents, view_dir, fov=fov, aspect=1.0, scale=1.10)
+            half_d = sum(abs(v[i]) * extents[i] for i in range(3))
+            near_dist = dist - half_d
+            self.assertGreater(near_dist * tan_half, extents[1])
 
 
 if __name__ == "__main__":
