@@ -77,6 +77,19 @@ namespace KaihenFactory {
         [Serializable] public class FaceEmoPrecheckCheck {
             public string code, severity, summary, path, field;
         }
+        // Item 212: Face Emo expression preset captured from the temporary
+        // in-memory preview clone. Overrides use the same BlendShape/Toggle
+        // format as request overrides so choosing a default expression persists
+        // and restores through the existing override pipeline.
+        [Serializable] public class ExpressionOverrideResult {
+            public string kind, target_path, name;
+            public float value;
+            public bool enabled;
+        }
+        [Serializable] public class ExpressionPresetResult {
+            public string id, display_name, preview_path;
+            public ExpressionOverrideResult[] overrides;
+        }
         [Serializable] public class Job {
             public string selection_id, request_hash, avatar_name, avatar_display_name, output_name, display_name, avatar_prefab_guid, attempt_id, blueprint_id;
             public string[] item_display_names;
@@ -106,6 +119,9 @@ namespace KaihenFactory {
             public bool sdk_autofix_applied;
             public string preview_status, preview_reason;
             public string[] preview_paths;
+            public string face_preview_path, expression_status, expression_reason;
+            public string[] expression_skipped_reasons;
+            public ExpressionPresetResult[] expression_presets;
             public string visual_qa_status, visual_qa_summary;
             public VisualQaCheck[] visual_qa_checks;
             public string[] mod_base_applied_removals, mod_base_remaining_active;
@@ -1242,6 +1258,30 @@ namespace KaihenFactory {
             public FaceEmoProject Project;
             public AV3Setting Setting;
             public bool Preserved;
+        }
+
+        sealed class ExpressionPreviewCapture {
+            public string face_preview_path = "";
+            public string status = "unavailable";
+            public string reason = "";
+            public string[] skipped_reasons = Array.Empty<string>();
+            public ExpressionPresetResult[] presets = Array.Empty<ExpressionPresetResult>();
+        }
+
+        sealed class FaceEmoModeEntry {
+            public string id = "";
+            public SerializableMode mode;
+        }
+
+        sealed class ResolvedExpressionBinding {
+            public string kind = "";
+            public string path = "";
+            public string name = "";
+            public float value;
+            public bool enabled;
+            public SkinnedMeshRenderer smr;
+            public int shapeIndex = -1;
+            public GameObject toggleObject;
         }
 
         const string FaceEmoNeutralModeDisplayName = "Neutral";
@@ -2756,6 +2796,543 @@ namespace KaihenFactory {
             }
         }
 
+        static void CollectFaceEmoModes(SerializableMenuItemListBase list, List<FaceEmoModeEntry> output) {
+            if (list == null) return;
+            var types = list.Types ?? new List<MenuItemType>();
+            var ids = list.Ids ?? new List<string>();
+            var modes = list.Modes ?? new List<SerializableMode>();
+            var groups = list.Groups ?? new List<SerializableGroup>();
+            if (types.Count == 0) {
+                for (var i = 0; i < modes.Count; i++) {
+                    if (modes[i] == null) continue;
+                    output.Add(new FaceEmoModeEntry {
+                        id = i < ids.Count && !string.IsNullOrWhiteSpace(ids[i]) ? ids[i] : modes[i].name,
+                        mode = modes[i],
+                    });
+                }
+                return;
+            }
+            var modeIndex = 0;
+            var groupIndex = 0;
+            for (var i = 0; i < types.Count; i++) {
+                if (types[i] == MenuItemType.Mode) {
+                    if (modeIndex < modes.Count && modes[modeIndex] != null) {
+                        output.Add(new FaceEmoModeEntry {
+                            id = i < ids.Count && !string.IsNullOrWhiteSpace(ids[i]) ? ids[i] : modes[modeIndex].name,
+                            mode = modes[modeIndex],
+                        });
+                    }
+                    modeIndex++;
+                } else if (types[i] == MenuItemType.Group) {
+                    if (groupIndex < groups.Count) CollectFaceEmoModes(groups[groupIndex], output);
+                    groupIndex++;
+                }
+            }
+        }
+
+        static AnimationClip ResolveFaceEmoExpressionClip(SerializableAnimation animation, out string reason) {
+            reason = "";
+            var guid = (animation != null ? animation.GUID : "") ?? "";
+            guid = guid.Trim();
+            if (string.IsNullOrEmpty(guid)) {
+                reason = "表情アニメーションが未設定です";
+                return null;
+            }
+            var assetPath = AssetDatabase.GUIDToAssetPath(guid);
+            if (string.IsNullOrWhiteSpace(assetPath)) {
+                reason = "表情アニメーションの参照先が見つかりません";
+                return null;
+            }
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(assetPath);
+            if (clip == null) {
+                reason = "表情アニメーションクリップを読み込めません: " + Path.GetFileName(assetPath);
+                return null;
+            }
+            return clip;
+        }
+
+        static bool TryExtractFaceEmoClipBindings(
+            AnimationClip clip, out List<ExpressionBinding> bindings, out string reason) {
+            bindings = new List<ExpressionBinding>();
+            reason = "";
+            if (clip == null) {
+                reason = "表情アニメーションクリップがありません";
+                return false;
+            }
+            if (AnimationUtility.GetObjectReferenceCurveBindings(clip).Length > 0) {
+                reason = "未対応のオブジェクト参照カーブを含みます";
+                return false;
+            }
+            var curveBindings = AnimationUtility.GetCurveBindings(clip);
+            if (curveBindings == null || curveBindings.Length == 0) {
+                reason = "表情アニメーションに切り替えカーブがありません";
+                return false;
+            }
+            foreach (var curveBinding in curveBindings) {
+                var curve = AnimationUtility.GetEditorCurve(clip, curveBinding);
+                if (curve == null || curve.keys == null || curve.keys.Length == 0) {
+                    reason = "空のアニメーションカーブがあります: " + (curveBinding.propertyName ?? "");
+                    return false;
+                }
+                var firstValue = curve.keys[0].value;
+                var lastValue = curve.keys[curve.keys.Length - 1].value;
+                var typeName = curveBinding.type == typeof(SkinnedMeshRenderer) ? "SkinnedMeshRenderer"
+                    : curveBinding.type == typeof(GameObject) ? "GameObject"
+                    : (curveBinding.type != null ? curveBinding.type.FullName : "");
+                if (!KaihenExpressionPreset.TryCreateBindingFromCurve(
+                    typeName, curveBinding.propertyName, curveBinding.path,
+                    curve.keys.Length, firstValue, lastValue, out var binding, out var bindingReason)) {
+                    reason = bindingReason;
+                    return false;
+                }
+                bindings.Add(binding);
+            }
+            if (bindings.Count == 0) {
+                reason = "利用できる表情カーブがありません";
+                return false;
+            }
+            return true;
+        }
+
+        static ExpressionAvailability BuildExpressionAvailability(GameObject prefab) {
+            var availability = new ExpressionAvailability();
+            if (prefab == null) return availability;
+            foreach (var smr in prefab.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+                if (smr == null || smr.sharedMesh == null) continue;
+                var path = AnimationUtility.CalculateTransformPath(smr.transform, prefab.transform);
+                var mesh = smr.sharedMesh;
+                for (var i = 0; i < mesh.blendShapeCount; i++) {
+                    var shapeName = mesh.GetBlendShapeName(i);
+                    if (!string.IsNullOrWhiteSpace(shapeName))
+                        availability.AddBlendShape(path, shapeName);
+                }
+            }
+            foreach (var tr in prefab.GetComponentsInChildren<Transform>(true)) {
+                if (tr == null || tr == prefab.transform) continue;
+                var path = AnimationUtility.CalculateTransformPath(tr, prefab.transform);
+                availability.AddObject(path);
+            }
+            return availability;
+        }
+
+        static List<ExpressionPresetCandidate> BuildFaceEmoExpressionCandidates(
+            GameObject savedPrefab, FaceEmoSetupResult faceEmoSetup, out string unavailableReason) {
+            unavailableReason = "";
+            var menu = faceEmoSetup != null && faceEmoSetup.Project != null
+                ? faceEmoSetup.Project.SerializableMenu
+                : null;
+            if (menu == null && savedPrefab != null) {
+                menu = savedPrefab.GetComponentsInChildren<MenuRepositoryComponent>(true)
+                    .Where(r => r != null && r.SerializableMenu != null)
+                    .Select(r => r.SerializableMenu)
+                    .FirstOrDefault();
+            }
+            if (faceEmoSetup == null || faceEmoSetup.Launcher == null || menu == null || menu.Registered == null) {
+                unavailableReason = "Face Emoが初期化されていないため表情プリセットを取得できません";
+                return null;
+            }
+            var entries = new List<FaceEmoModeEntry>();
+            CollectFaceEmoModes(menu.Registered, entries);
+            var candidates = new List<ExpressionPresetCandidate>();
+            for (var i = 0; i < entries.Count; i++) {
+                var entry = entries[i];
+                var mode = entry.mode;
+                var clipReason = "";
+                var clip = mode.Animation != null
+                    ? ResolveFaceEmoExpressionClip(mode.Animation, out clipReason)
+                    : null;
+                if (mode.Animation == null) clipReason = "表情アニメーションが未設定です";
+                var rawDisplay = (mode.DisplayName ?? "").Trim();
+                var display = KaihenExpressionPreset.ResolveDisplayName(
+                    rawDisplay, clip != null ? clip.name : "", mode.UseAnimationNameAsDisplayName, mode.ChangeDefaultFace);
+                if (string.IsNullOrWhiteSpace(display) && clip != null && !string.IsNullOrWhiteSpace(clip.name))
+                    display = clip.name.Trim();
+                if (string.IsNullOrWhiteSpace(display))
+                    display = mode.ChangeDefaultFace ? FaceEmoNeutralModeDisplayName : "名称未設定の表情";
+                var candidate = new ExpressionPresetCandidate {
+                    id = string.IsNullOrWhiteSpace(entry.id) ? "mode_" + (i + 1) : entry.id,
+                    display_name = display,
+                    change_default_face = mode.ChangeDefaultFace,
+                };
+                if (clip == null) {
+                    if (!mode.ChangeDefaultFace)
+                        candidate.source_error = string.IsNullOrWhiteSpace(clipReason) ? "表情アニメーションが未設定です" : clipReason;
+                } else if (!TryExtractFaceEmoClipBindings(clip, out var bindings, out var bindingReason)) {
+                    candidate.source_error = bindingReason;
+                } else {
+                    candidate.bindings = bindings;
+                }
+                candidates.Add(candidate);
+            }
+            return candidates;
+        }
+
+        static bool TryResolveExpressionTarget(GameObject root, string path, out Transform target) {
+            target = null;
+            if (root == null) return false;
+            var normalized = KaihenExpressionPreset.NormalizePath(path);
+            if (string.IsNullOrEmpty(normalized)) {
+                target = root.transform;
+                return true;
+            }
+            target = root.transform.Find(normalized);
+            if (target != null) return true;
+            try {
+                return TryResolveUniqueChild(root, normalized, allowSelf: true, out target);
+            } catch {
+                target = null;
+                return false;
+            }
+        }
+
+        static bool TryResolvePresetBindings(
+            GameObject clone, List<ExpressionBinding> bindings,
+            out List<ResolvedExpressionBinding> resolved, out string reason) {
+            resolved = new List<ResolvedExpressionBinding>();
+            reason = "";
+            if (bindings == null || bindings.Count == 0) {
+                reason = "切り替え設定がありません";
+                return false;
+            }
+            foreach (var binding in bindings) {
+                if (binding == null) {
+                    reason = "空の切り替え設定があります";
+                    return false;
+                }
+                var path = KaihenExpressionPreset.NormalizePath(binding.path);
+                if (binding.kind == "blendshape") {
+                    if (string.IsNullOrWhiteSpace(binding.name)) {
+                        reason = "BlendShape名が空です";
+                        return false;
+                    }
+                    SkinnedMeshRenderer smr = null;
+                    if (!string.IsNullOrEmpty(path)) {
+                        if (!TryResolveExpressionTarget(clone, path, out var tr)) {
+                            reason = "BlendShape対象が見つかりません: " + path;
+                            return false;
+                        }
+                        smr = tr.GetComponent<SkinnedMeshRenderer>();
+                    } else {
+                        var candidates = clone.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                            .Where(r => r != null && r.sharedMesh != null &&
+                                        r.sharedMesh.GetBlendShapeIndex(binding.name) >= 0)
+                            .ToArray();
+                        if (candidates.Length == 1) smr = candidates[0];
+                    }
+                    if (smr == null || smr.sharedMesh == null) {
+                        reason = "BlendShape対象のSkinnedMeshRendererが見つかりません: " + (string.IsNullOrEmpty(path) ? binding.name : path);
+                        return false;
+                    }
+                    var index = smr.sharedMesh.GetBlendShapeIndex(binding.name);
+                    if (index < 0) {
+                        reason = "BlendShapeが見つかりません: " + binding.name + " (" + (string.IsNullOrEmpty(path) ? "(ルート)" : path) + ")";
+                        return false;
+                    }
+                    resolved.Add(new ResolvedExpressionBinding {
+                        kind = "blendshape", path = path, name = binding.name, value = binding.value,
+                        enabled = true, smr = smr, shapeIndex = index,
+                    });
+                } else if (binding.kind == "toggle") {
+                    if (string.IsNullOrEmpty(path) || !TryResolveExpressionTarget(clone, path, out var tr) || tr == clone.transform) {
+                        reason = "切替対象が見つかりません: " + path;
+                        return false;
+                    }
+                    resolved.Add(new ResolvedExpressionBinding {
+                        kind = "toggle", path = path, name = "", value = 0f, enabled = binding.enabled,
+                        toggleObject = tr.gameObject,
+                    });
+                } else {
+                    reason = "未対応の切り替え種別です: " + (binding.kind ?? "");
+                    return false;
+                }
+            }
+            return resolved.Count > 0;
+        }
+
+        static bool TryCaptureExpressionCloneRender(PreviewRenderUtility util, string outPath, out string reason) {
+            reason = "";
+            Texture2D captured = null;
+            Texture2D readable = null;
+            try {
+                util.BeginStaticPreview(new Rect(0, 0, 512, 512));
+                util.camera.Render();
+                captured = util.EndStaticPreview();
+                if (captured == null) {
+                    reason = "レンダリング結果を取得できませんでした";
+                    return false;
+                }
+                readable = MakeReadableTexture(captured);
+                if (readable == null) {
+                    reason = "レンダリング画像を読み込めませんでした";
+                    return false;
+                }
+                if (!TextureHasVisibleContent(readable)) {
+                    reason = "描画対象が写っていないため画像を保存しませんでした";
+                    return false;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                File.WriteAllBytes(outPath + ".tmp", readable.EncodeToPNG());
+                if (File.Exists(outPath)) File.Delete(outPath);
+                File.Move(outPath + ".tmp", outPath);
+                return true;
+            } catch (Exception ex) {
+                reason = "画像保存に失敗しました: " + ex.GetType().Name;
+                return false;
+            } finally {
+                if (readable != null) UnityEngine.Object.DestroyImmediate(readable);
+                if (captured != null) UnityEngine.Object.DestroyImmediate(captured);
+            }
+        }
+
+        static void DeletePreviewFileQuietly(string absolutePath) {
+            if (string.IsNullOrEmpty(absolutePath)) return;
+            try {
+                if (File.Exists(absolutePath)) File.Delete(absolutePath);
+            } catch { }
+        }
+
+        static ExpressionPresetResult ToExpressionPresetResult(
+            ExpressionPresetCandidate preset, string previewPath) {
+            var overrides = new List<ExpressionOverrideResult>();
+            foreach (var binding in preset.bindings ?? new List<ExpressionBinding>()) {
+                if (binding == null) continue;
+                if (binding.kind == "blendshape") {
+                    overrides.Add(new ExpressionOverrideResult {
+                        kind = "blendshape",
+                        target_path = KaihenExpressionPreset.NormalizePath(binding.path),
+                        name = binding.name ?? "",
+                        value = binding.value,
+                        enabled = true,
+                    });
+                } else if (binding.kind == "toggle") {
+                    overrides.Add(new ExpressionOverrideResult {
+                        kind = "toggle",
+                        target_path = KaihenExpressionPreset.NormalizePath(binding.path),
+                        name = "",
+                        value = 0f,
+                        enabled = binding.enabled,
+                    });
+                }
+            }
+            return new ExpressionPresetResult {
+                id = preset.id ?? "",
+                display_name = KaihenExpressionPreset.SanitizeDisplayName(preset.display_name ?? ""),
+                preview_path = previewPath,
+                overrides = overrides.ToArray(),
+            };
+        }
+
+        // Item 212: captures a neutral face close-up and real Face Emo expression
+        // presets from one temporary in-memory prefab clone. Every capture reuses
+        // the same face framing and lights, and every BlendShape/Toggle change is
+        // restored. The saved Prefab, CAU setting, and history are never edited,
+        // and these image paths never enter the 4-angle QA metrics.
+        static ExpressionPreviewCapture RenderExpressionPreviews(
+            GameObject savedPrefab, FaceEmoSetupResult faceEmoSetup,
+            string selectionId, string projectRoot) {
+            var capture = new ExpressionPreviewCapture();
+            var skipped = new List<string>();
+            Action<string[]> setSkipped = items => { capture.skipped_reasons = items ?? Array.Empty<string>(); };
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) {
+                capture.reason = "ヘッドレス環境（GPU無効）のため表情プレビュー画像を生成しませんでした";
+                setSkipped(Array.Empty<string>());
+                return capture;
+            }
+            var candidates = BuildFaceEmoExpressionCandidates(savedPrefab, faceEmoSetup, out var unavailableReason);
+            if (candidates == null) {
+                capture.reason = string.IsNullOrWhiteSpace(unavailableReason)
+                    ? "Face Emoが初期化されていないため表情プリセットを取得できません"
+                    : unavailableReason;
+                setSkipped(Array.Empty<string>());
+                return capture;
+            }
+            var plan = KaihenExpressionPreset.BuildPlan(candidates, BuildExpressionAvailability(savedPrefab));
+            skipped.AddRange(plan.skipped_reasons ?? new List<string>());
+            if (plan.presets == null || plan.presets.Count == 0) {
+                capture.reason = string.IsNullOrWhiteSpace(plan.reason)
+                    ? "利用できる表情プリセットがありません"
+                    : plan.reason;
+                setSkipped(skipped.ToArray());
+                return capture;
+            }
+
+            PreviewRenderUtility util = null;
+            GameObject clone = null;
+            var originalShapes = new List<(SkinnedMeshRenderer smr, int index, float value)>();
+            var originalToggles = new List<(GameObject go, bool active)>();
+            var writtenPaths = new List<string>();
+            try {
+                util = new PreviewRenderUtility();
+                util.cameraFieldOfView = 30f;
+                util.camera.backgroundColor = new Color(0.937f, 0.925f, 0.894f, 1f);
+                util.camera.clearFlags = CameraClearFlags.SolidColor;
+                util.camera.nearClipPlane = 0.01f;
+                util.camera.farClipPlane = 100f;
+                util.lights[0].intensity = 1.15f;
+                util.lights[0].transform.rotation = Quaternion.Euler(35f, 145f, 0f);
+                util.lights[1].intensity = 0.55f;
+                util.lights[1].transform.rotation = Quaternion.Euler(340f, 35f, 0f);
+                clone = util.InstantiatePrefabInScene(savedPrefab);
+                if (clone == null) {
+                    capture.reason = "表情プレビュー用の一時クローンを作成できませんでした";
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                foreach (var smr in clone.GetComponentsInChildren<SkinnedMeshRenderer>(false)) {
+                    if (smr != null) smr.updateWhenOffscreen = true;
+                }
+                var animator = clone.GetComponent<Animator>() ?? clone.GetComponentInChildren<Animator>(true);
+                Transform head = null;
+                if (animator != null && animator.isHuman) {
+                    try { head = animator.GetBoneTransform(HumanBodyBones.Head); } catch { head = null; }
+                }
+                if (head == null) {
+                    capture.reason = "顔ボーン（Head）が見つからないため表情プレビューを生成できません";
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                if (!ComputeVisibleAvatarBounds(clone, requireActive: true, predicate: null, out var avatarBounds) &&
+                    !ComputeVisibleAvatarBounds(clone, requireActive: false, predicate: null, out avatarBounds)) {
+                    capture.reason = "描画対象のバウンディングを計算できないため表情プレビューを生成できません";
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                if (!KaihenExpressionPreset.TryComputeFaceCloseUp(
+                    avatarBounds.min.x, avatarBounds.min.y, avatarBounds.min.z,
+                    avatarBounds.max.x, avatarBounds.max.y, avatarBounds.max.z,
+                    head.position.x, head.position.y, head.position.z,
+                    out var faceView, out var faceError)) {
+                    capture.reason = string.IsNullOrWhiteSpace(faceError)
+                        ? "顔アップの構図を計算できませんでした"
+                        : faceError;
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                util.cameraFieldOfView = faceView.fov_degrees;
+                var viewDir = new Vector3(faceView.view_dir_x, faceView.view_dir_y, faceView.view_dir_z).normalized;
+                var focusPoint = new Vector3(faceView.center_x, faceView.center_y, faceView.center_z);
+                util.camera.transform.position = focusPoint + viewDir * faceView.camera_distance;
+                util.camera.transform.LookAt(focusPoint);
+
+                var resolvedPresets = new List<(ExpressionPresetCandidate preset, List<ResolvedExpressionBinding> bindings)>();
+                var shapeSeen = new HashSet<string>(StringComparer.Ordinal);
+                var toggleSeen = new HashSet<int>();
+                foreach (var preset in plan.presets) {
+                    if (!TryResolvePresetBindings(clone, preset.bindings, out var resolved, out var bindingError)) {
+                        skipped.Add("表情「" + KaihenExpressionPreset.SanitizeDisplayName(preset.display_name ?? "") +
+                            "」のプレビューをスキップ: " + bindingError);
+                        continue;
+                    }
+                    resolvedPresets.Add((preset, resolved));
+                    foreach (var binding in resolved) {
+                        if (binding.smr != null) {
+                            var key = binding.smr.GetInstanceID() + "#" + binding.shapeIndex;
+                            if (shapeSeen.Add(key))
+                                originalShapes.Add((binding.smr, binding.shapeIndex, binding.smr.GetBlendShapeWeight(binding.shapeIndex)));
+                        } else if (binding.toggleObject != null) {
+                            if (toggleSeen.Add(binding.toggleObject.GetInstanceID()))
+                                originalToggles.Add((binding.toggleObject, binding.toggleObject.activeSelf));
+                        }
+                    }
+                }
+                if (resolvedPresets.Count == 0) {
+                    capture.reason = "表情プレビューに使える切り替え対象が見つかりませんでした";
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                void ResetExpressionBaseline() {
+                    foreach (var item in originalShapes) item.smr.SetBlendShapeWeight(item.index, 0f);
+                    foreach (var item in originalToggles) item.go.SetActive(item.active);
+                }
+
+                ResetExpressionBaseline();
+                var faceRel = KaihenExpressionPreset.FacePreviewRelativePath(selectionId);
+                var faceAbs = Path.Combine(projectRoot, faceRel);
+                if (!TryCaptureExpressionCloneRender(util, faceAbs, out var faceCaptureReason)) {
+                    DeletePreviewFileQuietly(faceAbs);
+                    capture.reason = string.IsNullOrWhiteSpace(faceCaptureReason)
+                        ? "顔アップ画像を生成できませんでした"
+                        : "顔アップ画像を生成できませんでした: " + faceCaptureReason;
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                writtenPaths.Add(faceAbs);
+                var renderedPresets = new List<ExpressionPresetResult>();
+                var index = 0;
+                foreach (var (preset, bindings) in resolvedPresets) {
+                    index++;
+                    var presetName = KaihenExpressionPreset.SanitizeDisplayName(preset.display_name ?? "");
+                    ResetExpressionBaseline();
+                    foreach (var binding in bindings) {
+                        if (binding.smr != null) {
+                            binding.smr.SetBlendShapeWeight(binding.shapeIndex, binding.value);
+                        } else if (binding.toggleObject != null) {
+                            binding.toggleObject.SetActive(binding.enabled);
+                        }
+                    }
+                    var rel = KaihenExpressionPreset.ExpressionPreviewRelativePath(selectionId, index);
+                    var abs = Path.Combine(projectRoot, rel);
+                    if (TryCaptureExpressionCloneRender(util, abs, out var renderReason)) {
+                        writtenPaths.Add(abs);
+                        renderedPresets.Add(ToExpressionPresetResult(preset, rel));
+                    } else {
+                        DeletePreviewFileQuietly(abs);
+                        skipped.Add("表情「" + presetName + "」のプレビュー画像を生成できませんでした: " +
+                            (string.IsNullOrWhiteSpace(renderReason) ? "描画に失敗しました" : renderReason));
+                    }
+                }
+                if (renderedPresets.Count == 0) {
+                    foreach (var path in writtenPaths) DeletePreviewFileQuietly(path);
+                    capture.face_preview_path = "";
+                    capture.presets = Array.Empty<ExpressionPresetResult>();
+                    capture.reason = "表情プレビュー画像を生成できませんでした" +
+                        (skipped.Count > 0 ? ": " + string.Join(" / ", skipped.Take(3)) : "");
+                    setSkipped(skipped.ToArray());
+                    return capture;
+                }
+                capture.face_preview_path = faceRel;
+                capture.presets = renderedPresets.ToArray();
+                capture.status = renderedPresets.Count == resolvedPresets.Count && skipped.Count == 0 ? "rendered" : "partial";
+                capture.reason = capture.status == "rendered"
+                    ? ""
+                    : "一部の表情プレビューを生成できませんでした" +
+                      (skipped.Count > 0 ? ": " + string.Join(" / ", skipped.Take(3)) : "");
+                setSkipped(skipped.ToArray());
+                return capture;
+            } catch (Exception ex) {
+                foreach (var path in writtenPaths) DeletePreviewFileQuietly(path);
+                capture.face_preview_path = "";
+                capture.presets = Array.Empty<ExpressionPresetResult>();
+                capture.status = "unavailable";
+                capture.reason = "表情プレビュー生成中にエラーが発生しました: " + ex.GetType().Name + ": " + ex.Message;
+                setSkipped(skipped.ToArray());
+                return capture;
+            } finally {
+                RestoreExpressionOriginalsSafe(originalShapes, originalToggles);
+                if (clone != null) UnityEngine.Object.DestroyImmediate(clone);
+                if (util != null) util.Cleanup();
+            }
+        }
+
+        static void RestoreExpressionOriginalsSafe(
+            List<(SkinnedMeshRenderer smr, int index, float value)> originalShapes,
+            List<(GameObject go, bool active)> originalToggles) {
+            if (originalShapes != null) {
+                foreach (var item in originalShapes) {
+                    if (item.smr != null) {
+                        try { item.smr.SetBlendShapeWeight(item.index, item.value); } catch { }
+                    }
+                }
+            }
+            if (originalToggles != null) {
+                foreach (var item in originalToggles) {
+                    if (item.go != null) {
+                        try { item.go.SetActive(item.active); } catch { }
+                    }
+                }
+            }
+        }
+
         static void RenderPrefabPreview(GameObject prefab, string assetPath, string outPath, out bool ok, out string source, out string reason) {
             ok = false;
             source = "none";
@@ -3357,10 +3934,15 @@ namespace KaihenFactory {
                     $"maxPos={maxPosDelta:F3};maxRot={maxRotDelta:F1}");
             }
 
-            if (previewStatus != "rendered" || (previewPaths?.Length ?? 0) < 4 ||
+            // Item 212: Visual QA (fgMin / clip and completeness) only ever
+            // evaluates the four canonical angle images. Face close-ups and
+            // expression captures live under separate result fields and are
+            // filtered out even if a caller passes a combined list.
+            var fourAnglePaths = KaihenExpressionPreset.SelectFourAnglePathsForQa(job.selection_id, previewPaths);
+            if (previewStatus != "rendered" || fourAnglePaths.Length < 4 ||
                 (qaMetrics.has_data && qaMetrics.min_foreground_ratio < 0.015f)) {
                 AddCheck("preview_render_incomplete", "critical",
-                    $"4アングルプレビューの描画が未完了または空白です (status={previewStatus}, count={previewPaths?.Length ?? 0})",
+                    $"4アングルプレビューの描画が未完了または空白です (status={previewStatus}, count={fourAnglePaths.Length})",
                     $"fgMin={qaMetrics.min_foreground_ratio:F3}");
             } else if (qaMetrics.has_data && (qaMetrics.min_foreground_ratio < 0.06f || qaMetrics.max_border_clip_ratio > 0.03f)) {
                 AddCheck("preview_framing_warning", "warning",
@@ -3599,6 +4181,13 @@ namespace KaihenFactory {
                 RenderMultiAnglePreviews(
                     saved, job.selection_id, projectRoot, attachedRelPaths.ToArray(),
                     out var previewPaths, out var previewStatus, out var previewReason, out var qaMetrics);
+                // Item 212: face close-up and expression preset captures are
+                // captured separately from the temporary clone. Their paths are
+                // never passed to EvaluateVisualQuality or the 4-angle fgMin/clip
+                // metrics, so appearance-OK gating keeps using only 4 angles.
+                var expressionCapture = RenderExpressionPreviews(saved, faceEmoSetup, job.selection_id, projectRoot);
+                if (expressionCapture.status != "rendered" && !string.IsNullOrWhiteSpace(expressionCapture.reason))
+                    warnings.Add("表情プレビュー: " + expressionCapture.reason);
 
                 EvaluateVisualQuality(
                     instance, job, attachedOutfits.ToArray(), sourceItemHasMesh,
@@ -3643,6 +4232,11 @@ namespace KaihenFactory {
                         preview_status = previewStatus,
                         preview_reason = previewReason,
                         preview_paths = previewPaths,
+                        face_preview_path = expressionCapture.face_preview_path ?? "",
+                        expression_status = expressionCapture.status ?? "unavailable",
+                        expression_reason = expressionCapture.reason ?? "",
+                        expression_skipped_reasons = expressionCapture.skipped_reasons ?? Array.Empty<string>(),
+                        expression_presets = expressionCapture.presets ?? Array.Empty<ExpressionPresetResult>(),
                         visual_qa_status = qaStatus,
                         visual_qa_summary = qaSummary,
                         visual_qa_checks = qaChecks,

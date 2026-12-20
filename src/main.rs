@@ -2966,6 +2966,42 @@ impl PreviewLoader {
         }
         self.get_or_request_at(self.variant_previews_root.clone(), selection_id, angle, visible)
     }
+
+    fn get_or_request_expression_preview(
+        &mut self,
+        selection_id: &str,
+        file_stem: &str,
+        visible: bool,
+    ) -> PreviewLookup {
+        let valid_id = uuid::Uuid::parse_str(selection_id)
+            .is_ok_and(|u| u.to_string() == selection_id);
+        let valid_stem = file_stem == "face"
+            || file_stem
+                .strip_prefix("expression_")
+                .is_some_and(|digits| {
+                    !digits.is_empty()
+                        && digits.len() <= 4
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && digits.parse::<u32>().is_ok_and(|n| n > 0 && n <= 9999)
+                });
+        if !valid_id || !valid_stem {
+            return PreviewLookup::NotPresent;
+        }
+        let available = self.variant_previews_root.as_ref().is_some_and(|root| {
+            root.join(selection_id)
+                .join(format!("{file_stem}.png"))
+                .is_file()
+        });
+        if !available {
+            return PreviewLookup::NotPresent;
+        }
+        self.get_or_request_at(
+            self.variant_previews_root.clone(),
+            selection_id,
+            file_stem,
+            visible,
+        )
+    }
 }
 
 fn atomic_json(path: &Path, value: &Value, replace: bool) -> Result<(), String> {
@@ -4075,6 +4111,652 @@ fn serialize_modifications(
     Ok((remove_objects, floor_offset, overrides))
 }
 
+const EXPRESSION_DEFAULT_UNAVAILABLE_REASON: &str =
+    "表情プレビューを生成できませんでした（Face Emoが初期化されていないか、表情キャプチャを利用できません）";
+
+#[derive(Clone, Debug, PartialEq)]
+struct ExpressionPresetView {
+    id: String,
+    display_name: String,
+    preview_stem: String,
+    overrides: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ExpressionGalleryView {
+    available: bool,
+    status: String,
+    reason: String,
+    skipped_reasons: Vec<String>,
+    face_stem: Option<String>,
+    presets: Vec<ExpressionPresetView>,
+}
+
+fn sanitized_expression_text(raw: &str) -> String {
+    strip_internal_identifiers(raw.trim())
+}
+
+fn expression_preview_file_stem(
+    selection_id: &str,
+    raw_path: &str,
+    allow_face: bool,
+) -> Option<String> {
+    let canonical_id = uuid::Uuid::parse_str(selection_id).ok()?.to_string();
+    if canonical_id != selection_id {
+        return None;
+    }
+    let normalized = raw_path.trim().replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains("..") {
+        return None;
+    }
+    let prefix = format!(".kaihenfactory/previews/{selection_id}/");
+    let file = normalized.strip_prefix(&prefix)?;
+    if file.contains('/') {
+        return None;
+    }
+    if file == "face.png" {
+        return allow_face.then(|| "face".to_owned());
+    }
+    let stem = file.strip_suffix(".png")?;
+    let digits = stem.strip_prefix("expression_")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let index: u32 = digits.parse().ok()?;
+    if index == 0 || index > 9999 {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+fn expression_override_identity(ov: &Value) -> Option<(String, String, String)> {
+    let kind = ov["kind"].as_str()?.trim().to_ascii_lowercase();
+    if !matches!(kind.as_str(), "blendshape" | "toggle" | "material_color") {
+        return None;
+    }
+    let target = ov["target_path"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_owned();
+    let name = match kind.as_str() {
+        "blendshape" | "material_color" => ov["name"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        _ => String::new(),
+    };
+    Some((kind, target, name))
+}
+
+fn normalize_expression_override(ov: &Value) -> Result<Value, String> {
+    if !ov.is_object() {
+        return Err("切り替え設定の形式が不正です".into());
+    }
+    let kind = ov["kind"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "blendshape" => {
+            let target = normalize_object_path(ov["target_path"].as_str().unwrap_or(""))?
+                .unwrap_or_default();
+            let name = ov["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() {
+                return Err("BlendShape名が空です".into());
+            }
+            if name.chars().any(|c| c.is_control()) {
+                return Err("BlendShape名が不正です".into());
+            }
+            let value = ov["value"].as_f64().ok_or("BlendShape値がありません")?;
+            if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+                return Err(format!("BlendShape値が 0〜100 の範囲外です: {name}"));
+            }
+            Ok(json!({
+                "kind": "blendshape",
+                "target_path": target,
+                "name": name,
+                "value": value as f32,
+            }))
+        }
+        "toggle" => {
+            let target = normalize_object_path(ov["target_path"].as_str().unwrap_or(""))?
+                .ok_or("Toggle対象パスが空です")?;
+            let enabled = ov["enabled"]
+                .as_bool()
+                .ok_or("Toggle設定に enabled がありません")?;
+            Ok(json!({
+                "kind": "toggle",
+                "target_path": target,
+                "enabled": enabled,
+            }))
+        }
+        _ => Err(format!("未対応の切り替え種別です: {kind}")),
+    }
+}
+
+/// Item 212: fail-closed expression result parser. Only rendered/partial results
+/// with real display names, canonical preview paths, and valid BlendShape/Toggle
+/// overrides become selectable rows. Unavailable captures expose a reason only.
+fn parse_expression_gallery(row: &Value) -> ExpressionGalleryView {
+    let selection_id = row["selection_id"].as_str().map(str::trim).unwrap_or("");
+    let status = row["expression_status"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let reason = sanitized_expression_text(row["expression_reason"].as_str().unwrap_or(""));
+    let skipped_reasons: Vec<String> = row["expression_skipped_reasons"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(sanitized_expression_text)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut view = ExpressionGalleryView {
+        available: false,
+        status: status.clone(),
+        reason: reason.clone(),
+        skipped_reasons: skipped_reasons.clone(),
+        face_stem: None,
+        presets: Vec::new(),
+    };
+    if !matches!(status.as_str(), "rendered" | "partial") {
+        view.reason = if !reason.is_empty() {
+            reason
+        } else if status.is_empty() || status == "unavailable" {
+            EXPRESSION_DEFAULT_UNAVAILABLE_REASON.to_owned()
+        } else if status == "skipped" {
+            "表情プレビューはスキップされました".to_owned()
+        } else {
+            sanitized_expression_text(&format!("表情プレビューを利用できません (status={status})"))
+        };
+        return view;
+    }
+    if uuid::Uuid::parse_str(selection_id).is_err() {
+        view.reason = "選択内容の識別子が不正なため表情プレビューを表示できません".to_owned();
+        return view;
+    }
+    view.face_stem = row["face_preview_path"]
+        .as_str()
+        .and_then(|path| expression_preview_file_stem(selection_id, path, true));
+    let mut consumed_reasons = skipped_reasons;
+    let mut presets = Vec::new();
+    if let Some(entries) = row["expression_presets"].as_array() {
+        let mut seen_ids = HashSet::new();
+        let mut seen_names = HashSet::new();
+        let mut seen_stems = HashSet::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(id) = entry["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            else {
+                consumed_reasons.push(format!(
+                    "表情IDが未設定のプリセットをスキップしました ({})",
+                    index + 1
+                ));
+                continue;
+            };
+            if !seen_ids.insert(id.clone()) {
+                consumed_reasons.push("同じIDの表情プリセットをスキップしました".to_owned());
+                continue;
+            }
+            let name = sanitized_expression_text(entry["display_name"].as_str().unwrap_or(""));
+            if name.is_empty() {
+                consumed_reasons.push(format!(
+                    "表情名が未設定のプリセットをスキップしました ({})",
+                    index + 1
+                ));
+                continue;
+            }
+            if !seen_names.insert(name.clone()) {
+                consumed_reasons.push(format!("表情「{name}」は同名のためスキップしました"));
+                continue;
+            }
+            let Some(preview_stem) = entry["preview_path"]
+                .as_str()
+                .and_then(|path| expression_preview_file_stem(selection_id, path, false))
+            else {
+                consumed_reasons.push(format!(
+                    "表情「{name}」のプレビュー画像パスが不正なためスキップしました"
+                ));
+                continue;
+            };
+            if !seen_stems.insert(preview_stem.clone()) {
+                consumed_reasons.push(format!(
+                    "表情「{name}」のプレビュー画像が重複しているためスキップしました"
+                ));
+                continue;
+            }
+            let Some(raw_overrides) = entry["overrides"].as_array().filter(|a| !a.is_empty()) else {
+                consumed_reasons.push(format!(
+                    "表情「{name}」に切り替え設定がないためスキップしました"
+                ));
+                continue;
+            };
+            let mut overrides = Vec::with_capacity(raw_overrides.len());
+            let mut keys = HashSet::new();
+            let mut failure: Option<String> = None;
+            for raw_override in raw_overrides {
+                match normalize_expression_override(raw_override) {
+                    Ok(normalized) => {
+                        let Some(key) = expression_override_identity(&normalized) else {
+                            failure = Some("切り替え設定の識別情報が不正です".to_owned());
+                            break;
+                        };
+                        if !keys.insert(key) {
+                            failure = Some("同じ対象の切り替え設定が重複しています".to_owned());
+                            break;
+                        }
+                        overrides.push(normalized);
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = failure {
+                consumed_reasons.push(sanitized_expression_text(&format!(
+                    "表情「{name}」をスキップ: {error}"
+                )));
+                continue;
+            }
+            presets.push(ExpressionPresetView {
+                id,
+                display_name: name,
+                preview_stem,
+                overrides,
+            });
+        }
+    }
+    if presets.is_empty() {
+        view.face_stem = None;
+        view.presets.clear();
+        let base = if !reason.is_empty() {
+            reason
+        } else {
+            "利用できる表情プリセットの画像がありません".to_owned()
+        };
+        view.reason = match consumed_reasons.first() {
+            Some(detail) => format!("{base}: {detail}"),
+            None => base,
+        };
+        view.skipped_reasons = consumed_reasons;
+        return view;
+    }
+    view.available = true;
+    view.presets = presets;
+    view.reason = if !reason.is_empty() {
+        reason
+    } else if status == "partial" {
+        "一部の表情プレビューを生成できませんでした".to_owned()
+    } else {
+        String::new()
+    };
+    view.skipped_reasons = consumed_reasons;
+    view
+}
+
+fn request_default_expression_preset_id(req: &Value) -> Option<String> {
+    req["default_expression_preset_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Item 212: persists only the chosen default expression into the saved request
+/// using the existing BlendShape/Toggle override format. Other overrides are
+/// preserved; output Prefabs, CAU settings, and history are never touched.
+fn apply_expression_preset_to_request(
+    request: &mut Value,
+    preset: &ExpressionPresetView,
+) -> Result<(), String> {
+    let obj = request
+        .as_object_mut()
+        .ok_or("保存済みコーデの形式が不正です")?;
+    let existing_values: Vec<Value> = match obj.get("overrides") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::Null) | None => Vec::new(),
+        Some(_) => return Err("保存済みコーデの調整設定の形式が不正です".into()),
+    };
+    let mut remove_keys: HashSet<(String, String, String)> = HashSet::new();
+    if let Some(previous) = obj
+        .get("default_expression_override_keys")
+        .and_then(Value::as_array)
+    {
+        for key in previous {
+            if let Some(identity) = expression_override_identity(key) {
+                remove_keys.insert(identity);
+            }
+        }
+    }
+    let mut new_keys: Vec<(String, String, String)> = Vec::new();
+    for ov in &preset.overrides {
+        let identity = expression_override_identity(ov)
+            .ok_or("表情の切り替え設定の形式が不正です")?;
+        remove_keys.insert(identity.clone());
+        new_keys.push(identity);
+    }
+    let mut merged: Vec<Value> = existing_values
+        .into_iter()
+        .filter(|ov| match expression_override_identity(ov) {
+            Some(identity) => !remove_keys.contains(&identity),
+            None => true,
+        })
+        .collect();
+    merged.extend(preset.overrides.iter().cloned());
+    let key_values: Vec<Value> = new_keys
+        .iter()
+        .map(|(kind, target, name)| {
+            json!({
+                "kind": kind,
+                "target_path": target,
+                "name": name,
+            })
+        })
+        .collect();
+    obj.insert("overrides".into(), Value::Array(merged));
+    obj.insert(
+        "default_expression_preset_id".into(),
+        json!(preset.id),
+    );
+    obj.insert(
+        "default_expression_display_name".into(),
+        json!(preset.display_name),
+    );
+    obj.insert(
+        "default_expression_override_keys".into(),
+        Value::Array(key_values),
+    );
+    Ok(())
+}
+
+/// Item 212: renders the gallery 表情 row. Selecting a preset only updates the
+/// in-memory preview selection map; the one "この表情を既定にする" button returns
+/// an adoption request for the selected real preset. Unavailable captures show
+/// a reason and no empty/fake rows.
+fn render_gallery_expression_row(
+    ui: &mut egui::Ui,
+    preview_loader: &mut PreviewLoader,
+    preview_selection: &mut HashMap<String, String>,
+    selection_id: &str,
+    card_title: &str,
+    expression: &ExpressionGalleryView,
+    default_preset_id: Option<&str>,
+    idle: bool,
+    has_catalog: bool,
+) -> Option<(String, String)> {
+    let mut adopt_requested = None;
+    ui.add_space(theme::SPACE_1);
+    ui.label(egui::RichText::new("表情").strong());
+    if !expression.available || expression.presets.is_empty() {
+        let reason = if expression.reason.trim().is_empty() {
+            EXPRESSION_DEFAULT_UNAVAILABLE_REASON
+        } else {
+            expression.reason.trim()
+        };
+        ui.label(
+            egui::RichText::new(format!("表情プレビューなし: {reason}"))
+                .small()
+                .color(theme::WARNING_FG),
+        );
+        return None;
+    }
+    if !expression.reason.trim().is_empty() || !expression.skipped_reasons.is_empty() {
+        let mut detail = if expression.reason.trim().is_empty() {
+            "一部の表情プレビューを生成できませんでした".to_owned()
+        } else {
+            expression.reason.trim().to_owned()
+        };
+        let extra = expression
+            .skipped_reasons
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" / ");
+        if !extra.is_empty() && !detail.contains(&extra) {
+            detail = format!("{detail}: {extra}");
+        }
+        ui.label(
+            egui::RichText::new(format!("表情プレビュー注意: {detail}"))
+                .small()
+                .color(theme::WARNING_FG),
+        );
+    }
+    let expression_visible = ui.is_rect_visible(egui::Rect::from_min_size(
+        ui.next_widget_position(),
+        egui::vec2(ui.available_width(), 380.0),
+    ));
+    let mut selected_id = preview_selection
+        .get(selection_id)
+        .filter(|id| expression.presets.iter().any(|p| &p.id == *id))
+        .cloned()
+        .unwrap_or_else(|| expression.presets[0].id.clone());
+    let tile_size = 92.0_f32;
+    ui.horizontal_wrapped(|ui| {
+        if let Some(face_stem) = expression.face_stem.as_deref() {
+            ui.vertical(|ui| {
+                match preview_loader.get_or_request_expression_preview(
+                    selection_id,
+                    face_stem,
+                    expression_visible,
+                ) {
+                    PreviewLookup::Ready(tex) => {
+                        let resp = ui.add(egui::Image::new((
+                            tex,
+                            egui::vec2(tile_size, tile_size),
+                        )));
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Image,
+                                true,
+                                format!("素顔の顔アップ: {card_title}"),
+                            )
+                        });
+                    }
+                    state => {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(tile_size, tile_size),
+                            egui::Sense::hover(),
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Image,
+                                true,
+                                format!("素顔の顔アップ: {card_title}"),
+                            )
+                        });
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(theme::RADIUS),
+                            theme::SURFACE_ALT,
+                        );
+                        let placeholder = match state {
+                            PreviewLookup::Loading | PreviewLookup::NotRequested => "読込中…",
+                            _ => "画像なし",
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            placeholder,
+                            egui::FontId::proportional(11.0),
+                            theme::MUTED_FOREGROUND,
+                        );
+                    }
+                }
+                ui.label(
+                    egui::RichText::new("素顔")
+                        .small()
+                        .color(theme::MUTED_FOREGROUND),
+                );
+            });
+        }
+        for preset in &expression.presets {
+            let is_selected = preset.id == selected_id;
+            ui.vertical(|ui| {
+                match preview_loader.get_or_request_expression_preview(
+                    selection_id,
+                    &preset.preview_stem,
+                    expression_visible,
+                ) {
+                    PreviewLookup::Ready(tex) => {
+                        let resp = ui.add(egui::Image::new((
+                            tex,
+                            egui::vec2(tile_size, tile_size),
+                        )));
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Image,
+                                true,
+                                format!(
+                                    "表情「{}」のプレビュー: {card_title}",
+                                    preset.display_name
+                                ),
+                            )
+                        });
+                    }
+                    state => {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(tile_size, tile_size),
+                            egui::Sense::hover(),
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Image,
+                                true,
+                                format!(
+                                    "表情「{}」のプレビュー: {card_title}",
+                                    preset.display_name
+                                ),
+                            )
+                        });
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(theme::RADIUS),
+                            theme::SURFACE_ALT,
+                        );
+                        let placeholder = match state {
+                            PreviewLookup::Loading | PreviewLookup::NotRequested => "読込中…",
+                            _ => "画像なし",
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            placeholder,
+                            egui::FontId::proportional(11.0),
+                            theme::MUTED_FOREGROUND,
+                        );
+                    }
+                }
+                if ui
+                    .selectable_label(
+                        is_selected,
+                        egui::RichText::new(&preset.display_name).small(),
+                    )
+                    .on_hover_text(format!(
+                        "「{}」のプレビューを表示します（プレビュー切替だけでは保存・送信設定を変更しません）",
+                        preset.display_name
+                    ))
+                    .clicked()
+                {
+                    selected_id = preset.id.clone();
+                    preview_selection.insert(selection_id.to_owned(), selected_id.clone());
+                }
+            });
+        }
+    });
+    let selected = expression
+        .presets
+        .iter()
+        .find(|p| p.id == selected_id)
+        .unwrap_or(&expression.presets[0]);
+    let is_default = default_preset_id == Some(selected.id.as_str());
+    ui.add_space(theme::SPACE_1);
+    ui.horizontal_top(|ui| {
+        let large_size = 224.0_f32;
+        match preview_loader.get_or_request_expression_preview(
+            selection_id,
+            &selected.preview_stem,
+            true,
+        ) {
+            PreviewLookup::Ready(tex) => {
+                let resp = ui.add(egui::Image::new((tex, egui::vec2(large_size, large_size))));
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Image,
+                        true,
+                        format!("選択中の表情: {}", selected.display_name),
+                    )
+                });
+            }
+            state => {
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(large_size, large_size),
+                    egui::Sense::hover(),
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Image,
+                        true,
+                        format!("選択中の表情: {}", selected.display_name),
+                    )
+                });
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(theme::RADIUS),
+                    theme::SURFACE_ALT,
+                );
+                let placeholder = match state {
+                    PreviewLookup::Loading | PreviewLookup::NotRequested => "読込中…",
+                    _ => "画像なし",
+                };
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    placeholder,
+                    egui::FontId::proportional(12.0),
+                    theme::MUTED_FOREGROUND,
+                );
+            }
+        }
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(format!("選択中の表情: {}", selected.display_name)).strong(),
+            );
+            if is_default {
+                theme::badge(ui, theme::Tone::Success, "✓ 既定の表情");
+            }
+            ui.label(
+                egui::RichText::new(
+                    "プレビュー切替だけでは出力済みPrefab・CAU送信設定・履歴は変更されません。",
+                )
+                .small()
+                .color(theme::MUTED_FOREGROUND),
+            );
+            if ui
+                .add_enabled(idle && has_catalog, egui::Button::new("この表情を既定にする"))
+                .on_hover_text(
+                    "選択中の表情を、このコーデのBlendShape/Toggle調整として保存します（次回の生成から適用）。",
+                )
+                .on_disabled_hover_text("他の処理の完了後、またはカタログ読込後に実行できます。")
+                .clicked()
+            {
+                adopt_requested = Some((selection_id.to_owned(), selected.id.clone()));
+            }
+        });
+    });
+    adopt_requested
+}
+
 fn combination_rule_pair_id(av_pk: &str, av_guid: &str, it_pk: &str, it_guid: &str) -> String {
     let av = if !av_guid.trim().is_empty() {
         av_guid.trim().to_ascii_lowercase()
@@ -4529,6 +5211,7 @@ struct App {
     comparison_focus: Option<String>,
     comparison_zoom: Option<String>,
     comparison_adopted_id: Option<String>,
+    expression_preview_selection: HashMap<String, String>,
 }
 
 impl App {
@@ -4662,6 +5345,7 @@ impl App {
             comparison_focus: None,
             comparison_zoom: None,
             comparison_adopted_id: None,
+            expression_preview_selection: HashMap::new(),
         };
         if app.paths.iter().any(|p| p.is_empty()) || app.config_error {
             app.show_env_drawer = true;
@@ -7209,6 +7893,81 @@ impl App {
                 ),
             ))
         }
+    }
+
+    fn adopt_default_expression(
+        &mut self,
+        selection_id: &str,
+        preset_id: &str,
+    ) -> Result<String, String> {
+        if !self.ready {
+            return Err("先に「再同期」を完了してください。".into());
+        }
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("他の処理の完了を待ってから既定の表情に設定してください。".into());
+        }
+        let id = uuid::Uuid::parse_str(selection_id)
+            .map_err(|_| "選択内容の識別子が不正です。".to_owned())?
+            .to_string();
+        let row = self
+            .catalog
+            .uploads
+            .iter()
+            .find(|row| row["selection_id"].as_str() == Some(id.as_str()))
+            .cloned()
+            .ok_or("表情を設定する試着結果がカタログに見つかりません。再同期してから選び直してください。")?;
+        let expression = parse_expression_gallery(&row);
+        if !expression.available {
+            return Err(format!("既定の表情を設定できません: {}", expression.reason));
+        }
+        let preset = expression
+            .presets
+            .iter()
+            .find(|preset| preset.id == preset_id.trim())
+            .cloned()
+            .ok_or("選択した表情が試着結果に見つかりません。再同期してから選び直してください。")?;
+        let path = Path::new(&self.project_root())
+            .join(".kaihenfactory/requests")
+            .join(format!("{id}.json"));
+        let raw = fs::read(&path)
+            .map_err(|_| "保存済みコーデが見つかりません。再同期してから選び直してください。".to_owned())?;
+        let mut request: Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("保存済みコーデを読み込めません: {e}"))?;
+        if request["selection_id"].as_str() != Some(id.as_str()) {
+            return Err("保存済みコーデの識別子が一致しません。".into());
+        }
+        apply_expression_preset_to_request(&mut request, &preset)?;
+        self.allow_project_watch_changes();
+        atomic_json(&path, &request, true)?;
+        let mut updated = false;
+        for row in &mut self.catalog.requests {
+            if row["selection_id"].as_str() == Some(id.as_str()) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("overrides".into(), request["overrides"].clone());
+                    obj.insert(
+                        "default_expression_preset_id".into(),
+                        request["default_expression_preset_id"].clone(),
+                    );
+                    obj.insert(
+                        "default_expression_display_name".into(),
+                        request["default_expression_display_name"].clone(),
+                    );
+                    obj.insert(
+                        "default_expression_override_keys".into(),
+                        request["default_expression_override_keys"].clone(),
+                    );
+                }
+                updated = true;
+                break;
+            }
+        }
+        if !updated {
+            self.catalog.requests.push(request);
+        }
+        Ok(format!(
+            "「{}」を既定の表情に保存しました（次回の生成から既存のBlendShape/Toggle調整として適用されます。出力済みPrefab・CAU送信設定・履歴は変更していません）。",
+            preset.display_name
+        ))
     }
 
     fn reject_proposal(&mut self, row: &Value) -> Result<(), String> {
@@ -10795,6 +11554,7 @@ impl App {
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
                         let mut save_combo_rule_requested: Option<String> = None;
+                        let mut adopt_default_expression_requested: Option<(String, String)> = None;
                         let mut rerun_selection_requested: Option<String> = None;
                         let mut resume_unity_requested: Option<String> = None;
                         let mut propose_edit_requested: Option<(String, String)> = None;
@@ -11337,6 +12097,27 @@ self.status_detail.clear();
                                                 });
                                             }
                                         });
+                                        // Item 212: face close-up and real Face Emo expression presets.
+                                        let expression_view = parse_expression_gallery(row);
+                                        let default_preset_id = self
+                                            .catalog
+                                            .requests
+                                            .iter()
+                                            .find(|r| r["selection_id"].as_str() == Some(sel_id))
+                                            .and_then(request_default_expression_preset_id);
+                                        if let Some(request) = render_gallery_expression_row(
+                                            ui,
+                                            &mut self.preview_loader,
+                                            &mut self.expression_preview_selection,
+                                            sel_id,
+                                            &card_title,
+                                            &expression_view,
+                                            default_preset_id.as_deref(),
+                                            idle,
+                                            has_catalog,
+                                        ) {
+                                            adopt_default_expression_requested = Some(request);
+                                        }
                                     }
 
                                     if row["state"].as_str() == Some("cau_registered") {
@@ -12037,6 +12818,12 @@ self.status_detail.clear();
                         if let Some(id) = save_combo_rule_requested {
                             match self.start_task("save-combination-rule", &["--", id.as_str()]) {
                                 Ok(()) => self.set_status_running("0トークン組合せルールを保存中…"),
+                                Err(e) => self.set_status_error(e),
+                            }
+                        }
+                        if let Some((id, preset_id)) = adopt_default_expression_requested {
+                            match self.adopt_default_expression(&id, &preset_id) {
+                                Ok(message) => self.set_status_idle(message),
                                 Err(e) => self.set_status_error(e),
                             }
                         }
