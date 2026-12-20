@@ -460,6 +460,88 @@ def booth_metadata():
     return result
 
 
+def _looks_like_mochifitter_name(raw):
+    low = str(raw).lower()
+    return any(token in low for token in ("もちふぃった", "mochifitter", "outfitretargetingsystem"))
+
+
+def _mochifitter_product_like(value):
+    if isinstance(value.get("name"), str) and _looks_like_mochifitter_name(value["name"]):
+        return True
+    for pkg in value.get("packages") or []:
+        if not isinstance(pkg, dict):
+            continue
+        for asset in pkg.get("assets") or []:
+            path = asset.get("path") if isinstance(asset, dict) else None
+            if isinstance(path, str) and path.lower().startswith("assets/outfitretargetingsystem/"):
+                return True
+    return False
+
+
+def mochifitter_package_downloaded(data=None):
+    """Item 175: detect a downloaded (BLM/BOOTH) MochiFitter package without mutating state."""
+    try:
+        metadata = booth_metadata()
+    except (OSError, ValueError):
+        metadata = {}
+    metadata_names = [rec.get("name") for rec in metadata.values()
+                      if isinstance(rec, dict) and isinstance(rec.get("name"), str)]
+    try:
+        cfg = read_json(ROOT / "config.json")
+    except (OSError, ValueError):
+        cfg = {}
+    booth_root = ((cfg.get("paths") or {}).get("BOOTH_ROOT")
+                  if isinstance(cfg, dict) else None)
+    if isinstance(booth_root, str) and booth_root.strip():
+        booth = Path(booth_root)
+        if booth.is_dir():
+            try:
+                for entry in booth.iterdir():
+                    fname = entry.name
+                    if _looks_like_mochifitter_name(fname):
+                        return True
+                    if any(n == fname and _looks_like_mochifitter_name(n) for n in metadata_names):
+                        return True
+            except OSError:
+                pass
+    if any(_looks_like_mochifitter_name(n) for n in metadata_names):
+        return True
+    if data is not None:
+        catalog_path = safe(data, "catalog.json")
+        if catalog_path.is_file():
+            catalog = read_json(catalog_path)
+            for product in catalog.get("products") or []:
+                if not isinstance(product, dict):
+                    continue
+                key = product.get("product_key") or ""
+                saved = product.get("saved") is not False
+                if saved and (key.startswith("local:") or product.get("saved") is None) and _mochifitter_product_like(product):
+                    return True
+        ndjson = safe(data, "sources/products.ndjson")
+        if ndjson.is_file():
+            with ndjson.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    key = row.get("product_key") or ""
+                    saved = row.get("saved") is not False
+                    if saved and key.startswith("local:") and _mochifitter_product_like(row):
+                        return True
+    return False
+
+
+def mochifitter_status_label(installed, downloaded):
+    if installed:
+        return "installed"
+    if downloaded:
+        return "downloaded"
+    return "missing"
+
+
 def product_rows(booth, sources):
     import tarfile
     from contextlib import ExitStack
@@ -546,6 +628,7 @@ def product_rows(booth, sources):
             product = {
                 "packages": packages,
                 "product_key": key, "booth_folder": folder.name,
+                "added_at_ns": folder.stat().st_mtime_ns,
                 "product_id": None, "name": folder.name, "product_type": None,
                 "image_uri": None,
                 **metadata.get(folder.name, {}),
@@ -2999,6 +3082,18 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     triggers_base_clothing_strip, strip_trigger_prefab_guids,
                     known_combinations, listed_avatar_product_ids
                     from main.mart_products order by product_key"""),
+                ("combinations", """select avatar_product_key, item_product_key,
+                    compatibility_tier, compatibility_label, applicability, fit_mode,
+                    source_character, target_character, profile_id,
+                    source_avatar_product_id, source_profile_id, target_profile_id,
+                    source_profile_owned, target_profile_owned, source_profile_free, target_profile_free,
+                    mochifitter_profiles_owned, evidence, evidence_source, used_before,
+                    item_package_source, item_package_sha256, item_prefab_guid,
+                    item_prefab_path, avatar_prefab_guid
+                    from main.mart_combinations
+                    order by avatar_product_key, item_product_key,
+                    case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end,
+                    item_prefab_guid"""),
                 ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
                 ("mochifitter_profiles", """select m.* exclude (avatar_name, avatar_name_key),
                     coalesce(nullif(t.avatar_name, ''), m.avatar_name, '') as avatar_name,
@@ -3073,6 +3168,22 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                 catalog[name] = [dict(zip(columns, row))
                                  for batch in iter(lambda: cursor.fetchmany(512), [])
                                  for row in batch]
+            # Keep filesystem observation time for deterministic recently-added ordering
+            # without widening the dbt staging schema.
+            added_times = {}
+            ndjson = safe(sources, "products.ndjson")
+            if ndjson.is_file():
+                with ndjson.open("r", encoding="utf-8") as fh:
+                    for line in fh:
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and isinstance(row.get("product_key"), str) and isinstance(row.get("added_at_ns"), int):
+                            added_times[row["product_key"]] = row["added_at_ns"]
+            for product in catalog.get("products") or []:
+                if isinstance(product, dict) and product.get("product_key") in added_times:
+                    product["added_at_ns"] = added_times[product["product_key"]]
             documents = dict(db.execute("select path, content from main.mart_vault_files").fetchall())
             db.execute("CHECKPOINT")
         catalog["sync_fingerprint"] = fingerprint
@@ -5140,6 +5251,7 @@ def run_check_setup(unity, data, *, fix=False):
         and ((unity / "Assets/OutfitRetargetingSystem/SuperMochiFitter/Editor/OutfitRetargetingSystem.exe").is_file()
              or (ors_ed / "OutfitRetargetingSystem.exe").is_file())
     )
+    mf_downloaded = mochifitter_package_downloaded(data)
     status = {
         "unity_project": str(unity),
         "unity_editor": ed_path,
@@ -5154,6 +5266,8 @@ def run_check_setup(unity, data, *, fix=False):
         "booth_root_configured": True,
         "workspace_initialized": True,
         "mochifitter_core_installed": mf_core,
+        "mochifitter_core_downloaded": mf_downloaded,
+        "mochifitter_status": mochifitter_status_label(mf_core, mf_downloaded),
         "cau_playmode_settings": cau_playmode,
         "warnings": warnings,
         "unipeek": _unipeek_status(),
@@ -5180,6 +5294,7 @@ def run_check_setup_preinit():
         platform_support = {"windows": False, "quest": False, "ios": False}
     vrc_get_ok = shutil.which("vrc-get") is not None
     _, conditional_expected = vpm_package_specs()
+    mf_downloaded = mochifitter_package_downloaded(None)
     status = {
         "unity_project": None,
         "unity_editor": ed_path,
@@ -5197,6 +5312,8 @@ def run_check_setup_preinit():
         "booth_root_configured": booth_ok,
         "workspace_initialized": False,
         "mochifitter_core_installed": False,
+        "mochifitter_core_downloaded": mf_downloaded,
+        "mochifitter_status": mochifitter_status_label(False, mf_downloaded),
         "warnings": [],
         "unipeek": _unipeek_status(),
         "ok": ed_error is None and vrc_get_ok and booth_ok,
@@ -6720,6 +6837,15 @@ def propose_edit(unity, data, selection_id, instruction):
     print(f"改変案を保存しました: {request_display_name(proposal)}（まだ改変・Uploadは実行していません）", flush=True)
 
 
+def proposal_conversion_prepared(conv_req, mf_owned):
+    return bool(conv_req) and bool(mf_owned)
+
+
+def proposal_actionable_now(used_before, conv_req, mf_owned):
+    # Item 208: only a past success or a prepared conversion may start in one click.
+    return bool(used_before) or proposal_conversion_prepared(conv_req, mf_owned)
+
+
 def run_propose(booth, unity, data, db_dir, target):
     """Generate deterministic zero-token outfit proposals directly into requests/."""
     from contextlib import closing
@@ -6793,12 +6919,13 @@ def run_propose(booth, unity, data, db_dir, target):
                    source_character, target_character, profile_id,
                    item_package_source, item_package_sha256, item_prefab_guid,
                    coalesce(mochifitter_profiles_owned, false),
-                   coalesce(source_profile_free, false) and coalesce(target_profile_free, false)
+                   coalesce(source_profile_free, false) and coalesce(target_profile_free, false),
+                   coalesce(used_before, false)
             from main.mart_combinations
-            where used_before is false and compatibility_tier in ('listed', 'convertible')
+            where compatibility_tier in ('confirmed', 'listed', 'convertible')
             qualify dense_rank() over (
                 partition by avatar_product_key, item_product_key
-                order by case compatibility_tier when 'listed' then 1 else 2 end
+                order by case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end
             ) = 1
             order by avatar_product_key, item_product_key
         """).fetchall()
@@ -6842,7 +6969,7 @@ def run_propose(booth, unity, data, db_dir, target):
 
     candidates = []
     seen_combo = set()
-    for av_key, it_key, tier, fit_mode, src_char, dst_char, prof_id, it_src, it_sha, it_guid, mf_owned, mf_free in combos:
+    for av_key, it_key, tier, fit_mode, src_char, dst_char, prof_id, it_src, it_sha, it_guid, mf_owned, mf_free, used_before in combos:
         if (av_key, it_key) in accepted_pairs:
             continue
         av_prod = products_by_key.get(av_key)
@@ -6862,21 +6989,30 @@ def run_propose(booth, unity, data, db_dir, target):
         if proposal_key in active_keys or proposal_key in seen_combo:
             continue
         conv_req = fit_mode == "mochifitter"
-        actionable_now = not conv_req or bool(mf_owned)
+        conversion_prepared = proposal_conversion_prepared(conv_req, mf_owned)
+        actionable_now = proposal_actionable_now(used_before, conv_req, mf_owned)
         if is_suppressed(proposal_key):
             continue
         seen_combo.add(proposal_key)
         affinity = avatar_affinity.get(av_key, 0)
-        if not conv_req:
+        if used_before:
+            if conv_req:
+                score = 110.0 + affinity * 5.0
+                reason = f"過去の成功設定を再適用できる変換候補 ({src_char} -> {dst_char})"
+            else:
+                score = 120.0 + affinity * 5.0 + (10.0 if av_prod.get("single_prefab") else 0.0)
+                reason = f"過去に成功したコーデを再試行 ({it_prod['name']})"
+            caveats = ["過去の成功実績あり・見た目は再確認してください"]
+        elif not conv_req:
             score = 100.0 + affinity * 5.0 + (10.0 if av_prod.get("single_prefab") else 0.0)
             reason = f"所持アバター向け商品記載の未着用コーデ ({it_prod['name']})"
-            caveats = ["Unity適用・見た目確認は未実施です"]
+            caveats = ["対応実績が未確認です。対応を確認してから試着してください"]
         else:
             score = (80.0 if mf_owned else (65.0 if mf_free else 45.0)) + affinity * 4.0
             reason = f"所持アバター向けMochiFitter変換候補 ({src_char} -> {dst_char})"
             caveats = ["MochiFitter自動変換が必要・見た目/干渉は要確認"]
             if not mf_owned:
-                caveats.append("無料プロファイル取得済み確認が必要" if mf_free else "MochiFitterプロファイル所持・費用を確認してください")
+                caveats.append("無料プロファイルの取得・導入と対応確認が必要" if mf_free else "MochiFitterプロファイルの所持・導入が必要")
         candidates.append({
             "score": round(score, 2),
             "proposal_key": proposal_key,
@@ -6903,6 +7039,9 @@ def run_propose(booth, unity, data, db_dir, target):
             "target_character": dst_char if conv_req else None,
             "profile_id": prof_id if conv_req else None,
             "conversion_required": conv_req,
+            "proposal_tier": tier,
+            "past_success": bool(used_before),
+            "conversion_prepared": conversion_prepared,
             "actionable_now": actionable_now,
             "caveats": caveats,
             "proposal_reason": reason,
@@ -6947,6 +7086,9 @@ def run_propose(booth, unity, data, db_dir, target):
             "proposal_key": cand["proposal_key"],
             "proposal_score": cand["score"],
             "conversion_required": cand["conversion_required"],
+            "proposal_tier": cand["proposal_tier"],
+            "past_success": cand["past_success"],
+            "conversion_prepared": cand["conversion_prepared"],
             "actionable_now": cand["actionable_now"],
             "caveats": cand["caveats"],
             "proposal_reason": cand["proposal_reason"],

@@ -280,6 +280,9 @@ pub fn product_rows(root: &Path, booth: &Path, sources: &Path) -> Result<Vec<Val
     let mut rows = Vec::with_capacity(folders.len());
     for folder in folders {
         let fname = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let folder_added_at_ns = fs::metadata(&folder)
+            .map(|st| mtime_ns(&st) as i64)
+            .unwrap_or(0);
         let mut archives: Vec<PathBuf> = Vec::new();
         let mut saved = false;
 
@@ -388,9 +391,13 @@ pub fn product_rows(root: &Path, booth: &Path, sources: &Path) -> Result<Vec<Val
 
         let meta_rec = metadata.get(&fname);
         let mut prod = Map::new();
-        prod.insert("packages".into(), Value::Array(packages));
+        prod.insert(
+            "packages".into(),
+            Value::Array(packages),
+        );
         prod.insert("product_key".into(), Value::String(key));
         prod.insert("booth_folder".into(), Value::String(fname.clone()));
+        prod.insert("added_at_ns".into(), json!(folder_added_at_ns));
         prod.insert(
             "product_id".into(),
             meta_rec.and_then(|m| m.get("product_id").cloned()).unwrap_or(Value::Null),
@@ -1750,8 +1757,9 @@ pub fn refresh_locked(
     let documents: BTreeMap<String, String> = {
         let db = Connection::open(&db_path)
             .map_err(|e| format!("Failed to open DuckDB {}: {e}", db_path.display()))?;
-        let queries: [(&str, &str); 13] = [
+        let queries: [(&str, &str); 14] = [
             ("products", "select product_key, name, product_id, product_type, selection_role, selection_action, can_select_avatar, can_add_item, can_remove_item, is_selectable, selection_block_reason, selection_status, card_subtitle, selectable_prefab_count, listed_outfit_count, image_uri, package_count, [struct_pack(package_path := pkg.package_path, source := pkg.source, sha256 := pkg.sha256, prefabs := pkg.prefabs, inspection_error := pkg.inspection_error) for pkg in coalesce(packages, [])] as packages, previous_avatar, last_avatar, previous_item, single_prefab, default_avatar_prefab, default_item_prefab, triggers_base_clothing_strip, strip_trigger_prefab_guids, known_combinations, listed_avatar_product_ids from main.mart_products order by product_key"),
+            ("combinations", "select avatar_product_key, item_product_key, compatibility_tier, compatibility_label, applicability, fit_mode, source_character, target_character, profile_id, source_avatar_product_id, source_profile_id, target_profile_id, source_profile_owned, target_profile_owned, source_profile_free, target_profile_free, mochifitter_profiles_owned, evidence, evidence_source, used_before, item_package_source, item_package_sha256, item_prefab_guid, item_prefab_path, avatar_prefab_guid from main.mart_combinations order by avatar_product_key, item_product_key, case compatibility_tier when 'confirmed' then 0 when 'listed' then 1 else 2 end, item_prefab_guid"),
             ("overview", "select metric, category, count from main.mart_overview order by metric, category"),
             ("mochifitter_profiles", "select m.* exclude (avatar_name, avatar_name_key), coalesce(nullif(t.avatar_name, ''), m.avatar_name, '') as avatar_name, coalesce(nullif(t.avatar_name_key, ''), m.avatar_name_key, '') as avatar_name_key, (coalesce(t.product_saved, false) or exists (select 1 from main.mart_products p where p.product_id = m.download_product_id and p.saved is true and starts_with(p.product_key, 'local:'))) as product_saved, coalesce(t.installed_locally, false) as installed_locally from main.stg_mochifitter__profiles m left join (select profile_id, max(avatar_name) as avatar_name, max(avatar_name_key) as avatar_name_key, bool_or(coalesce(product_saved, false)) as product_saved, bool_or(coalesce(installed_locally, false)) as installed_locally from main.mart_mochifitter_free_targets group by profile_id) t on t.profile_id = m.profile_id order by m.avatar_product_id, m.free desc, m.official desc, m.profile_id"),
             ("mod_bases", "select avatar_product_key, avatar_product_id, avatar_name, prefab_guid, prefab_path, is_mod_base_variant, has_override, strip_base_clothing, char_key, recommended_remove_objects, recommended_keep_objects, nodes from main.mart_avatar_mod_bases order by avatar_product_key, is_mod_base_variant desc, prefab_path"),
@@ -1768,6 +1776,33 @@ pub fn refresh_locked(
         for (name, sql) in queries {
             let rows = query_json_rows(&db, sql)?;
             catalog.insert(name.into(), Value::Array(rows));
+        }
+        // Keep the filesystem observation time for deterministic "recently added" ordering
+        // without widening any dbt staging schema.
+        let ndjson = safe_rel(&sources, "products.ndjson")?;
+        if let Ok(file) = File::open(&ndjson) {
+            let mut added: HashMap<String, i64> = HashMap::new();
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if let Ok(row) = serde_json::from_str::<Value>(&line) {
+                    if let (Some(key), Some(ns)) = (
+                        row.get("product_key").and_then(Value::as_str),
+                        row.get("added_at_ns").and_then(Value::as_i64),
+                    ) {
+                        added.insert(key.to_owned(), ns);
+                    }
+                }
+            }
+            if let Some(Value::Array(products)) = catalog.get_mut("products") {
+                for product in products {
+                    if let Some(key) = product.get("product_key").and_then(Value::as_str) {
+                        if let Some(ns) = added.get(key) {
+                            if let Some(obj) = product.as_object_mut() {
+                                obj.insert("added_at_ns".into(), json!(ns));
+                            }
+                        }
+                    }
+                }
+            }
         }
         let mut docs = BTreeMap::new();
         for (p, c) in dbt_pipeline::read_vault_files_from_conn(&db)? {
