@@ -3,6 +3,7 @@ use super::fs_guard::{
     mtime_ns, no_links, posix_rel, read_json, request_hash, safe_rel, save_json, sha256_hex,
     validate_overrides, validate_target_path, validate_uuid_str, write_atomic,
 };
+use super::naming;
 use super::public_sources::{
     combination_rule_id, local_mochifitter_configs, norm_char_key, normalize_combination_rule_entry,
     PublicInputs,
@@ -153,6 +154,153 @@ fn helper_node_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(r"(^|[^a-z0-9])(helper|gizmo|collider|proxy|anchor|dummy|shadow|particle|fx)([^a-z0-9]|$)").unwrap()
     })
+}
+
+/// Item 203: resolve user-facing avatar/outfit names for a request from explicit
+/// display fields, catalog metadata, then legacy avatar_name fallbacks.
+pub fn request_display_names(
+    row: &Value,
+    combination_context: Option<&Value>,
+) -> (String, Vec<String>) {
+    let combo = combination_context.unwrap_or(&Value::Null);
+    let items: Vec<Value> = row
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut avatar = row
+        .get("avatar_display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    if avatar.is_empty() {
+        if let Some(name) = combo
+            .get("avatar_meta")
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            avatar = name.to_owned();
+        }
+    }
+    if avatar.is_empty() {
+        let raw = row.get("avatar_name").and_then(Value::as_str).unwrap_or("");
+        if !items.is_empty() {
+            avatar = raw
+                .split_once(" + ")
+                .map(|(head, _)| head.trim())
+                .unwrap_or(raw.trim())
+                .to_owned();
+        } else {
+            avatar = raw.trim().to_owned();
+        }
+    }
+    let metas = combo.get("items_meta").and_then(Value::as_array);
+    let mut item_names = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let mut name = String::new();
+        if let Some(obj) = item.as_object() {
+            for field in ["display_name", "name"] {
+                if let Some(value) = obj
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    name = value.to_owned();
+                    break;
+                }
+            }
+        }
+        if name.is_empty() {
+            if let Some(value) = metas
+                .and_then(|m| m.get(idx))
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str)
+            {
+                name = value.trim().to_owned();
+            }
+        }
+        item_names.push(name);
+    }
+    (avatar, item_names)
+}
+
+pub fn request_display_name(row: &Value, combination_context: Option<&Value>) -> String {
+    let (avatar, item_names) = request_display_names(row, combination_context);
+    naming::systematic_name(&avatar, &item_names)
+}
+
+pub fn request_display_name_for_id(unity: &Path, selection_id: &str) -> String {
+    if let Ok(sid) = validate_uuid_str(selection_id) {
+        if let Ok(path) = safe_rel(unity, &format!(".kaihenfactory/requests/{sid}.json")) {
+            if path.is_file() {
+                if let Ok(row) = read_json(&path) {
+                    return request_display_name(&row, None);
+                }
+            }
+        }
+    }
+    "改変予約".to_owned()
+}
+
+pub fn existing_prefab_names(unity: &Path) -> Vec<String> {
+    let Ok(directory) = safe_rel(unity, "Assets/KaihenFactory/Prefabs") else {
+        return Vec::new();
+    };
+    if !directory.is_dir() || !no_links(&directory) {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    if let Ok(rd) = fs::read_dir(&directory) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && no_links(&path)
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("prefab"))
+                    .unwrap_or(false)
+            {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_owned());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+pub fn result_prefab_path(unity: &Path, selection_id: &str, row: Option<&Value>) -> String {
+    if let Some(row) = row {
+        if let Some(path) = row
+            .get("output_prefab_path")
+            .and_then(Value::as_str)
+            .filter(|p| naming::is_valid_prefab_path(p))
+        {
+            return path.to_owned();
+        }
+    }
+    if let Ok(sid) = validate_uuid_str(selection_id) {
+        if let Ok(result_path) = safe_rel(unity, &format!(".kaihenfactory/results/{sid}.json")) {
+            if result_path.is_file() {
+                if let Ok(value) = read_json(&result_path) {
+                    if let Some(path) = value
+                        .get("output_prefab_path")
+                        .and_then(Value::as_str)
+                        .filter(|p| naming::is_valid_prefab_path(p))
+                    {
+                        return path.to_owned();
+                    }
+                }
+            }
+        }
+    }
+    output_paths(selection_id).0
 }
 
 fn hair_node_re() -> &'static Regex {
@@ -1257,7 +1405,13 @@ pub fn job_for(
         .as_object()
         .cloned()
         .ok_or_else(|| ActionError::Other("処理情報が不正です".into()))?;
+    let (avatar_display_name, item_display_names) = request_display_names(row, combination_context);
+    let output_name = naming::systematic_name(&avatar_display_name, &item_display_names);
     out.insert("avatar_name".into(), json!(avatar_name));
+    out.insert("avatar_display_name".into(), json!(avatar_display_name));
+    out.insert("item_display_names".into(), json!(item_display_names));
+    out.insert("output_name".into(), json!(output_name));
+    out.insert("display_name".into(), json!(output_name));
     out.insert("avatar_prefab_guid".into(), json!(avatar_prefab_guid));
     out.insert("item_guids".into(), json!(ids));
     out.insert("platforms".into(), json!(plat_list));
@@ -1295,13 +1449,23 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
             .and_then(Value::as_str)
             .unwrap_or(""),
     )?;
-    let (output, cau) = output_paths(&id);
+    let (_, cau) = output_paths(&id);
+    let output = result
+        .get("output_prefab_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let expected_attempt_path = attempt
+        .get("output_prefab_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty());
     if result.get("attempt_id") != attempt.get("attempt_id")
         || result.get("selection_id").and_then(Value::as_str) != Some(id.as_str())
         || result.get("request_hash") != attempt.get("request_hash")
         || result.get("state").and_then(Value::as_str) != Some("cau_registered")
+        || !naming::is_valid_prefab_path(&output)
+        || expected_attempt_path.is_some_and(|expected| output != expected)
         || result.get("faceemo_precheck_status").and_then(Value::as_str) == Some("failed")
-        || result.get("output_prefab_path").and_then(Value::as_str) != Some(output.as_str())
         || result.get("upload_setting_id").and_then(Value::as_str) != Some(cau.as_str())
         || !result
             .get("output_prefab_guid")
@@ -1385,13 +1549,27 @@ pub fn cancel_pending(
         return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
     }
     let (out_p, cau_p) = output_paths(&id);
-    for relative in [
+    let mut output_candidates: BTreeSet<String> = BTreeSet::from([
         format!(".kaihenfactory/results/{id}.json"),
         out_p,
         cau_p,
-    ] {
+    ]);
+    if let Ok(result_candidate) = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json")) {
+        if result_candidate.is_file() {
+            if let Ok(recorded) = read_json(&result_candidate) {
+                if let Some(rel) = recorded
+                    .get("output_prefab_path")
+                    .and_then(Value::as_str)
+                    .filter(|p| naming::is_valid_prefab_path(p))
+                {
+                    output_candidates.insert(rel.to_owned());
+                }
+            }
+        }
+    }
+    for relative in output_candidates {
         let p = safe_rel(unity, &relative)?;
-        let m = safe_rel(unity, &(relative + ".meta"))?;
+        let m = safe_rel(unity, &(relative.clone() + ".meta"))?;
         if p.exists() || m.exists() {
             return Err("生成済みまたは途中の出力が残っています。上書きせず内容を確認してください。".into());
         }
@@ -1414,7 +1592,7 @@ pub fn cancel_pending(
     rec.insert("decision".into(), json!("cancelled"));
     rec.insert("supersedes_selection_id".into(), json!(id));
     save_json(&safe_rel(&requests, &(cancel_id.clone() + ".json"))?, &Value::Object(rec))?;
-    println!("done: cancelled {id}");
+    println!("done: cancelled {}", request_display_name(originals[0], None));
     Ok((id, request_hash(originals[0])?, cancel_id))
 }
 
@@ -1571,7 +1749,7 @@ pub fn dismiss_generated(
     rec.insert("decision".into(), json!("dismissed"));
     rec.insert("supersedes_selection_id".into(), json!(id));
     save_json(&safe_rel(&requests, &(dismiss_id.clone() + ".json"))?, &Value::Object(rec))?;
-    println!("done: dismissed {id}");
+    println!("done: dismissed {}", request_display_name(originals[0], None));
     Ok((id, request_hash(originals[0])?, dismiss_id))
 }
 
@@ -1622,7 +1800,10 @@ pub fn approve_visual_review(
     if !has_complete_previews(unity, &result) {
         return Err("4アングルのプレビューが揃っていません。作り直してから承認してください".into());
     }
-    let (output, _) = output_paths(&id);
+    let output = result_prefab_path(unity, &id, Some(&result));
+    if !naming::is_valid_prefab_path(&output) {
+        return Err("生成済みのPrefabまたはCAU設定が見つからないか、変更されています".into());
+    }
     let prefab_file = safe_rel(unity, &output)?;
     let meta_file = safe_rel(unity, &(output.clone() + ".meta"))?;
     if result.get("output_prefab_path").and_then(Value::as_str) != Some(output.as_str())
@@ -1659,7 +1840,7 @@ pub fn approve_visual_review(
                 == Some(guid.as_str())
             && ev.get("prefab_sha256").and_then(Value::as_str) == Some(prefab_sha256.as_str())
         {
-            println!("noop: visual review already approved {id}");
+            println!("noop: visual review already approved {}", request_display_name(originals[0], None));
             let ev_id = ev
                 .get("event_id")
                 .and_then(Value::as_str)
@@ -1682,7 +1863,7 @@ pub fn approve_visual_review(
         "source": "gui_visual_review",
     });
     save_json(&safe_rel(&events_dir, &(event_id.clone() + ".json"))?, &ev_payload)?;
-    println!("done: visual review approved {id}");
+    println!("done: visual review approved {}", request_display_name(originals[0], None));
     Ok((id, guid, event_id))
 }
 
@@ -2088,6 +2269,7 @@ pub fn propose_edit(
         "avatar_package",
         "items",
         "avatar_name",
+        "avatar_display_name",
         "platforms",
         "fit_mode",
         "source_character",
@@ -2115,11 +2297,15 @@ pub fn propose_edit(
     prop.insert(
         "proposal_reason".into(),
         json!(format!(
-            "元コーデ {sid} のローカルAI編集案。対象と値を確認してから採用してください。"
+            "元コーデ {} のローカルAI編集案。対象と値を確認してから採用してください。",
+            request_display_name(&base, None)
         )),
     );
-    save_json(&safe_rel(&requests, &(new_id.clone() + ".json"))?, &Value::Object(prop))?;
-    println!("改変案を保存しました: {new_id}（まだ改変・Uploadは実行していません）");
+    save_json(&safe_rel(&requests, &(new_id.clone() + ".json"))?, &Value::Object(prop.clone()))?;
+    println!(
+        "改変案を保存しました: {}（まだ改変・Uploadは実行していません）",
+        request_display_name(&Value::Object(prop), None)
+    );
     Ok(new_id)
 }
 
@@ -2198,6 +2384,7 @@ pub fn create_checkpoint(
             "attempt_id": attempt["attempt_id"],
             "selection_id": attempt["selection_id"],
             "request_hash": attempt["request_hash"],
+            "output_name": attempt.get("output_name").cloned().unwrap_or_else(|| json!("")),
             "import_completed": false,
             "entries": [],
         })
@@ -2256,11 +2443,20 @@ pub fn mark_checkpoint_import_complete(cp_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn unity_output_dir_files(unity: &Path, selection_id: &str) -> Result<Vec<String>, String> {
+fn unity_output_dir_files(
+    unity: &Path,
+    selection_id: &str,
+    output_name: &str,
+) -> Result<Vec<String>, String> {
     let short_id: String = selection_id.chars().take(8).collect();
+    let material_folder = if output_name.is_empty() {
+        selection_id
+    } else {
+        output_name
+    };
     let mut roots = vec![safe_rel(
         unity,
-        &format!("Assets/KaihenFactory/Materials/{selection_id}"),
+        &format!("Assets/KaihenFactory/Materials/{material_folder}"),
     )?];
     for base_rel in [
         "Assets/OutfitRetargetingSystem",
@@ -2272,10 +2468,14 @@ fn unity_output_dir_files(unity: &Path, selection_id: &str) -> Result<Vec<String
                 for entry in rd.flatten() {
                     let p = entry.path();
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if p.is_dir()
-                        && (name == format!("Kaihen_{short_id}")
-                            || name.starts_with(&format!("Kaihen_{short_id}_")))
-                    {
+                    let legacy_match = name == format!("Kaihen_{short_id}")
+                        || name.starts_with(&format!("Kaihen_{short_id}_"));
+                    let named_match = !output_name.is_empty()
+                        && (name == output_name
+                            || name.starts_with(&format!("{output_name}_"))
+                            || name == format!("Kaihen_{output_name}")
+                            || name.starts_with(&format!("Kaihen_{output_name}_")));
+                    if p.is_dir() && (legacy_match || named_match) {
                         roots.push(p);
                     }
                 }
@@ -2337,7 +2537,11 @@ pub fn record_checkpoint_failure_snapshot(unity: &Path, cp_dir: &Path) -> Result
         .get("selection_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    for rel in unity_output_dir_files(unity, sel_id)? {
+    let output_name = manifest
+        .get("output_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    for rel in unity_output_dir_files(unity, sel_id, output_name)? {
         tracked.insert(rel);
     }
     let mut snap = Map::new();
@@ -2478,14 +2682,22 @@ pub fn restore_checkpoint(
         .get("selection_id")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let output_name = manifest
+        .get("output_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if scopes.contains("unity_output") {
-        let mat_rel = format!("Assets/KaihenFactory/Materials/{sel_id}");
         if let Some(mat_entry) = entries.iter().find(|e| {
             e.get("scope").and_then(Value::as_str) == Some("unity_output")
-                && e.get("relative_path").and_then(Value::as_str) == Some(mat_rel.as_str())
+                && e.get("is_dir").and_then(Value::as_bool) == Some(true)
+                && e.get("relative_path")
+                    .and_then(Value::as_str)
+                    .and_then(|p| p.strip_prefix("Assets/KaihenFactory/Materials/"))
+                    .map(|rest| !rest.is_empty() && !rest.contains('/'))
+                    .unwrap_or(false)
         }) {
             if mat_entry.get("existed_before").and_then(Value::as_bool) != Some(true) {
-                let mut mat_rels = unity_output_dir_files(unity, sel_id)?;
+                let mut mat_rels = unity_output_dir_files(unity, sel_id, output_name)?;
                 mat_rels.sort_by(|a, b| {
                     let da = a.split('/').count();
                     let db = b.split('/').count();
@@ -4794,7 +5006,7 @@ pub fn recover_active_attempt(
                 outcome.mutated = true;
             }
             outcome.recovered_batch = true;
-            println!("recovered: {old_sid} CAU registered");
+            println!("recovered: {} CAU registered", request_display_name(&req, None));
             Ok(())
         })();
         if let Err(exc_msg) = recovered {
@@ -5196,7 +5408,8 @@ pub fn run_create_avatar(
             if !current_accepted.contains(sid) {
                 failed = true;
                 eprintln!(
-                    "stopped: {sid} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）"
+                    "stopped: {} 指定された有効な改変予約が見つかりません（取消・置換済みの可能性があります）",
+                    request_display_name_for_id(unity, sid)
                 );
             }
         }
@@ -5227,11 +5440,12 @@ pub fn run_create_avatar(
             "selection_id": id,
             "request_hash": request_hash(row)?,
         });
+        let mut display_label = request_display_name(row, None);
         if unity_only {
             if result_path.exists() {
                 failed = true;
                 eprintln!(
-                    "stopped: {id} 既に生成結果があります。一覧を更新して確認してください。"
+                    "stopped: {display_label} 既に生成結果があります。一覧を更新して確認してください。"
                 );
                 continue;
             }
@@ -5251,7 +5465,7 @@ pub fn run_create_avatar(
             ) {
                 failed = true;
                 cleanup_orphan_previews(unity, &id, &result_path);
-                eprintln!("stopped: {id} {reason}");
+                eprintln!("stopped: {display_label} {reason}");
                 continue;
             }
         }
@@ -5260,13 +5474,16 @@ pub fn run_create_avatar(
         let mut unity_log: Option<PathBuf> = None;
 
         let iter_res: Result<(), ActionError> = (|| {
-            let (output, cau) = output_paths(&id);
+            let (_, cau) = output_paths(&id);
+            let mut output = String::new();
             if result_path.exists() {
                 let result = read_json(&result_path)?;
+                let recorded_output = result_prefab_path(unity, &id, Some(&result));
                 if result.get("request_hash") != attempt.get("request_hash")
                     || result.get("state").and_then(Value::as_str) != Some("cau_registered")
-                    || !safe_rel(unity, &output)?.is_file()
-                    || !safe_rel(unity, &(output.clone() + ".meta"))?.is_file()
+                    || !naming::is_valid_prefab_path(&recorded_output)
+                    || !safe_rel(unity, &recorded_output)?.is_file()
+                    || !safe_rel(unity, &(recorded_output.clone() + ".meta"))?.is_file()
                     || !current_cau_present(unity, &result)
                 {
                     return Err(ActionError::Other(
@@ -5349,7 +5566,7 @@ pub fn run_create_avatar(
             }
             if !open_issues.is_empty() {
                 println!(
-                    "retry: {id} prerequisite state changed; retrying ({} open issue(s))",
+                    "retry: {display_label} prerequisite state changed; retrying ({} open issue(s))",
                     open_issues.len()
                 );
             }
@@ -5369,6 +5586,20 @@ pub fn run_create_avatar(
                 Some(&mod_base_plan),
                 Some(&combo_ctx),
             )?;
+            let base_output_name = job
+                .get("output_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let output_name = naming::disambiguate(&base_output_name, &existing_prefab_names(unity));
+            output = naming::prefab_path_for_output_name(&output_name);
+            attempt["output_name"] = json!(output_name);
+            attempt["output_prefab_path"] = json!(output);
+            attempt["display_name"] = json!(output_name);
+            job["output_name"] = json!(output_name);
+            job["output_prefab_path"] = json!(output);
+            job["display_name"] = json!(output_name);
+            display_label = output_name.clone();
 
             for relative in [&output, &cau] {
                 let target = safe_rel(unity, relative)?;
@@ -5626,8 +5857,8 @@ pub fn run_create_avatar(
                 json!({"relative_path": "Assets/KaihenFactory/Prefabs.meta", "is_dir": false}),
                 json!({"relative_path": "Assets/KaihenFactory/Materials", "is_dir": true}),
                 json!({"relative_path": "Assets/KaihenFactory/Materials.meta", "is_dir": false}),
-                json!({"relative_path": format!("Assets/KaihenFactory/Materials/{id}"), "is_dir": true}),
-                json!({"relative_path": format!("Assets/KaihenFactory/Materials/{id}.meta"), "is_dir": false}),
+                json!({"relative_path": format!("Assets/KaihenFactory/Materials/{output_name}"), "is_dir": true}),
+                json!({"relative_path": format!("Assets/KaihenFactory/Materials/{output_name}.meta"), "is_dir": false}),
                 json!({"relative_path": output, "is_dir": false}),
                 json!({"relative_path": format!("{output}.meta"), "is_dir": false}),
                 json!({"relative_path": "Assets/Uploader", "is_dir": true}),
@@ -5759,7 +5990,7 @@ pub fn run_create_avatar(
             let _ = resolve_previous(&attempt, &result_path)?;
             changed = true;
             mark_and_cleanup_success_logs(&attempt, &logs);
-            println!("done: {id} CAU registered");
+            println!("done: {display_label} CAU registered");
             Ok(())
         })();
 
@@ -5768,7 +5999,7 @@ pub fn run_create_avatar(
             Err(ActionError::CompatibilityUnconfirmed(msg)) => {
                 failed = true;
                 cleanup_orphan_previews(unity, &id, &result_path);
-                eprintln!("stopped: {id} {msg}");
+                eprintln!("stopped: {display_label} {msg}");
             }
             Err(mut exc) => {
                 failed = true;
@@ -5848,7 +6079,7 @@ pub fn run_create_avatar(
                     };
                     format!("{stage}: {kind_label}: {exc}")
                 };
-                eprintln!("stopped: {id} {message}");
+                eprintln!("stopped: {display_label} {message}");
                 if let ActionError::ImportDependency(info) = &exc {
                     if !info.warning_guids.is_empty() {
                         let _ = record_import_warning(
@@ -5870,7 +6101,7 @@ pub fn run_create_avatar(
                             let _ = cleanup_checkpoint(&cp_dir);
                             changed = true;
                             recovered_batch = true;
-                            println!("recovered: {id} CAU registered");
+                            println!("recovered: {display_label} CAU registered");
                         }
                     }
                 }
@@ -6223,6 +6454,7 @@ pub fn run_propose(
         let mut item_entry = json!({
             "product_key": it_key,
             "prefab_guid": it_guid,
+            "display_name": it_name,
             "package": {"source": it_src, "sha256": it_sha},
             "remove_objects": [],
             "fit_mode": fit_mode,
@@ -6242,6 +6474,7 @@ pub fn run_propose(
             "avatar_package": {"source": av_src, "sha256": av_sha},
             "items": [item_entry],
             "avatar_name": format!("{av_name} + {it_name}"),
+            "avatar_display_name": av_name,
             "fit_mode": fit_mode,
             "source_character": if conv_req { json!(src_char) } else { Value::Null },
             "target_character": if conv_req { json!(dst_char) } else { Value::Null },
@@ -6295,6 +6528,7 @@ pub fn run_propose(
             "avatar_package": cand["avatar_package"],
             "items": cand["items"],
             "avatar_name": cand["avatar_name"],
+            "avatar_display_name": cand["avatar_display_name"],
             "platforms": ["windows"],
             "visibility": "private",
             "upload_mode": "new",
