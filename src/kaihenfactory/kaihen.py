@@ -626,6 +626,9 @@ _NAMING_RESERVED_WINDOWS_NAMES = {
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 }
 _PREFAB_DIRECTORY = "Assets/KaihenFactory/Prefabs"
+_NAMING_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
 def _naming_is_space(ch):
@@ -639,6 +642,8 @@ def _naming_is_control(ch):
 
 def naming_sanitize_segment(raw, fallback):
     text = raw if isinstance(raw, str) else ""
+    # Item 203: never leak internal random UUIDs into user-facing names.
+    text = _NAMING_UUID_RE.sub("_", text)
     out = []
     for ch in text:
         if ch in '<>:"/\\|?*' or _naming_is_control(ch) or _naming_is_space(ch):

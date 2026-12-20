@@ -1,4 +1,6 @@
 use super::fs_guard::sha256_hex;
+use regex::Regex;
+use std::sync::OnceLock;
 
 pub const MAX_NAME_CHARS: usize = 80;
 pub const HASH_CHARS: usize = 8;
@@ -26,9 +28,21 @@ fn is_reserved_windows_name(value: &str) -> bool {
         .any(|reserved| value.eq_ignore_ascii_case(reserved))
 }
 
+fn uuid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        )
+        .expect("uuid regex")
+    })
+}
+
 pub fn sanitize_segment(raw: &str, fallback: &str) -> String {
+    // Item 203: never leak internal random UUIDs into user-facing names.
+    let text = uuid_re().replace_all(raw, "_");
     let mut out = String::new();
-    for ch in raw.chars() {
+    for ch in text.chars() {
         let mapped = if is_forbidden_char(ch) || is_space_like(ch) {
             '_'
         } else {
@@ -126,11 +140,13 @@ pub fn disambiguate(base_name: &str, existing_names: &[String]) -> String {
     unreachable!()
 }
 
+#[allow(dead_code)]
 pub fn resolve_name(avatar_name: &str, item_names: &[String], existing_names: &[String]) -> String {
     let base = systematic_name(avatar_name, item_names);
     disambiguate(&base, existing_names)
 }
 
+#[allow(dead_code)]
 pub fn is_valid_resolved_name(candidate: &str, base_name: &str) -> bool {
     if candidate == base_name {
         return true;
@@ -241,7 +257,7 @@ mod tests {
             "Aster_Dress_2"
         );
         // A collision suffix still respects the maximum length.
-        let long_item = "長".repeat(60);
+        let long_item = "長".repeat(90);
         let base = systematic_name("アバター", &items(&[long_item.as_str()]));
         let resolved = disambiguate(&base, &items(&[base.as_str()]));
         assert_eq!(char_count(&resolved), MAX_NAME_CHARS);
@@ -253,6 +269,15 @@ mod tests {
         let uuid = "11111111-1111-4111-8111-111111111111";
         let name = resolve_name("Aster", &items(&["Dress A"]), &[]);
         assert!(!name.contains(uuid));
+        assert_eq!(
+            systematic_name(uuid, &items(&[uuid])),
+            "Avatar_Outfit"
+        );
+        let dress = format!("Dress A {uuid}");
+        assert_eq!(
+            systematic_name(&format!("Aster {uuid}"), &items(&[dress.as_str()])),
+            "Aster_Dress_A"
+        );
         assert_eq!(
             prefab_path_for_output_name(&name),
             "Assets/KaihenFactory/Prefabs/Aster_Dress_A.prefab"

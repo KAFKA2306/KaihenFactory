@@ -1100,6 +1100,7 @@ enum CenterTab {
     Prefabs,
 }
 
+#[allow(dead_code)]
 fn truncate_id_prefix(id: &str, max_chars: usize) -> String {
     id.chars().take(max_chars).collect()
 }
@@ -1435,7 +1436,14 @@ fn build_review_confirmation(
             .find(|row| row["selection_id"].as_str() == Some(target.selection_id.as_str()));
         let avatar = {
             let trimmed = target.avatar_name.trim();
-            if trimmed.is_empty() { "名称未設定アバター" } else { trimmed }
+            if trimmed.is_empty() || kaihen_runtime::naming::is_uuid_like(trimmed) {
+                request
+                    .map(|req| request_card_display_name(req, &catalog.products))
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "名称未設定アバター".to_owned())
+            } else {
+                trimmed.to_owned()
+            }
         };
         let costume = review_costume_label(request, &catalog.products);
         let platforms = if target.platforms.is_empty() {
@@ -1496,13 +1504,69 @@ fn open_review_task_args(selection_ids: &[String]) -> Vec<String> {
 }
 
 fn upload_card_display_name(row: &Value, fallback: &str) -> String {
-    row["display_name"]
+    let candidate = row["display_name"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| row["avatar_name"].as_str().map(str::trim).filter(|s| !s.is_empty()))
-        .unwrap_or(fallback)
-        .to_owned()
+        .or_else(|| row["avatar_name"].as_str().map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(candidate) = candidate {
+        if !kaihen_runtime::naming::is_uuid_like(candidate) {
+            let cleaned = strip_internal_identifiers(candidate);
+            if !cleaned.is_empty() && cleaned != "（ID省略）" {
+                return cleaned;
+            }
+        }
+    }
+    fallback.to_owned()
+}
+
+/// Item 203: resolve a request/proposal card title without exposing internal IDs.
+fn request_card_display_name(row: &Value, products: &[Product]) -> String {
+    let mut enriched = row.clone();
+    if enriched["avatar_display_name"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        if let Some(name) = enriched["avatar_product_key"]
+            .as_str()
+            .and_then(|key| products.iter().find(|p| p.product_key == key))
+            .map(|p| p.name.trim())
+            .filter(|name| !name.is_empty())
+        {
+            enriched["avatar_display_name"] = json!(name);
+        }
+    }
+    if let Some(items) = enriched["items"].as_array().cloned() {
+        let mut enriched_items = Vec::with_capacity(items.len());
+        for mut item in items {
+            let has_name = ["display_name", "name"].iter().any(|field| {
+                item[*field]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+            });
+            if !has_name {
+                if let Some(name) = item["product_key"]
+                    .as_str()
+                    .and_then(|key| products.iter().find(|p| p.product_key == key))
+                    .map(|p| p.name.trim())
+                    .filter(|name| !name.is_empty())
+                {
+                    item["display_name"] = json!(name);
+                }
+            }
+            enriched_items.push(item);
+        }
+        enriched["items"] = Value::Array(enriched_items);
+    }
+    let name = kaihen_runtime::actions::request_display_name(&enriched, None);
+    if name.is_empty() || kaihen_runtime::naming::is_uuid_like(&name) {
+        "改変予約".to_owned()
+    } else {
+        name
+    }
 }
 
 fn upload_confirmation_summary(row: &Value) -> Option<(String, theme::Tone)> {
@@ -4636,6 +4700,7 @@ impl App {
             "avatar_package": row["avatar_package"],
             "items": row["items"],
             "avatar_name": row["avatar_name"].as_str().unwrap_or("Rejected Proposal"),
+            "avatar_display_name": row["avatar_display_name"],
             "platforms": row["platforms"].as_array().cloned().unwrap_or_else(|| vec![json!("windows")]),
             "visibility": "private",
             "upload_mode": "new",
@@ -4791,6 +4856,21 @@ impl App {
         } else {
             self.name.trim().to_owned()
         };
+        let avatar_display_name = self
+            .catalog
+            .products
+            .iter()
+            .find(|p| p.product_key == avatar)
+            .map(|p| p.name.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                name.split(" + ")
+                    .next()
+                    .unwrap_or(name.as_str())
+                    .trim()
+                    .to_owned()
+            });
         let source = self.selection_source().ok_or("衣装と選択したPrefabの対応・変換元/先を確認してください")?;
         let (remove_objects, floor_adjust_offset, overrides) = serialize_modifications(
             &self.remove_objects_input,
@@ -4800,8 +4880,17 @@ impl App {
         )?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut items: Vec<Value> = Vec::with_capacity(self.items.len());
+        let mut item_display_names: Vec<String> = Vec::with_capacity(self.items.len());
         let mut any_mf = false;
         for key in &self.items {
+            let item_display_name = self
+                .catalog
+                .products
+                .iter()
+                .find(|p| &p.product_key == key)
+                .map(|p| p.name.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
             let item_rem = self
                 .item_removals
                 .get(key)
@@ -4817,10 +4906,12 @@ impl App {
             let mut item_obj = json!({
                 "product_key": key,
                 "prefab_guid": self.selections.get(key).map(|s| &s.guid),
+                "display_name": item_display_name,
                 "package": self.selections.get(key).and_then(|s| s.package.as_ref()),
                 "remove_objects": item_rem,
                 "fit_mode": if fit.fit_mode == FitMode::MochiFitter { "mochifitter" } else { "native" },
             });
+            item_display_names.push(item_display_name);
             if fit.fit_mode == FitMode::MochiFitter {
                 any_mf = true;
                 let s_char = fit.source_character.trim().to_owned();
@@ -4853,6 +4944,7 @@ impl App {
             "avatar_package": self.selections.get(&avatar).and_then(|s| s.package.as_ref()),
             "items": items,
             "avatar_name": name,
+            "avatar_display_name": avatar_display_name,
             "platforms": platforms,
             "visibility": visibility_str,
             "public_confirmed": false,
@@ -4888,8 +4980,10 @@ impl App {
             .join(".kaihenfactory/requests")
             .join(format!("{id}.json"));
         atomic_json(&path, &request, false)?;
+        let saved_display_name =
+            kaihen_runtime::naming::systematic_name(&avatar_display_name, &item_display_names);
         self.clear_draft_selection(true);
-        Ok((id.clone(), format!("改変予約を保存しました: {id}")))
+        Ok((id, format!("改変予約を保存しました: {saved_display_name}")))
     }
 }
 
@@ -5085,14 +5179,11 @@ fn render_issue_card(
                 .small(),
             );
             if let Some(sel_id) = row["selection_id"].as_str().filter(|s| !s.is_empty()) {
-                let short_id = truncate_id_prefix(sel_id, 8);
                 let avatar_label = uploads
                     .iter()
                     .find(|u| u["selection_id"].as_str() == Some(sel_id))
-                    .and_then(|u| u["avatar_name"].as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|name| format!("{name} ({short_id})"))
-                    .unwrap_or(short_id);
+                    .map(|u| upload_card_display_name(u, "改変予約"))
+                    .unwrap_or_else(|| "改変予約".to_owned());
                 ui.label(
                     egui::RichText::new(avatar_label)
                         .small()
@@ -8577,7 +8668,8 @@ self.status_detail.clear();
                                         let prop_id = prop["selection_id"].as_str().unwrap_or_default();
                                         let selected_this = self.selected_proposal_id.as_deref() == Some(prop_id);
                                         let conv = prop["conversion_required"].as_bool().unwrap_or(false);
-                                        let title = prop["avatar_name"].as_str().unwrap_or("提案コーデ");
+                                        let title = request_card_display_name(prop, &self.catalog.products);
+                                        let title = if title.trim().is_empty() { "提案コーデ".to_owned() } else { title };
                                         let reason = prop["proposal_reason"].as_str().unwrap_or("");
                                         let caveats: Vec<&str> = prop["caveats"]
                                             .as_array()
@@ -10668,6 +10760,31 @@ mod tests {
         let legacy = json!({"avatar_name": "Legacy Avatar"});
         assert_eq!(upload_card_display_name(&legacy, "fallback"), "Legacy Avatar");
         assert_eq!(upload_confirmation_summary(&legacy), None);
+    }
+
+    #[test]
+    fn user_facing_cards_never_show_internal_uuid() {
+        let uuid = "11111111-1111-4111-8111-111111111111";
+        let row = json!({"selection_id": uuid, "display_name": uuid, "avatar_name": uuid});
+        assert_eq!(upload_card_display_name(&row, "改変予約"), "改変予約");
+        let embedded = upload_card_display_name(
+            &json!({"display_name": format!("Aster {uuid}")}),
+            "fallback",
+        );
+        assert!(!embedded.contains(uuid));
+
+        let req = json!({
+            "selection_id": uuid,
+            "avatar_name": uuid,
+            "avatar_display_name": uuid,
+            "items": [{"display_name": uuid}]
+        });
+        assert_eq!(request_card_display_name(&req, &[]), "Avatar_Outfit");
+        let display_req = json!({
+            "avatar_display_name": "Aster",
+            "items": [{"display_name": "Dress A"}]
+        });
+        assert_eq!(request_card_display_name(&display_req, &[]), "Aster_Dress_A");
     }
 
     #[test]
