@@ -13,7 +13,13 @@
 !/docs/development.md
 !/docs/booth-listing.md
 !/docs/release-readiness.md
+!/docs/feature-guarantee.md
 !/docs/light-limit-changer-batchmode-crash.md
+!/docs/ux/
+!/docs/ux/*.md
+!/docs/ux/*.json
+!/docs/ux/screenshots/
+!/docs/ux/screenshots/*.png
 !/docs/media/
 !/docs/media/*.webp
 !/docs/media/*.mp4

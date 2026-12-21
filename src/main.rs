@@ -1661,11 +1661,15 @@ impl MainTier {
         }
     }
 
-    fn cost_label(self) -> &'static str {
+    fn cost_label(self, is_owned: bool) -> &'static str {
         match self {
-            Self::ReadyFree => "無料・今すぐ",
-            Self::ReadyPaid => "有料・所持済み",
+            Self::ReadyFree if is_owned => "無料・今すぐ",
+            Self::ReadyFree => "無料・BOOTHで入手",
+            Self::ReadyPaid if is_owned => "有料・所持済み",
+            Self::ReadyPaid => "有料・BOOTHで購入",
+            Self::AdaptFree if is_owned => "MochiFitter変換（無料プロファイル・所持済み）",
             Self::AdaptFree => "MochiFitter変換（無料プロファイル）",
+            Self::AdaptPaid if is_owned => "MochiFitter変換（有料プロファイル・所持済み）",
             Self::AdaptPaid => "MochiFitter変換（有料プロファイル）",
         }
     }
@@ -1892,7 +1896,7 @@ fn render_main_outfit_card(
             );
         });
         if let Some(tier) = row.tier {
-            ui.label(egui::RichText::new(tier.cost_label()).small().color(theme::MUTED_FOREGROUND));
+            ui.label(egui::RichText::new(tier.cost_label(is_owned)).small().color(theme::MUTED_FOREGROUND));
         }
         if !row.profile_note.is_empty() {
             ui.label(egui::RichText::new(&row.profile_note).small().color(theme::MUTED_FOREGROUND));
@@ -22877,8 +22881,21 @@ mod tests {
         let update = ux_accesskit_run(&mut app, Vec::new());
         let paid_labels = ux_tree_labels(&update);
         assert!(paid_labels.iter().any(|l| l == "有料ドレス"));
+        assert!(paid_labels.iter().any(|l| l == "所持済み"));
+        assert!(paid_labels.iter().any(|l| l == "有料・所持済み"));
+        assert!(
+            !paid_labels.iter().any(|l| l == "有料・BOOTHで購入"),
+            "owned paid card must not ask the user to buy it again: {paid_labels:?}"
+        );
         assert!(!paid_labels.iter().any(|l| l == "無料ワンピース"));
         app.main_tier = MainTier::ReadyFree;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let free_labels = ux_tree_labels(&update);
+        assert!(free_labels.iter().any(|l| l == "無料・今すぐ"));
+        assert!(
+            free_labels.iter().any(|l| l == "無料・BOOTHで入手"),
+            "unowned free card must say BOOTH is needed: {free_labels:?}"
+        );
         app.main_search = "存在しない".into();
         let update = ux_accesskit_run(&mut app, Vec::new());
         assert!(ux_tree_labels(&update).iter().any(|l| l == "この区分に一致する衣装はありません。"));
@@ -23512,6 +23529,17 @@ mod tests {
             assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "この服で着る"), 0, "unowned item must not show wear CTA: {labels:?}");
             assert!(labels.iter().any(|l| l == "未所持"));
+            let expected_cost = match tier {
+                MainTier::ReadyFree => "無料・BOOTHで入手",
+                MainTier::ReadyPaid => "有料・BOOTHで購入",
+                MainTier::AdaptFree => "MochiFitter変換（無料プロファイル）",
+                MainTier::AdaptPaid => "MochiFitter変換（有料プロファイル）",
+            };
+            assert!(labels.iter().any(|l| l == expected_cost), "tier {tier:?} must show unowned cost label {expected_cost:?}: {labels:?}");
+            assert!(
+                !labels.iter().any(|l| l == "有料・所持済み" || l == "無料・今すぐ"),
+                "unowned tier card must not claim it is already owned/ready: {labels:?}"
+            );
         }
         // Unconfirmed / unsupported rows stay outside the 4 tier tabs and offer no purchase CTA.
         for name in ["非対応と確認済み", "未確認の衣装", "費用未確認の衣装"] {
