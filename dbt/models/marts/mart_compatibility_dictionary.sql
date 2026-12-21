@@ -97,6 +97,9 @@ source_best as (
          and r.reverse is true
         where nullif(trim(coalesce(r.profile_id, '')), '') is not null
           and nullif(trim(coalesce(r.derived_char_key, '')), '') is not null
+          and dm.item_product_id in (
+              select product_id from public_products where product_role = 'item'
+          )
     ) ranked
     where profile_rank = 1
 ),
