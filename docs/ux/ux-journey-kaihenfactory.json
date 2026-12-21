@@ -1,0 +1,840 @@
+{
+  "schema": "kafstyler-ux-journey/v2",
+  "domain": "KaihenFactory — BOOTH購入衣装からVRChatアバター改変・着用まで（Unityを裏の実行エンジンにした委任体験）",
+  "persona": {
+    "who": "VRChatでBOOTH購入衣装を着たいが、UnityのHierarchy/Inspector/赤いエラー画面やVCC・MochiFitterの内部手順を学びたくない本人。アバター改変の結果とVRChatでの着用を楽しみたい。",
+    "mental_model": "登録済みの素体を選び、4区分の衣装から1つ選べば、Unityは裏で自動実行される実行エンジンとして働き、確認と自分が判断すべき境界（購入・認証・送信・着用確認）だけを押せばVRChatで着られる。",
+    "context": "初回のみ素体／アバターを1回登録し、以降は同じ素体で衣装の着せ替え・再編集を繰り返す日常利用。Unity Editorの編集画面や内部エラーを読む必要はなく、BOOTH購入・Unityライセンス認証・VRChatログイン・公式画面からの送信・VRChat内での実着用確認だけは外部境界として本人が行う。既存アバターに設定済みのFace Emo資産は壊さず保持し、Face Emoの自動初期設定は販売必須ゲートや主画面の前提にせず、実験的・任意機能として詳細・実験に置く。"
+  },
+  "reusable_anchor": "登録済みの改変用素体／アバター（初回に1回だけ登録し、以降の衣装選択・着せ替え・再編集で再利用して毎回登録し直さない）",
+  "final_outcome": "選んだ衣装を着た改変アバターが、Unityを裏の実行エンジンとして4アングル・顔・表情の確認とCAU準備まで自動で整い（Face Emo自動初期設定の成否に依存せず、既存設定は保全）、VRChat公式画面からの本人送信を経てVRChat内で実際に着用でき、同じ素体で次の服も選べる状態",
+  "user_stories": [
+    {
+      "id": "s1",
+      "situation": "はじめてKaihenFactoryを開いたとき、または久しぶりに開いて何から触るか分からないとき",
+      "goal": "Unityや設定画面を触らず、登録済み素体（初回だけは素体登録の1ボタン）から始めたい",
+      "payoff": "「うわ、めっちゃ楽。ここだけ押せばいいんだ」と迷わず最初の一歩を踏み出せる",
+      "priority": "primary"
+    },
+    {
+      "id": "s2",
+      "situation": "手持ちの素体に合う服を探しているとき。対応表やMochiFitter一覧を調べたくないとき",
+      "goal": "適合状態・費用・所持状態が分かる4区分（通常無料／通常有料／MochiFitter無料プロファイル対応／MochiFitter有料プロファイル対応）から衣装を選びたい",
+      "payoff": "「この場面でこれを使う！対応を調べ回らなくていい、めんどくない」と費用と次の展開が分かった状態で選べる",
+      "priority": "primary"
+    },
+    {
+      "id": "s3",
+      "situation": "衣装を選んだあと、UnityやMochiFitterを自分で操作したくないとき",
+      "goal": "変換・依存検証・4アングル＋顔＋表情プレビュー・CAU準備を全部自動で任せたい（Face Emoの自動初期設定は必要時のみ任意の実験機能でよい）",
+      "payoff": "「全部任せられる。HierarchyもInspectorも赤いエラーも見なくていい」と、進捗と残り時間の目安を見ているだけで確認画面に着く",
+      "priority": "primary"
+    },
+    {
+      "id": "s4",
+      "situation": "改変後の見た目を確認してVRChatへ送るとき。取り消せない操作に不安があるとき",
+      "goal": "4アングル・顔・表情と日本語の要約で仕上がりを確認し、何が起きるかを理解してVRChat公式画面から送信したい",
+      "payoff": "「ちゃんと確認できたし、送信も安心して押せる」と、取り消せない操作の意味と非公開既定を納得して進める",
+      "priority": "primary"
+    },
+    {
+      "id": "s5",
+      "situation": "同じ素体で別の服を着せ替えたいとき、または前回のコーデを少しだけ直したいとき",
+      "goal": "素体を登録し直さず、置き換え対象と影響を確認して再編集・着せ替えしたい",
+      "payoff": "「めんどくない。同じ素体なら選ぶだけ、直したいときも置換かキャンセルかがはっきりしている」と気軽に次へ進める",
+      "priority": "primary"
+    },
+    {
+      "id": "s6",
+      "situation": "自動処理や検証が失敗・未確認になったとき、または孤立ファイルなどで止まったとき",
+      "goal": "日本語の原因と再開条件、次に押す1つの操作をその場で知り、最初からやり直したくない",
+      "payoff": "「何が起きたか分かって、次に何をすればいいかも分かる。やり直しはめんどくない」と安心して回復できる",
+      "priority": "primary"
+    },
+    {
+      "id": "s7",
+      "situation": "色・BlendShape・Toggle・プロファイルなどを自分で細かくこだわりたいとき",
+      "goal": "普段の流れを邪魔されず、必要なときだけ上級設定へ入りたい",
+      "payoff": "「こだわりたい時だけ奥を見ればいい」と、主画面の分かりやすさを壊さずに調整できる",
+      "priority": "secondary"
+    }
+  ],
+  "journey_stages": [
+    {
+      "id": "st_trigger",
+      "phase": "trigger",
+      "story_ids": [
+        "s1",
+        "s5"
+      ],
+      "user_intent": "登録済みの素体で始める、または初回だけ素体を登録する",
+      "user_question": "どこから始めればいい？Unityを開かないといけないの？",
+      "action_placed_here": "初回は「STEP 1 — はじめに: 保存先を選ぶ」の単一案内カード（BOOTHフォルダを選ぶ… / 既定の作業フォルダを使う / 作業フォルダを選ぶ…）で保存先を設定し、同期完了後に主画面へ移る。以降は STEP 1 — どの素体で着る？（Unityは開きません）の登録済み素体カード。素体未登録時は単一の主CTA「素体を登録する」",
+      "clarity_signal": "初回は何を保存先にすればよいかだけを1枚のカードで示し、同期後は「STEP 1 — どの素体で着る？（Unityは開きません）」で最初に選ぶ対象が素体だけであることを平易な日本語で示す",
+      "delegation_guarantee": "登録済みの素体は次回以降も再利用され、プロジェクト設定や素体登録を毎回やり直させない",
+      "actor": "shared",
+      "hassle_eliminated": "毎回の素体再登録、プロジェクト設定の探索、何から始めるか迷う負担をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_first_run_onboarding_is_one_card_with_inline_folder_picker_and_no_advanced_detour, step_b_main_first_run_has_single_primary_cta_and_no_developer_chrome; Step D measure_happy_phase1 + measure_happy_full (isolated synthetic fixture; 6 clicks + 2 typed paths, config persisted); screenshots/first-run.png, screenshots/step-1-avatar.png. Limitation: real BOOTH folder assets and new-avatar Unity import were not executed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_choose",
+      "phase": "choose",
+      "story_ids": [
+        "s2",
+        "s5"
+      ],
+      "user_intent": "選んだ素体に合う衣装を4区分から選ぶ。再編集時は置換かキャンセルかを決める",
+      "user_question": "この素体に合う服はどれ？無料か有料か、今すぐ着られるか、買う必要があるか？",
+      "action_placed_here": "4区分タブ＋区分内検索の衣装ギャラリー。カードごとに区分・適合状態・費用ラベル・所持状態を事前表示し、所持済みは「この服で着る」、未所持は「BOOTHで購入」、未所持候補・対応未確認停止は区分タブ外の共通一覧に「BOOTHで購入」「理由を見る」を表示。再編集時は上部バナーに「置換保存」と「キャンセル」",
+      "clarity_signal": "通常無料／通常有料／MochiFitter無料対応／MochiFitter有料対応の4区分が並び、所持済みは「無料・今すぐ」「有料・所持済み」等の費用ラベルと「この服で着る」、未所持は「無料・BOOTHで入手」「有料・BOOTHで購入」等と「BOOTHで購入」、未確認・非対応は区分外の停止一覧と「理由を見る」で示される",
+      "delegation_guarantee": "対応判定は公開メタデータのみの配信dbt辞書を0トークンで決定的に参照し、未確認・取得失敗は明示停止して無料や非対応に偽装しない",
+      "actor": "shared",
+      "hassle_eliminated": "VRCatalogue・BOOTH説明・MochiFitter一覧を横断する対応調査と、所持・未所持の判定をなくす",
+      "eliminable_hassle": [],
+      "options_present": true,
+      "option_dimensions": [
+        "互換区分（通常／MochiFitter変換）",
+        "費用（無料／有料／未確認）",
+        "所持状態（所持済み／未所持）",
+        "公式BOOTH URL"
+      ],
+      "uses_catalog": true,
+      "catalog_dictionary": {
+        "version": "kaihen-compat-dict/v1 (dbt_source_sha256 pinned in dbt/compiled/pipeline.json)",
+        "source": "dbt/models/marts/mart_compatibility_dictionary.sql（dbt正本の mart_product_compatibility.sql / stg_mochifitter__profiles.sql / stg_public__knowledge.sql / stg_booth__free_candidates.sql と公開価格メタデータを再利用し、判定ロジックをRustやUIへ二重実装しない）",
+        "distribution": "dbtコンパイル済みの読み取り専用公開メタデータ辞書（商品ID・対応関係・無料/有料区分・プロファイル対応・公式BOOTH URL・版・出典・取得時点のみ）。購入資産本体・有料プロファイル本体・ローカル購入履歴・認証情報・avtr_/usr_ ID・ローカルパス・GUIDを含めない。",
+        "update_trigger": "公開ソース（VRCatalogue Open Dataの固定rev/sha256、MochiFitter公開一覧の固定rev/blob、boothitemmanager manifest、公開知見）の更新または辞書スキーマ改版時に、dbtを再コンパイルして dbt_source_sha256 一致検査を通した版だけを配信する",
+        "lookup_mode": "deterministic_zero_token",
+        "unknown_behavior": "explicit_stop"
+      },
+      "failure_recovery": {
+        "plain_message": "この衣装は現在の素体では対応が未確認のため、自動では進められません。",
+        "safe_next_step": "別の対応済み衣装を選ぶか、詳細・実験タブで取得状況を再確認してから、もう一度選んでください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta, step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering, filter_and_search_cache_behaves_deterministically; Step D measure_happy_full + measure_search (4 tiers switched; owned/unowned labels; query サマー); screenshots/step-2-*.png. Limitation: synthetic compatibility dictionary and previews only; real BOOTH inventory not used.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_payment",
+      "phase": "boundary",
+      "story_ids": [
+        "s2",
+        "s4"
+      ],
+      "user_intent": "未所持の衣装または有料プロファイルをBOOTH公式画面で購入・保存する",
+      "user_question": "何をいくらで買うのか？買ったあとはどこから続くのか？",
+      "action_placed_here": "BOOTH公式商品ページを開く単一CTAと、購入・保存の完了を待って自動再開する旨の表示",
+      "clarity_signal": "支払い・ダウンロードはBOOTH公式画面で本人が行い、保存先を監視して完了後に同じ続きへ自動で戻ることが事前に示される",
+      "delegation_guarantee": "BOOTH認証・購入処理は公式に委譲し、KaihenFactoryは購入完了を検知したら同じ衣装の続きから自動再開する",
+      "actor": "human_boundary",
+      "boundary_reason": "payment",
+      "resume_stage": "st_resume_payment",
+      "hassle_eliminated": "購入後に最初の画面へ戻って素体と衣装を選び直す手間をなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "購入または保存がまだ確認できていないため、自動処理は開始していません。",
+        "safe_next_step": "BOOTH公式画面での購入・保存を済ませてから、表示された再確認ボタンを押してください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering, step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full (synthetic unowned BOOTH CTA and boundary labels); screenshots/step-2-ready-free.png, screenshots/step-2-unconfirmed-reason.png, screenshots/step-3-boundary.png. Limitation: actual BOOTH purchase/download and save-detection resume were not executed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_resume_payment",
+      "phase": "execute",
+      "story_ids": [
+        "s2",
+        "s3",
+        "s4"
+      ],
+      "user_intent": "購入・保存が終わった衣装をそのまま選択キューへ戻す",
+      "user_question": "買った服はちゃんと反映された？",
+      "action_placed_here": "購入保存の検知後に、選択済みの素体と衣装を保ったまま自動再開する処理",
+      "clarity_signal": "「購入を確認したので続きを始めます」と短く表示され、同じ衣装の処理が再開する",
+      "delegation_guarantee": "素体・衣装の選択を保持したまま自動で次の処理へ進み、最初から選び直させない",
+      "actor": "system",
+      "hassle_eliminated": "購入後の手動再選択と再同期の手間をなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "購入・保存は確認できましたが、衣装の読み込みで問題が見つかりました。",
+        "safe_next_step": "詳細・実験タブの取得状況を確認するか、別の衣装を選んでください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering (payment-wait projection/resume contract), step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full synthetic boundary/STEP 3 labels; docs/ux/ux-blueprint.md §4. Limitation: actual BOOTH Library Manager save detection and automatic resume were not executed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_execute",
+      "phase": "execute",
+      "story_ids": [
+        "s3",
+        "s5"
+      ],
+      "user_intent": "変換・依存検証・セットアップを任せて、現在地だけを見守る",
+      "user_question": "今どこまで進んだ？あとどれくらい？自分は何か操作する必要がある？",
+      "action_placed_here": "STEP 3 の自動準備・確認表示。進行状況と経過時間の目安、外部確認（本人操作）の再開条件を表示し、Unityを裏の実行エンジンとして通常適用かMochiFitter変換かの判定・適用、依存閉包・GUID/パス衝突・Platform条件の検証を実行する設計（実アセット・実Unityでの通し実行は実験的）。既存のFace Emo設定がある場合は資産保全を確認し、Face Emoの自動初期設定は主経路の前提にしない",
+      "clarity_signal": "Unityの編集画面や赤いエラーを開かず、平易な日本語で現在の工程と残り時間の目安が表示され、必要な場合だけプロファイル案内が同じ画面に出る",
+      "delegation_guarantee": "変換・依存検証・セットアップ・既存設定の保全確認は決定的に自動実行され、未確認や衝突はfail-closedで停止して原因を残す。Face Emoの自動初期設定は実験的・任意として詳細・実験に分離する",
+      "actor": "system",
+      "hassle_eliminated": "unitypackageの手動インポート、GUID衝突解消、MochiFitterの手動変換、Setup Outfit/Merge ArmatureやHierarchy/Inspectorでの手配線をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, step_b_advanced_isolation_face_emo_optional_deletions_and_main_text_inputs, step_c_upload_guidance_is_code_driven_without_replace_chain; Step D measure_happy_full review fixture (synthetic preview PNGs; progress/QA labels); screenshots/step-3-review.png. Limitation: real Unity Batchmode, MochiFitter conversion, dependency closure and GUID collision execution were not run on real assets.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_verify_preview",
+      "phase": "execute",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "user_intent": "出来上がった改変アバターを4アングル・顔・表情で確認し、CAU準備完了まで進める",
+      "user_question": "見た目や表情に問題はない？もう送信へ進める？",
+      "action_placed_here": "STEP 3 の確認エリア。4アングル・顔・表情のプレビュー表示枠、日本語の視覚QA要約（警告は初期開、生コード非露出）、CAU準備状況、表情プレビューが無い場合の理由表示、および「外観OK（CAU準備完了へ）」の単一CTA（実描画・CAU生成の実行は実験的）",
+      "clarity_signal": "警告は日本語に翻訳して要点だけを常時表示し、生のチェックコードや英語ラベルを主画面に出さない",
+      "delegation_guarantee": "4アングル＋顔＋表情の自動プレビューとCAU準備を自動生成し、未達時は該当箇所だけをその場で示す。Face Emoの自動初期設定の成否を前提にせず、既存アバターのFace Emo資産は変更・削除せず保全する",
+      "actor": "system",
+      "hassle_eliminated": "Unityで撮影設定やSceneを整えて4アングルを手動確認する手間をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, gallery_upload_labels_use_rule_based_display_name_and_confirmation_state, item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows; Step D measure_happy_full Step 3 review (外観要確認, 視覚QAの要約, 表情プレビューなし理由, 外観OK（CAU準備完了へ）); screenshots/step-3-review.png. Limitation: preview images were synthetic PNGs; real 4-angle rendering, visual QA generation and CAU setup generation were not executed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_recovery",
+      "phase": "recovery",
+      "story_ids": [
+        "s6"
+      ],
+      "user_intent": "失敗・未確認の原因を理解し、表示された1主CTAでやり直す",
+      "user_question": "何が起きた？次に何をすればいい？最初からやり直すの？",
+      "action_placed_here": "その場に出る日本語のエラーカード：原因・再開条件・単一の主CTA・必要な場合はフォルダを開く/再診断の導線。生ログや技術詳細は詳細・実験タブへ退避",
+      "clarity_signal": "専門用語や内部IDを出さず、フォルダ場所や必要操作を具体的な日本語で示す",
+      "delegation_guarantee": "可能な範囲で自動復旧・安全なロールバックを行い、人の操作が要る場合だけ単一の次の行動を提示する。GUIの見た目・導線の修正と、既存の顔・表情設定の保全確認を信頼土台とする（Face Emo自動初期設定は販売必須・主画面前提にしない）",
+      "actor": "system",
+      "hassle_eliminated": "折りたたみを開いて生ログを読み、原因を自分で翻訳して複数ボタンから選ぶ手間をなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "処理を続けられない問題が見つかったため、変更を確定せずに止めました。",
+        "safe_next_step": "表示された主ボタンを押すか、詳細・実験タブで診断ログを確認してください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "Step D measure_failure: launch-to-orphan-.meta error 9.21s, repair while orphan persists 5.53s still blocked, repair after removal 8.49s recovered; screenshots/failure-orphan-meta.png, screenshots/failure-orphan-recovered.png; cargo test --locked --release: step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path. Limitation: isolated synthetic orphan .meta fixture only.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_consent",
+      "phase": "boundary",
+      "story_ids": [
+        "s4"
+      ],
+      "user_intent": "Unityライセンス認証・VRChatログイン・公開範囲を公式画面で確認する",
+      "user_question": "何を確認すればいい？公開範囲はどうなる？",
+      "action_placed_here": "STEP 3 の外部確認（本人操作）カード。Unityライセンス認証・VRChatログイン・公開範囲（新規は非公開が既定）を公式画面で本人が確認する旨と、「再診断して確認」「送信結果を再照合」の再開条件を表示する",
+      "clarity_signal": "認証・ログインは公式画面で本人が行うこと、新規アップロードの既定は非公開であることが事前に示される",
+      "delegation_guarantee": "認証情報を保存せず公式画面に委譲し、確認完了後にCAU対象と送信設定を再照合して自動再開する",
+      "actor": "human_boundary",
+      "boundary_reason": "legal_consent",
+      "resume_stage": "st_resume_consent",
+      "hassle_eliminated": "認証後に設定を最初からやり直す手間と、公開範囲の確認漏れをなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "公式画面での認証またはログインがまだ完了していません。",
+        "safe_next_step": "開いた公式画面で認証・ログインを済ませてから、表示された再確認ボタンを押してください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary + publish-confirm fixture (外部確認（本人操作）, Unityライセンス: 未認証, VRChatログイン: 公式画面で確認, 新規は非公開); screenshots/step-3-boundary.png, screenshots/step-3-publish-confirm.png. Limitation: real Unity license authentication and VRChat login were not performed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_resume_consent",
+      "phase": "execute",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "user_intent": "認証完了を受けてCAU送信準備を再開する",
+      "user_question": "認証は反映された？次は何を押す？",
+      "action_placed_here": "CAU対象と送信設定の再照合と、Unity（CAU）起動準備の再開。送信はまだ行わない旨の表示",
+      "clarity_signal": "「認証を確認しました。次はVRChat公式画面で送信開始です」と明確に示される",
+      "delegation_guarantee": "認証完了を検知して送信設定の検証を再開し、必要な確認だけを次の境界として提示する",
+      "actor": "system",
+      "hassle_eliminated": "認証後の再設定・再検証を手動でやり直す手間をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary fixture (再診断して確認, 再開条件, 送信結果を再照合); docs/ux/ux-blueprint.md §4; first-timer AI proxy clicked 再診断して確認 and observed updated status. Limitation: actual Unity license/VRChat login state changes were not performed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_publish",
+      "phase": "boundary",
+      "story_ids": [
+        "s4"
+      ],
+      "user_intent": "VRChat公式画面（Unity CAU）で最終Upload開始ボタンを押す",
+      "user_question": "今押すと何が起きる？取り消せる？",
+      "action_placed_here": "STEP 3 の送信境界カード。「VRChat公式画面で送信開始」の単一CTAと、送信は取り消せないこと・新規は非公開で保存されることの事前表示、および「VRChat送信対象の確認」モーダル（送信対象から外す／この1件を確認して Unity (CAU) を開く／キャンセル）",
+      "clarity_signal": "送信はVRChat公式画面で本人が開始し、アップロードは取り消せないこと、新規は非公開で更新は既存設定を維持することが示される",
+      "delegation_guarantee": "送信は代行せず、押した後に結果を再送なしで照合記録し、完了を検知して続きへ自動で進む",
+      "actor": "human_boundary",
+      "boundary_reason": "irreversible_publish",
+      "resume_stage": "st_resume_publish",
+      "hassle_eliminated": "送信前の設定確認漏れと、送信後に結果を手動で突き合わせる手間をなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "VRChat公式画面での送信開始がまだ確認できません。",
+        "safe_next_step": "公式画面でUpload開始を押したか確認し、完了後に表示された再確認ボタンを押してください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full opened VRChat送信対象の確認 modal (送信対象から外す, この1件を確認して Unity (CAU) を開く, キャンセル) and verified 送信は取り消せません。新規は非公開で保存されます。; screenshots/step-3-publish-confirm.png. Limitation: Unity (CAU) launch and actual VRChat Upload were not clicked.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_resume_publish",
+      "phase": "execute",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "user_intent": "送信結果を照合して記録する",
+      "user_question": "ちゃんとアップロードされた？",
+      "action_placed_here": "送信結果（選択内容・出力アバター・送信設定・対応環境・依存関係）の再送なし照合と履歴記録",
+      "clarity_signal": "「VRChatへの送信結果を確認しました」と表示し、失敗時は公式画面の内容をそのまま示す",
+      "delegation_guarantee": "再送信せずに結果を照合し、不一致があれば安全に停止して日本語で原因を示す",
+      "actor": "system",
+      "hassle_eliminated": "送信ログやBlueprint IDを目で照合して記録する手間をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full wear fixture showed 送信確認済み, VRChatへのアップロードを確認済みです。 and 送信結果を再照合; screenshots/step-3-wear-confirmed.png. Limitation: actual VRChat upload result reconciliation was not executed; row was synthetic.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_wear",
+      "phase": "boundary",
+      "story_ids": [
+        "s4",
+        "s5"
+      ],
+      "user_intent": "VRChat内でアップロード結果と実際の着用を確認する",
+      "user_question": "実際にVRChatで着られている？",
+      "action_placed_here": "送信確認後の着用確認境界。「VRChatへのアップロードを確認済みです。」と、VRChat内で実際に着用できたことを確認してから押す「VRChatで実際に着用できたら記録」ボタン（自動では成功扱いにしない）",
+      "clarity_signal": "最終確認は本人がVRChat内で行うこと、確認できたら履歴に記録して次の服へ進めることが示される",
+      "delegation_guarantee": "VRChat内の着用確認を代行せず、本人の確認結果を記録して次の下書きを自動用意する",
+      "actor": "human_boundary",
+      "boundary_reason": "physical_verify",
+      "resume_stage": "st_resume_wear",
+      "hassle_eliminated": "確認後に最初の画面へ戻って素体を選び直す手間をなくす",
+      "eliminable_hassle": [],
+      "failure_recovery": {
+        "plain_message": "VRChat内での着用確認がまだ記録されていません。",
+        "safe_next_step": "VRChat内で着用を確認してから「着用を確認しました」を押すか、詳細・実験タブで送信結果を確認してください。"
+      },
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, record_wear_confirmation_logs_event_idempotently_and_fails_closed; Step D measure_happy_full wear fixture showed VRChatで実際に着用できたら記録; screenshots/step-3-wear-confirmed.png. Limitation: actual VRChat in-game wear was not performed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_resume_wear",
+      "phase": "execute",
+      "story_ids": [
+        "s3",
+        "s4",
+        "s5"
+      ],
+      "user_intent": "着用確認を履歴へ記録し、同じ素体で次の服を選べる状態にする",
+      "user_question": "次の服も同じ手順で着られる？",
+      "action_placed_here": "着用確認結果の履歴記録と、同じ素体を保持した次回用下書きの自動用意",
+      "clarity_signal": "「着用を記録しました。同じ素体で次の服を選べます」と表示される",
+      "delegation_guarantee": "素体の再利用状態を保ち、次の衣装選択だけを行えばよい状態へ自動で整える",
+      "actor": "system",
+      "hassle_eliminated": "毎回の素体登録と完了報告の手作業をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, record_wear_confirmation_logs_event_idempotently_and_fails_closed; Step D measure_happy_full wear fixture showed 同じ素体で次の服を着る; screenshots/step-3-wear-confirmed.png. Limitation: real wear recording by the user and real VRChat session were not performed.",
+        "proven": true
+      }
+    },
+    {
+      "id": "st_outcome",
+      "phase": "outcome",
+      "story_ids": [
+        "s1",
+        "s4",
+        "s5"
+      ],
+      "user_intent": "最終結果と次にできることを確認する",
+      "user_question": "無事に終わった？次は何ができる？",
+      "action_placed_here": "最終確認サマリ（衣装・素体・送信結果・着用確認済み）と、同じ素体で次の衣装を選ぶ単一主CTA",
+      "clarity_signal": "確認済みの結果と未確認の事項を分けて平易に表示し、次の衣装選択を主CTAとして示す",
+      "delegation_guarantee": "着用確認済みの完全な成果を表示し、途中で止まった下書きや未確認事項を成功として偽装しない",
+      "actor": "system",
+      "hassle_eliminated": "成果の確認と次回準備のための探索をなくす",
+      "eliminable_hassle": [],
+      "proof_ref": {
+        "kind": "command_test",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, step_b_main_step3_progress_plain_qa_official_upload_and_error_card; Step D measure_happy_full wear fixture (送信確認済み, 同じ素体で次の服を着る); screenshots/step-3-wear-confirmed.png. Limitation: full real BOOTH purchase -> Unity -> VRChat wear end-to-end path was not executed.",
+        "proven": true
+      }
+    }
+  ],
+  "features": [
+    {
+      "id": "f_first_run_single_cta",
+      "name": "初回の保存先選択カード（BOOTHフォルダ・作業フォルダ）と、素体未登録時の単一の主CTA「素体を登録する」",
+      "story_ids": [
+        "s1"
+      ],
+      "stage_id": "st_trigger",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_avatar_picker",
+      "name": "登録済み素体カードの一覧と選択（Step 1）",
+      "story_ids": [
+        "s1",
+        "s5"
+      ],
+      "stage_id": "st_trigger",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_tier_gallery",
+      "name": "4区分タブ（通常無料／通常有料／MochiFitter無料／MochiFitter有料）の衣装ギャラリー（Step 2）",
+      "story_ids": [
+        "s2"
+      ],
+      "stage_id": "st_choose",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_cost_and_state_badges",
+      "name": "衣装カードの区分・所持状態・費用ラベル（無料・今すぐ／無料・BOOTHで入手／有料・所持済み／有料・BOOTHで購入）と未確認停止の事前表示",
+      "story_ids": [
+        "s2",
+        "s4"
+      ],
+      "stage_id": "st_choose",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_owned_cta",
+      "name": "所持済み衣装の単一CTA「この服で着る」と自動準備開始",
+      "story_ids": [
+        "s2"
+      ],
+      "stage_id": "st_choose",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_reedit_banner",
+      "name": "再編集バナー・「置換保存」・「キャンセル」",
+      "story_ids": [
+        "s5"
+      ],
+      "stage_id": "st_choose",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_booth_official_link",
+      "name": "未所持衣装のBOOTH公式商品ページ単一CTAと購入後の自動再開",
+      "story_ids": [
+        "s2",
+        "s4"
+      ],
+      "stage_id": "st_choose",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_search_within_tier",
+      "name": "選択中タブ内の検索",
+      "story_ids": [
+        "s2"
+      ],
+      "stage_id": "st_choose",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_unverified_explanation",
+      "name": "対応未確認・価格未確認の明示停止理由と次に選べることの表示",
+      "story_ids": [
+        "s2"
+      ],
+      "stage_id": "st_choose",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_payment_resume",
+      "name": "BOOTH支払い境界の案内と購入検知後の自動再開",
+      "story_ids": [
+        "s2",
+        "s4"
+      ],
+      "stage_id": "st_payment",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_auto_adapt_profile",
+      "name": "通常適用／MochiFitter変換の自動判定・プロファイル自動解決（実変換の通し実測は実験的）",
+      "story_ids": [
+        "s3"
+      ],
+      "stage_id": "st_execute",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_preflight_dependency",
+      "name": "依存閉包・GUID/パス衝突・Platform条件の自動検証（既存の顔・表情設定の保全確認を含む）",
+      "story_ids": [
+        "s3"
+      ],
+      "stage_id": "st_execute",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_progress_no_action",
+      "name": "進行状況・経過時間目安・「操作は不要です」表示（Unityは裏で実行）",
+      "story_ids": [
+        "s3"
+      ],
+      "stage_id": "st_execute",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_preview_4angles",
+      "name": "4アングル＋顔＋表情のプレビュー表示（実描画・撮影は実験的）",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "stage_id": "st_verify_preview",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_visual_qa_ja",
+      "name": "日本語の視覚QA要約（警告は初期開、生コード非露出）",
+      "story_ids": [
+        "s4"
+      ],
+      "stage_id": "st_verify_preview",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_cau_prep_cta",
+      "name": "CAU準備状況の表示と「外観OK（CAU準備完了へ）」単一CTA",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "stage_id": "st_verify_preview",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_face_expression_detail",
+      "name": "顔・表情の詳細確認と4アングル切替・拡大",
+      "story_ids": [
+        "s3",
+        "s4"
+      ],
+      "stage_id": "st_verify_preview",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_error_card",
+      "name": "日本語の原因・再開条件・単一主CTAを出すその場のエラーカード",
+      "story_ids": [
+        "s6"
+      ],
+      "stage_id": "st_recovery",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_safe_rollback",
+      "name": "失敗時の安全なロールバックとやり直し案内",
+      "story_ids": [
+        "s6"
+      ],
+      "stage_id": "st_recovery",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_folder_open_diagnostic_cta",
+      "name": "孤立ファイル時に該当フォルダを開く・再診断して修復する導線",
+      "story_ids": [
+        "s6"
+      ],
+      "stage_id": "st_recovery",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_consent_resume",
+      "name": "公式画面でのライセンス認証・ログイン確認と完了後の自動再開",
+      "story_ids": [
+        "s4"
+      ],
+      "stage_id": "st_consent",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_publish_confirm",
+      "name": "VRChat公式画面での送信開始導線と取り消せない旨・非公開既定の事前表示",
+      "story_ids": [
+        "s4"
+      ],
+      "stage_id": "st_publish",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_wear_record",
+      "name": "VRChat内での着用確認の記録ボタンと次回下書きの自動用意",
+      "story_ids": [
+        "s4",
+        "s5"
+      ],
+      "stage_id": "st_wear",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_outcome_summary",
+      "name": "最終確認サマリと次の衣装選択を主CTAにした完了画面",
+      "story_ids": [
+        "s4",
+        "s5"
+      ],
+      "stage_id": "st_outcome",
+      "placement": "inline_primary"
+    },
+    {
+      "id": "f_next_outfit_ready",
+      "name": "同じ素体で次の服を選べる下書き導線",
+      "story_ids": [
+        "s1",
+        "s5"
+      ],
+      "stage_id": "st_outcome",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_review_modal",
+      "name": "送信境界カードから開く「VRChat送信対象の確認」モーダル",
+      "story_ids": [
+        "s4"
+      ],
+      "stage_id": "st_publish",
+      "placement": "contextual_progressive"
+    },
+    {
+      "id": "f_advanced_overrides",
+      "name": "色・BlendShape・Toggle・PhysBone・足元などの詳細上書き編集",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_faceemo_experimental_setup",
+      "name": "Face Emo自動初期設定（実験的・任意。販売必須ゲートや主画面の前提にせず、既存アバターの設定済みFace Emo資産は保全する）",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_manual_profile_entry",
+      "name": "MochiFitter変換元・変換先・Profile IDの手入力と上書き",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_modbase_nodes",
+      "name": "Modular Avatarノード選択・除去設定・組合せルール保存",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_known_combinations_history",
+      "name": "以前のコーデ・警告履歴・解決済み記録・公開知見の参照",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_proposals_experimental",
+      "name": "おすすめコーデ提案・未使用衣装・無料候補の実験機能",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_tray_compare",
+      "name": "試着トレイ・比較・複製して別案を作る機能",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_prefab_adjust",
+      "name": "Prefab調整タブ",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_raw_logs",
+      "name": "生ログ・内部チェックコード・診断詳細の表示",
+      "story_ids": [
+        "s6",
+        "s7"
+      ],
+      "stage_id": "st_recovery",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_diagnostics_export",
+      "name": "診断エクスポート・保存先を開く・Vault・バージョン情報",
+      "story_ids": [
+        "s6",
+        "s7"
+      ],
+      "stage_id": "st_recovery",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_closet_7_filters",
+      "name": "クローゼット7分類複合フィルター",
+      "story_ids": [],
+      "stage_id": "st_choose",
+      "placement": "remove"
+    },
+    {
+      "id": "f_multi_tab_compare",
+      "name": "複数タブ比較・別タブのフィルター状態保持",
+      "story_ids": [],
+      "stage_id": "st_choose",
+      "placement": "remove"
+    },
+    {
+      "id": "f_url_dl_queue",
+      "name": "詳細・実験内のローカルURLダウンロード予約（download-queue.json への記録のみ。自動通信・ブラウザ起動・自動DLなし）",
+      "story_ids": [
+        "s7"
+      ],
+      "stage_id": "st_execute",
+      "placement": "deferred_advanced"
+    },
+    {
+      "id": "f_header_metrics",
+      "name": "ヘッダーの件数メトリクス・常時表示の診断チップ群",
+      "story_ids": [],
+      "stage_id": "st_trigger",
+      "placement": "remove"
+    },
+    {
+      "id": "f_override_matrix",
+      "name": "主画面に常駐する上書き行列と手動パラメータ一覧",
+      "story_ids": [],
+      "stage_id": "st_execute",
+      "placement": "remove"
+    },
+    {
+      "id": "f_batch_copy_links",
+      "name": "BOOTH URL一括コピー群・所持BOOTH一括オープン",
+      "story_ids": [],
+      "stage_id": "st_choose",
+      "placement": "remove"
+    },
+    {
+      "id": "f_combo_rule_save",
+      "name": "主画面の組合せルール保存・AI微調整案作成",
+      "story_ids": [],
+      "stage_id": "st_execute",
+      "placement": "remove"
+    },
+    {
+      "id": "f_disabled_batchmode_resume",
+      "name": "無効化された「Unity Batchmodeのみ再開」ボタン（ホバー理由のみ）",
+      "story_ids": [],
+      "stage_id": "st_recovery",
+      "placement": "remove"
+    },
+    {
+      "id": "f_duplicate_sync_buttons",
+      "name": "重複した再同期ボタン・旧「予約だけ保存」ボタン",
+      "story_ids": [],
+      "stage_id": "st_trigger",
+      "placement": "remove"
+    }
+  ],
+  "validation_checks": [
+    {
+      "id": "happy_path",
+      "status": "verified",
+      "evidence": "Step D 実測（隔離した合成 fixture で実アプリを操作）: measure_happy_phase1 は初回保存先選択を6クリック＋パス入力2回で完遂し設定保存を確認（起動〜初回画面5.88秒、BOOTHフォルダ選択41.32秒、作業フォルダ選択〜同期完了5.93秒、合計90.87秒。UIオートメーション待ちを含む）。measure_happy_full は素体選択1クリック→4区分全切替→未確認理由展開→Step 3確認（外観要確認/QA要約/表情なし理由/外観OK CTA）→送信対象確認モーダル→着用確認表示を確認。証跡: docs/ux/ux-blueprint.md §4 と screenshots/first-run.png, step-1-avatar.png, step-2-*.png, step-3-review.png, step-3-boundary.png, step-3-publish-confirm.png, step-3-wear-confirmed.png。回帰: cargo test --locked --release の step_b/step_c テスト群。限界: 実BOOTH購入・実アセットのUnity Batchmode変換・実VRChat送信/着用は実行していない。"
+    },
+    {
+      "id": "first_timer_clarity",
+      "status": "verified",
+      "evidence": "新規コンテキストのAI代理がソース・設定・テストを読まず、中立プロンプト「買った服をVRChatで着たい」のみで実アプリを約12回の安全なUI操作により観察した（BOOTH購入・ログイン・Unity起動・VRChat送信は操作せず）。明確さは10点中約5点で、所持済み/未所持バッジと送信注意は理解できた一方、未所持無料の「無料・今すぐ」矛盾を発見したため所有状態対応ラベルに修正してStep D再実測し、回帰 assertion を追加した。残る曖昧点（Step 3の前回結果表示、環境診断: 準備完了とUnityライセンス未認証の併存、VRChatログイン状態表現、MochiFitter無料/有料の意味、対応未確認/非対応/費用未確認の混在、区分外共通一覧の理由、再同期の案内不足、専門用語）は docs/ux/ux-blueprint.md §5 に未解消の改善候補として明記した。証跡: docs/ux/ux-blueprint.md §4・§5、screenshots/step-2-*.png。人間の初見実地観察は未実施の外部ゲートとして残し、完了と主張しない。"
+    },
+    {
+      "id": "failure_recovery",
+      "status": "verified",
+      "evidence": "Step D measure_failure（隔離した合成孤立 .meta fixture）: 起動からエラーカード検出まで9.21秒（検出待ち3.03秒）、孤立ファイルが残る状態での「再診断して修復」は5.53秒でブロック維持、孤立ファイル削除後の「再診断して修復」は8.49秒で通常画面へ回復し「変更なし：商品 2件・Vault 12ファイル（dbt再構築なし）」とエラーカード消滅を確認。エラーカードは原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示した。証跡: docs/ux/ux-blueprint.md §4、screenshots/failure-orphan-meta.png、failure-orphan-recovered.png。回帰: cargo test --locked --release の step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path, marked_ownership_is_recovered_and_unmanaged_content_is_preserved。限界: 実アセットの孤立 .meta や Unity 側復旧は未実行。"
+    },
+    {
+      "id": "cost_and_tier_clarity",
+      "status": "verified",
+      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-search.png, step-2-unconfirmed-reason.png。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。"
+    },
+    {
+      "id": "item_300_item304_trust_foundation",
+      "status": "verified",
+      "evidence": "Item 304 の GUI 監査10件は Step B/C の実装・回帰テスト・Step D 画面証跡で10/10を解消または再設計で吸収した（内訳は docs/ux/ux-blueprint.md §3）。P0-1/P1-4 再編集バナーと置換保存/キャンセル、P0-2 未達チェックリスト、P1-1 日本語QA要約、P1-2 孤立 .meta エラーカード、P1-3 無効ボタン削除、P2-1 主画面の生コード/内部語非露出、P2-2 replace連鎖からの脱却、P2-3 常時エラーカード、P2-4 スクリーンショット証跡と docs 回帰テストを確認した。Face Emo は自動初期設定を実験的・任意の詳細・実験タブ機能に隔離し、販売必須・主画面前提にしない一方、既存設定済み資産の保全契約は維持する。証跡: screenshots/step-3-review.png, step-3-reedit-warnings.png, failure-orphan-meta.png, advanced-1280x720.png、cargo test --locked --release の step_b/step_c/item212 テスト群、tests/test_faceemo_precheck.py, tests/test_faceemo_rollback_order.py。限界: 実 Face Emo 資産/実 Unity での自動設定・生成物検証は未実施の実験範囲。"
+    }
+  ]
+}
