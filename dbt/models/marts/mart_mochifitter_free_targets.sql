@@ -12,12 +12,6 @@ with owned_products as (
       and nullif(trim(coalesce(product_id, '')), '') is not null
     group by product_id
 ),
-avatar_names as (
-    select
-        product_id,
-        nullif(regexp_replace(lower(coalesce(nullif(slug, ''), nullif(name_en, ''), name_ja, '')), '[^a-z0-9]+', '', 'g'), '') as dict_char_key
-    from {{ ref('stg_vrcatalogue__avatars') }}
-),
 local_configs as (
     select
         lower(config_kind) as config_kind,
@@ -31,37 +25,10 @@ profiles_normalized as (
         mp.*,
         op_av.product_key as avatar_product_key,
         op_av.product_id is not null as owned_avatar,
-        op_dl.product_id is not null as product_saved,
-        coalesce(
-            nullif(
-                case
-                    when mp.avatar_name like '%椎名%' then 'shiina'
-                    when mp.avatar_name like '%狐雨%' then 'kosame'
-                    when mp.avatar_name like '%しなの%' then 'shinano'
-                    when mp.avatar_name like '%桔梗%' then 'kikyo'
-                    when mp.avatar_name like '%マヌカ%' then 'manuka'
-                    when mp.avatar_name like '%ミルティナ%' then 'milltina'
-                    when mp.avatar_name like '%セレスティア%' then 'selestia'
-                    when mp.avatar_name like '%イナバ%' then 'inaba'
-                    when mp.avatar_name like '%セレナート%' then 'cereate'
-                    when mp.avatar_name like '%ポチ%' then 'pochi'
-                    when mp.avatar_name like '%ハオラン%' then 'haolan'
-                    when mp.avatar_name like '%ユリウス%' then 'julius'
-                    when mp.avatar_name like '%アオイ%' then 'aoi'
-                    when mp.avatar_name like '%ルルム%' then 'lulum'
-                    else ''
-                end,
-                ''
-            ),
-            nullif(mp.avatar_name_key, ''),
-            an.dict_char_key,
-            lower(trim(regexp_replace(coalesce(mp.avatar_name, ''), '\s+', '', 'g'))),
-            mp.profile_id
-        ) as derived_char_key
-    from {{ ref('stg_mochifitter__profiles') }} mp
+        op_dl.product_id is not null as product_saved
+    from {{ ref('int_mochifitter_profiles_normalized') }} mp
     left join owned_products op_av on op_av.product_id = mp.avatar_product_id
     left join owned_products op_dl on op_dl.product_id = mp.download_product_id
-    left join avatar_names an on an.product_id = mp.avatar_product_id
 ),
 convertible_counts as (
     select

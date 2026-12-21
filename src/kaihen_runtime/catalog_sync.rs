@@ -1,3 +1,4 @@
+use super::compatibility_dictionary;
 use super::fs_guard::{
     file_dev, file_inode, hash_file_hex, mtime_ns, ndjson_write_owned, no_links, posix_rel,
     read_json, request_hash, resolve_paths, safe_rel, save_json, sha256_hex, strip_win_verbatim,
@@ -1894,6 +1895,16 @@ pub fn refresh_locked(
     catalog.insert("profile_error".into(), json!(pub_inputs.profile_error));
     catalog.insert("free_catalog_error".into(), json!(pub_inputs.free_catalog_error));
     catalog.insert("knowledge_error".into(), json!(pub_inputs.knowledge_error));
+    let fail_closed = compatibility_dictionary::source_fail_closed(
+        pub_inputs.dictionary_error.as_deref(),
+        pub_inputs.compatibility_error.as_deref(),
+        pub_inputs.profile_error.as_deref(),
+        pub_inputs.free_catalog_error.as_deref(),
+    );
+    catalog.insert(
+        "compatibility_dictionary_fail_closed".into(),
+        fail_closed.as_ref().map(|f| f.to_json()).unwrap_or(Value::Null),
+    );
     catalog.insert("platform_support".into(), platform_support);
     catalog.insert("duckdb_path".into(), json!(db_path.to_string_lossy()));
     catalog.insert("vault_path".into(), json!(target.to_string_lossy()));
@@ -1922,6 +1933,10 @@ pub fn refresh_locked(
             let rows = query_json_rows(&db, sql)?;
             catalog.insert(name.into(), Value::Array(rows));
         }
+        catalog.insert(
+            "compatibility_dictionary".into(),
+            Value::Array(compatibility_dictionary::query_catalog_rows(&db)?),
+        );
         // Keep the filesystem observation time for deterministic "recently added" ordering
         // without widening any dbt staging schema.
         let ndjson = safe_rel(&sources, "products.ndjson")?;

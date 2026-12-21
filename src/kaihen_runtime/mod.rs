@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod catalog_sync;
+pub mod compatibility_dictionary;
 pub mod fs_guard;
 pub mod naming;
 pub mod public_sources;

@@ -1161,6 +1161,8 @@ def mochifitter_rows(db_dir):
         if avatar_id is None or not (profile.get("forwardSupport") is True or profile.get("reverseSupport") is True):
             continue
         avatar_name = str(profile.get("avatarName") or "")
+        raw_price = profile.get("price")
+        price_text = "" if raw_price is None else str(raw_price).strip()
         rows.append({
             "avatar_product_id": avatar_id,
             "avatar_name": avatar_name,
@@ -1171,7 +1173,9 @@ def mochifitter_rows(db_dir):
             "download_url": download_url,
             "download_host": download_host,
             "url_kind": url_kind,
-            "free": profile.get("pricing") == "無料" and str(profile.get("price")) == "0",
+            "free": profile.get("pricing") == "無料" and price_text == "0",
+            "pricing": str(profile.get("pricing") or ""),
+            "price": price_text,
             "official": profile.get("official") is True,
             "forward": profile.get("forwardSupport") is True,
             "reverse": profile.get("reverseSupport") is True,
@@ -3214,9 +3218,29 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         _run_dbt_pipeline(db_dir, dictionary, dictionary_error, compatibility_error)
         import duckdb
         with closing(duckdb.connect(str(db_path))) as db:
+            dictionary_source_errors = [
+                f"{name}: {message}"
+                for name, message in (
+                    ("dictionary_error", dictionary_error),
+                    ("compatibility_error", compatibility_error),
+                    ("profile_error", profile_error),
+                    ("free_catalog_error", free_catalog_error),
+                )
+                if isinstance(message, str) and message.strip()
+            ]
+            compatibility_dictionary_fail_closed = None
+            if dictionary_source_errors:
+                compatibility_dictionary_fail_closed = {
+                    "dictionary_version": "kaihen-compat-dict/v1",
+                    "reason_code": "source_unavailable",
+                    "reason_label_ja": "公開情報を取得できないため停止しています",
+                    "errors": dictionary_source_errors,
+                    "unknown_behavior": "explicit_stop",
+                }
             catalog = {"schema_version": 1, "dictionary_error": dictionary_error,
                        "compatibility_error": compatibility_error, "profile_error": profile_error,
                        "free_catalog_error": free_catalog_error, "knowledge_error": knowledge_error,
+                       "compatibility_dictionary_fail_closed": compatibility_dictionary_fail_closed,
                        "platform_support": platform_support,
                        "duckdb_path": str(db_path), "vault_path": str(target),
                        "requests": sorted(
@@ -3295,6 +3319,22 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     from main.mart_mochifitter_free_targets
                     order by priority_score desc, avatar_name, profile_id"""),
                 ("outfit_suggestion_cards", OUTFIT_SUGGESTION_CARDS_SQL),
+                ("compatibility_dictionary", """select d.dict_version, d.avatar_product_id, d.item_product_id,
+                    d.avatar_name, d.item_name, d.compatibility_tier, d.match_route, d.cost_class,
+                    d.profile_id, d.source_character, d.target_character, d.profile_cost_class,
+                    d.booth_url_item, d.booth_url_profile, d.is_confirmed, d.reason_code,
+                    d.reason_label_ja, d.source_refs, d.observed_at
+                    from main.mart_compatibility_dictionary d
+                    where d.avatar_product_id in (
+                        select distinct cast(product_id as varchar) from main.mart_products
+                        where starts_with(product_key, 'local:')
+                          and regexp_full_match(coalesce(cast(product_id as varchar), ''), '[0-9]+')
+                    ) and d.item_product_id in (
+                        select distinct cast(product_id as varchar) from main.mart_products
+                        where starts_with(product_key, 'local:')
+                          and regexp_full_match(coalesce(cast(product_id as varchar), ''), '[0-9]+')
+                    )
+                    order by d.avatar_product_id, d.item_product_id"""),
                 ("free_booth_candidates", """select product_id, title, category, selection_role,
                     discovery_class, like_count, quest_compatible, compatible_avatars, author, thumbnail_url, booth_url,
                     matched_avatar_keys, matched_avatar_names, matched_count

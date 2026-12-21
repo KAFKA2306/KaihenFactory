@@ -221,8 +221,14 @@ pub fn mochifitter_rows(db_dir: &Path) -> Result<(Vec<Value>, Option<String>), S
         };
         let price_zero = match &profile["price"] {
             Value::Number(n) => n.as_i64() == Some(0) || n.as_f64() == Some(0.0),
-            Value::String(s) => s == "0",
+            Value::String(s) => s.trim() == "0",
             _ => false,
+        };
+        let pricing = profile.get("pricing").and_then(Value::as_str).unwrap_or("");
+        let price = match &profile["price"] {
+            Value::String(s) => s.trim().to_owned(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
         };
         rows.push(json!({
             "avatar_product_id": avatar_id,
@@ -234,7 +240,9 @@ pub fn mochifitter_rows(db_dir: &Path) -> Result<(Vec<Value>, Option<String>), S
             "download_url": download_url,
             "download_host": download_host,
             "url_kind": url_kind,
-            "free": profile.get("pricing").and_then(Value::as_str) == Some("無料") && price_zero,
+            "free": pricing == "無料" && price_zero,
+            "pricing": pricing,
+            "price": price,
             "official": profile.get("official").and_then(Value::as_bool) == Some(true),
             "forward": fwd,
             "reverse": rev,

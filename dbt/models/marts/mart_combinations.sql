@@ -93,37 +93,9 @@ local_item_prefabs as materialized (
 profile_best as (
     select
         mp.*,
-        (mp.download_product_id is not null and op.product_id is not null) as is_owned_profile,
-        coalesce(
-            nullif(
-                case
-                    when mp.avatar_name like '%椎名%' then 'shiina'
-                    when mp.avatar_name like '%狐雨%' then 'kosame'
-                    when mp.avatar_name like '%しなの%' then 'shinano'
-                    when mp.avatar_name like '%桔梗%' then 'kikyo'
-                    when mp.avatar_name like '%マヌカ%' then 'manuka'
-                    when mp.avatar_name like '%ミルティナ%' then 'milltina'
-                    when mp.avatar_name like '%セレスティア%' then 'selestia'
-                    when mp.avatar_name like '%イナバ%' then 'inaba'
-                    when mp.avatar_name like '%セレナート%' then 'cereate'
-                    when mp.avatar_name like '%ポチ%' then 'pochi'
-                    when mp.avatar_name like '%ハオラン%' then 'haolan'
-                    when mp.avatar_name like '%ユリウス%' then 'julius'
-                    when mp.avatar_name like '%アオイ%' then 'aoi'
-                    when mp.avatar_name like '%ルルム%' then 'lulum'
-                    else ''
-                end,
-                ''
-            ),
-            nullif(mp.avatar_name_key, ''),
-            av.char_key,
-            nullif(regexp_replace(lower(coalesce(av.slug, av.name_en, mp.avatar_name, '')), '[^a-z0-9]+', '', 'g'), ''),
-            lower(trim(regexp_replace(coalesce(mp.avatar_name, ''), '\s+', '', 'g'))),
-            mp.profile_id
-        ) as derived_char_key
-    from {{ ref('stg_mochifitter__profiles') }} mp
+        (mp.download_product_id is not null and op.product_id is not null) as is_owned_profile
+    from {{ ref('int_mochifitter_profiles_normalized') }} mp
     left join owned_products op on op.product_id = mp.download_product_id
-    left join avatar_names av on av.product_id = mp.avatar_product_id
 ),
 profile_enriched as materialized (
     select
