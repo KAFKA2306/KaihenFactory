@@ -66,17 +66,16 @@ pub fn query_rows(conn: &Connection) -> Result<Vec<Value>, String> {
     run_dictionary_query(conn, DICTIONARY_COLUMNS, "")
 }
 
-/// Bounded catalog projection containing only pairs where both public product IDs
-/// belong to local BOOTH products. The full canonical table stays in DuckDB.
+/// Bounded catalog projection containing public dictionary rows for local public
+/// avatar product IDs. Unowned public outfit rows are kept so Step B can show all
+/// four compatibility tiers while unconfirmed/unknown rows remain fail-closed.
 pub fn query_catalog_rows(conn: &Connection) -> Result<Vec<Value>, String> {
-    let local_products = "select distinct cast(product_id as varchar) as product_id \
+    let local_avatars = "select distinct cast(product_id as varchar) as product_id \
         from main.mart_products \
         where starts_with(product_key, 'local:') \
+          and selection_role = 'avatar' \
           and regexp_full_match(coalesce(cast(product_id as varchar), ''), '[0-9]+')";
-    let filter = format!(
-        "where d.avatar_product_id in ({local_products}) \
-         and d.item_product_id in ({local_products})"
-    );
+    let filter = format!("where d.avatar_product_id in ({local_avatars})");
     let columns = DICTIONARY_COLUMNS
         .split(", ")
         .map(|c| format!("d.{c}"))
@@ -137,11 +136,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_projection_is_bounded_to_local_public_product_pairs() {
+    fn catalog_projection_is_bounded_to_local_public_avatar_ids_and_unowned_items() {
         let conn = Connection::open_in_memory().expect("in-memory DuckDB");
         conn.execute_batch(
-            "create table main.mart_products(product_key varchar, product_id varchar);
-             insert into main.mart_products values ('local:b1', '100001'), ('local:b2', '200001');
+            "create table main.mart_products(product_key varchar, product_id varchar, selection_role varchar);
+             insert into main.mart_products values
+                 ('local:b1', '100001', 'avatar'),
+                 ('local:b2', '200001', 'clothing'),
+                 ('local:b3', '300001', 'clothing');
              create table main.mart_compatibility_dictionary(
                  dict_version varchar, avatar_product_id varchar, item_product_id varchar,
                  avatar_name varchar, item_name varchar, compatibility_tier varchar,
@@ -156,18 +158,27 @@ mod tests {
                  ('kaihen-compat-dict/v1', '100001', '200001', 'A', 'I', 'ready_free', 'direct',
                   'free', null, null, null, null, 'https://booth.pm/ja/items/200001', null, true,
                   null, null, [], timestamp '2026-10-31 00:00:00'),
+                 ('kaihen-compat-dict/v1', '100001', '200002', 'A', 'Unowned', 'ready_paid', 'direct',
+                  'paid', null, null, null, null, 'https://booth.pm/ja/items/200002', null, true,
+                  null, null, [], timestamp '2026-10-31 00:00:00'),
+                 ('kaihen-compat-dict/v1', '300001', '200001', 'NotAvatar', 'I', 'ready_free', 'direct',
+                  'free', null, null, null, null, 'https://booth.pm/ja/items/200001', null, true,
+                  null, null, [], timestamp '2026-10-31 00:00:00'),
                  ('kaihen-compat-dict/v1', '999001', '999002', 'X', 'Y', 'ready_free', 'direct',
                   'free', null, null, null, null, 'https://booth.pm/ja/items/999002', null, true,
                   null, null, [], timestamp '2026-10-31 00:00:00');",
         )
         .expect("fixture tables");
         let all = query_rows(&conn).expect("full dictionary rows");
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 4);
         let local = query_catalog_rows(&conn).expect("local catalog rows");
-        assert_eq!(local.len(), 1);
+        assert_eq!(local.len(), 2);
         assert_eq!(local[0]["dict_version"], "kaihen-compat-dict/v1");
         assert_eq!(local[0]["avatar_product_id"], "100001");
         assert_eq!(local[0]["item_product_id"], "200001");
         assert_eq!(local[0]["is_confirmed"], true);
+        assert_eq!(local[1]["avatar_product_id"], "100001");
+        assert_eq!(local[1]["item_product_id"], "200002");
+        assert_eq!(local[1]["compatibility_tier"], "ready_paid");
     }
 }

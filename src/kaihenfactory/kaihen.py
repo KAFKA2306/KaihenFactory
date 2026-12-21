@@ -3328,10 +3328,7 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
                     where d.avatar_product_id in (
                         select distinct cast(product_id as varchar) from main.mart_products
                         where starts_with(product_key, 'local:')
-                          and regexp_full_match(coalesce(cast(product_id as varchar), ''), '[0-9]+')
-                    ) and d.item_product_id in (
-                        select distinct cast(product_id as varchar) from main.mart_products
-                        where starts_with(product_key, 'local:')
+                          and selection_role = 'avatar'
                           and regexp_full_match(coalesce(cast(product_id as varchar), ''), '[0-9]+')
                     )
                     order by d.avatar_product_id, d.item_product_id"""),

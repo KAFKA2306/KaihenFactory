@@ -741,7 +741,16 @@ fn walk_asset_pairs(
                             continue;
                         }
                         let orphan_rel = posix_rel(&dir.join(asset_name), unity)?;
-                        return Err(format!("対応するアセットがないメタ情報があります: {orphan_rel}"));
+                        let orphan_meta_rel = format!("{orphan_rel}.meta");
+                        let message = format!(
+                            "対応するアセットがないメタ情報があります: {orphan_meta_rel}"
+                        );
+                        let marker = serde_json::json!({
+                            "code": "orphan_meta",
+                            "path": orphan_meta_rel,
+                            "message": message,
+                        });
+                        return Err(format!("{message} KAIHEN_BLOCKER:{marker}"));
                     };
                     ordered.push((
                         asset_name.to_lowercase(),
@@ -3044,5 +3053,43 @@ mod inspect_staging_guard_tests {
         assert!(err.contains("管理情報"), "{err}");
         assert!(marker.is_file());
         assert!(owned.is_file());
+    }
+}
+
+#[cfg(test)]
+mod orphan_meta_blocker_tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn orphan_meta_error_carries_structured_blocker_marker_with_meta_path() {
+        let root = tempdir().unwrap();
+        let unity = root.path().join("unity");
+        fs::create_dir_all(unity.join("Assets/Outfit")).unwrap();
+        fs::create_dir_all(unity.join("Packages")).unwrap();
+        fs::write(unity.join("Assets/Outfit/old.prefab.meta"), b"fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n").unwrap();
+        let err = scan_unity_assets(&unity, None).expect_err("orphan meta must fail closed");
+        assert!(err.contains("対応するアセットがないメタ情報があります: Assets/Outfit/old.prefab.meta"), "{err}");
+        let prefix = "KAIHEN_BLOCKER:";
+        let idx = err.find(prefix).expect("structured blocker marker");
+        let payload = err[idx + prefix.len()..].trim();
+        let marker: Value = serde_json::from_str(payload).expect("valid marker JSON");
+        assert_eq!(marker["code"], "orphan_meta");
+        assert_eq!(marker["path"], "Assets/Outfit/old.prefab.meta");
+        assert_eq!(
+            marker["message"],
+            "対応するアセットがないメタ情報があります: Assets/Outfit/old.prefab.meta"
+        );
+
+        // A normal asset+meta pair still scans cleanly (no false positive).
+        let root2 = tempdir().unwrap();
+        let unity2 = root2.path().join("unity");
+        fs::create_dir_all(unity2.join("Assets")).unwrap();
+        fs::create_dir_all(unity2.join("Packages")).unwrap();
+        fs::write(unity2.join("Assets/Ok.prefab"), b"prefab").unwrap();
+        fs::write(unity2.join("Assets/Ok.prefab.meta"), b"fileFormatVersion: 2\nguid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n").unwrap();
+        let assets = scan_unity_assets(&unity2, None).expect("valid asset pair");
+        assert!(assets.iter().any(|row| row["asset_path"] == "Assets/Ok.prefab"), "{assets:?}");
     }
 }
