@@ -309,6 +309,7 @@ fn is_priority_mochifitter_target(target: &Value) -> bool {
         || target["convertible_item_count"].as_i64().unwrap_or(0) > 0
 }
 
+#[allow(dead_code)]
 fn safe_mochifitter_target_url(target: &Value, allow_external: bool) -> Option<String> {
     let url = target["download_url"].as_str()?;
     match target["url_kind"].as_str() {
@@ -318,6 +319,7 @@ fn safe_mochifitter_target_url(target: &Value, allow_external: bool) -> Option<S
     }
 }
 
+#[allow(dead_code)]
 fn mochifitter_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
     dedup_preserve_order(
         targets
@@ -327,6 +329,7 @@ fn mochifitter_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
     )
 }
 
+#[allow(dead_code)]
 fn mochifitter_priority_missing_free_urls(targets: &[Value]) -> Vec<String> {
     dedup_preserve_order(
         targets
@@ -336,6 +339,7 @@ fn mochifitter_priority_missing_free_urls(targets: &[Value]) -> Vec<String> {
     )
 }
 
+#[allow(dead_code)]
 fn mochifitter_priority_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
     dedup_preserve_order(
         targets
@@ -345,6 +349,7 @@ fn mochifitter_priority_missing_free_booth_urls(targets: &[Value]) -> Vec<String
     )
 }
 
+#[allow(dead_code)]
 fn mochifitter_owned_missing_free_booth_urls(targets: &[Value]) -> Vec<String> {
     dedup_preserve_order(
         targets
@@ -806,8 +811,13 @@ struct Catalog {
     #[serde(default)]
     free_booth_candidates: Vec<FreeBoothCandidate>,
     #[serde(default)]
+    compatibility_dictionary: Vec<Value>,
+    #[serde(default)]
+    compatibility_dictionary_fail_closed: Option<Value>,
+    #[serde(default)]
     mochifitter_profiles: Vec<Value>,
     #[serde(default)]
+    #[allow(dead_code)]
     mochifitter_free_targets: Vec<Value>,
     #[serde(default)]
     mod_bases: Vec<Value>,
@@ -1055,6 +1065,7 @@ fn load_download_queue(project_root: &Path) -> Option<DownloadQueue> {
     serde_json::from_slice(&raw).ok()
 }
 
+#[allow(dead_code)]
 fn unfetched_registered_booth_urls(queue: &DownloadQueue) -> Vec<String> {
     queue
         .unfetched_registered
@@ -1599,6 +1610,255 @@ enum CenterTab {
     Gallery,
     Proposals,
     Prefabs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum AppSurface {
+    #[default]
+    Main,
+    Advanced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum MainTier {
+    #[default]
+    ReadyFree,
+    ReadyPaid,
+    AdaptFree,
+    AdaptPaid,
+}
+
+impl MainTier {
+    const ALL: [Self; 4] = [Self::ReadyFree, Self::ReadyPaid, Self::AdaptFree, Self::AdaptPaid];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ReadyFree => "通常無料",
+            Self::ReadyPaid => "通常有料",
+            Self::AdaptFree => "MochiFitter無料対応",
+            Self::AdaptPaid => "MochiFitter有料対応",
+        }
+    }
+
+    #[allow(dead_code)]
+    fn key(self) -> &'static str {
+        match self {
+            Self::ReadyFree => "ready_free",
+            Self::ReadyPaid => "ready_paid",
+            Self::AdaptFree => "adapt_free",
+            Self::AdaptPaid => "adapt_paid",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "ready_free" => Some(Self::ReadyFree),
+            "ready_paid" => Some(Self::ReadyPaid),
+            "adapt_free" => Some(Self::AdaptFree),
+            "adapt_paid" => Some(Self::AdaptPaid),
+            _ => None,
+        }
+    }
+
+    fn cost_label(self) -> &'static str {
+        match self {
+            Self::ReadyFree => "無料・今すぐ",
+            Self::ReadyPaid => "有料・所持済み",
+            Self::AdaptFree => "MochiFitter変換（無料プロファイル）",
+            Self::AdaptPaid => "MochiFitter変換（有料プロファイル）",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainFocus {
+    Step1,
+    Step2,
+    Step3,
+    ReeditBanner,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MainOutfitRow {
+    item_product_id: String,
+    item_name: String,
+    booth_url: String,
+    owner_product_key: Option<String>,
+    owner_unavailable_reason: Option<String>,
+    tier: Option<MainTier>,
+    reason: Option<String>,
+    route_label: &'static str,
+    profile_note: String,
+    image_uri: Option<String>,
+    unowned_public_candidate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainRecoveryAction {
+    Config,
+    Paths,
+    Resync,
+    RunFix,
+    RecoverAttempt,
+    RetryBlocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainUnmetKind {
+    Config,
+    Paths,
+    NotReady,
+    DictionaryUnavailable,
+    SelectAvatar,
+    AvatarPrefab,
+    ItemPrefab,
+    PlatformNone,
+    PlatformMissing,
+    UpdateTarget,
+    ItemProfile,
+    ConversionChars,
+    ConfirmCompatibility,
+    SelectionNotReady,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnmetCondition {
+    kind: MainUnmetKind,
+    message: String,
+}
+
+impl MainUnmetKind {
+    fn action_label(self) -> &'static str {
+        match self {
+            Self::Config => "設定を確認する（詳細・実験）",
+            Self::Paths => "保存先を設定する（詳細・実験）",
+            Self::NotReady => "再同期",
+            Self::DictionaryUnavailable => "再同期",
+            Self::SelectAvatar => "素体を選ぶ",
+            Self::AvatarPrefab => "Prefab調整を開く（詳細・実験）",
+            Self::ItemPrefab => "Prefab調整を開く（詳細・実験）",
+            Self::PlatformNone => "詳細・実験で対応機種を選ぶ",
+            Self::PlatformMissing => "詳細・実験で対応機種を確認する",
+            Self::UpdateTarget => "詳細・実験で更新先を確認する",
+            Self::ItemProfile => "プロファイルを確認（詳細・実験）",
+            Self::ConversionChars => "変換設定を開く（詳細・実験）",
+            Self::ConfirmCompatibility => "対応を確認して試着する",
+            Self::SelectionNotReady => "詳細・実験で確認する",
+        }
+    }
+}
+
+#[derive(Default)]
+struct MainPending {
+    open_advanced: bool,
+    open_advanced_logs: bool,
+    register_avatar: bool,
+    resync: bool,
+    select_avatar: Option<String>,
+    choose_outfit: Option<String>,
+    open_url: Option<String>,
+    unmet_action: Option<MainUnmetKind>,
+    recovery_action: Option<MainRecoveryAction>,
+    run_fix: bool,
+    recover_attempt: bool,
+    retry_blocked: bool,
+    start_preparation: bool,
+    approve_visual: Option<String>,
+    open_review_id: Option<String>,
+    reconcile: bool,
+    rerun_selection: Option<String>,
+    next_outfit: Option<Value>,
+    reedit: Option<(Value, Option<String>)>,
+    adopt_expression: Option<(String, String)>,
+    scroll_to: Option<MainFocus>,
+}
+
+fn render_main_outfit_card(
+    ui: &mut egui::Ui,
+    row: &MainOutfitRow,
+    pending: &mut MainPending,
+    idle: bool,
+) {
+    let is_owned = row.owner_product_key.is_some();
+    theme::card_frame(row.tier.is_some() && is_owned).show(ui, |ui| {
+        ui.set_width(248.0);
+        if let Some(uri) = row.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
+            ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(72.0, 72.0)));
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&row.item_name).strong().small()).truncate())
+            .on_hover_text(&row.item_name);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(tier) = row.tier {
+                theme::badge(ui, theme::Tone::Accent, tier.label());
+            } else if row.unowned_public_candidate {
+                theme::badge(ui, theme::Tone::Warning, "未所持・未確認");
+            } else {
+                theme::badge(ui, theme::Tone::Warning, "対応未確認");
+            }
+            theme::badge(ui, theme::Tone::Neutral, row.route_label);
+            theme::badge(
+                ui,
+                if is_owned { theme::Tone::Success } else { theme::Tone::Neutral },
+                if is_owned { "所持済み" } else { "未所持" },
+            );
+        });
+        if let Some(tier) = row.tier {
+            ui.label(egui::RichText::new(tier.cost_label()).small().color(theme::MUTED_FOREGROUND));
+        }
+        if !row.profile_note.is_empty() {
+            ui.label(egui::RichText::new(&row.profile_note).small().color(theme::MUTED_FOREGROUND));
+        }
+        if let Some(reason) = &row.owner_unavailable_reason {
+            ui.label(egui::RichText::new(reason).small().color(theme::WARNING_FG));
+        }
+        if let Some(key) = &row.owner_product_key {
+            if row.owner_unavailable_reason.is_none() {
+                if row.tier.is_none() {
+                    ui.label(
+                        egui::RichText::new("対応が確認できないため、この衣装では進めません。理由を確認してください。")
+                            .small()
+                            .color(theme::WARNING_FG),
+                    );
+                } else if ui.add_enabled(idle, theme::primary_button("この服で着る")).clicked() {
+                    pending.choose_outfit = Some(key.clone());
+                }
+            }
+        } else if row.tier.is_some() {
+            if row.booth_url.is_empty() {
+                ui.label(
+                    egui::RichText::new("購入ページのURLを確認できないため停止しています。")
+                        .small()
+                        .color(theme::WARNING_FG),
+                );
+            } else {
+                if ui.add_enabled(idle, theme::primary_button("BOOTHで購入")).clicked() {
+                    pending.open_url = Some(row.booth_url.clone());
+                }
+                ui.label(
+                    egui::RichText::new("BOOTH公式画面で購入・保存すると自動で続きます。")
+                        .small()
+                        .color(theme::MUTED_FOREGROUND),
+                );
+            }
+        } else if row.unowned_public_candidate && !row.booth_url.is_empty() {
+            if ui.add_enabled(idle, egui::Button::new("BOOTHで購入")).clicked() {
+                pending.open_url = Some(row.booth_url.clone());
+            }
+        }
+        let reason_text = row.reason.clone();
+        if let Some(reason) = reason_text {
+            egui::CollapsingHeader::new("理由を見る")
+                .id_salt(format!("main-reason-{}", row.item_product_id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(reason)
+                            .small()
+                            .color(theme::MUTED_FOREGROUND),
+                    );
+                });
+        }
+    });
 }
 
 #[allow(dead_code)]
@@ -2221,6 +2481,166 @@ fn format_upload_guidance(row: &Value, prefer_stop_reason: bool) -> Option<Strin
             "問題なければ「外観OK（CAU準備完了へ）」でCAU準備完了へ進めます。",
         );
     Some(normalized)
+}
+
+fn main_reason_label(reason_code: &str) -> &'static str {
+    match reason_code.trim() {
+        "not_supported" => "この素体には対応していないと公開情報で確認できました",
+        "unknown_price" => "費用が公開情報で未確認のため停止しています",
+        "unknown_compatibility" => "対応情報が未確認のため停止しています",
+        "profile_unresolved" => "必要なMochiFitterプロファイルを公開一覧から特定できないため停止しています",
+        "source_unavailable" => "公開情報を取得できないため停止しています",
+        _ => "対応情報が未確認のため停止しています",
+    }
+}
+
+/// Remove raw diagnostic tags such as `[rule]`, `[auto]`, `[warning]`, `[{sev}]`
+/// before text reaches the delegated main screen.
+fn strip_raw_qa_tags(raw: &str) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '[' {
+            let mut buf = String::new();
+            let mut closed = false;
+            while let Some(&n) = chars.peek() {
+                chars.next();
+                if n == ']' {
+                    closed = true;
+                    break;
+                }
+                buf.push(n);
+            }
+            let key = buf.trim().to_ascii_lowercase();
+            if closed
+                && matches!(
+                    key.as_str(),
+                    "rule" | "auto" | "critical" | "warning" | "warn" | "info" | "error" | "{sev}" | "passed" | "failed" | "review_required"
+                )
+            {
+                continue;
+            }
+            out.push('[');
+            out.push_str(&buf);
+            if closed {
+                out.push(']');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    let cleaned = out
+        .trim()
+        .trim_start_matches(['・', '-', ':', ' '])
+        .trim()
+        .to_owned();
+    cleaned
+        .replace("Shader Prop (_Color)", "色の調整")
+        .replace("MaterialColor", "色変更")
+        .replace("Missing outfit list", "衣装リストを確認できません")
+        .replace("Blueprint ID:", "VRChatアバター:")
+        .replace("Blueprint ID", "VRChatアバター")
+}
+
+fn plain_visual_qa_severity(severity: &str) -> (&'static str, theme::Tone, &'static str) {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" | "error" => (
+            "重大",
+            theme::Tone::Danger,
+            "自動では進めません。詳細・実験で原因を確認してから再実行してください。",
+        ),
+        "warning" | "warn" => (
+            "注意",
+            theme::Tone::Warning,
+            "プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。",
+        ),
+        _ => ("問題なし", theme::Tone::Success, "確認できた項目です。"),
+    }
+}
+
+fn plain_visual_qa_lines(row: &Value) -> Vec<(String, theme::Tone)> {
+    let mut lines = Vec::new();
+    if let Some(hits) = row["combination_rule_hits"].as_array() {
+        for hit in hits {
+            if let Some(raw) = hit.as_str() {
+                let cleaned = strip_raw_qa_tags(raw);
+                if !cleaned.is_empty() {
+                    lines.push((format!("保存済みの調整: {cleaned}"), theme::Tone::Success));
+                }
+            }
+        }
+    }
+    if let Some(adjs) = row["auto_combination_adjustments"].as_array() {
+        for adj in adjs {
+            if let Some(raw) = adj.as_str() {
+                let cleaned = strip_raw_qa_tags(raw);
+                if !cleaned.is_empty() {
+                    lines.push((format!("自動調整: {cleaned}"), theme::Tone::Neutral));
+                }
+            }
+        }
+    }
+    if let Some(checks) = row["visual_qa_checks"].as_array() {
+        for chk in checks {
+            let sev = chk["severity"].as_str().unwrap_or("info");
+            let (sev_ja, tone, guidance) = plain_visual_qa_severity(sev);
+            let raw_sum = chk["summary"].as_str().unwrap_or("");
+            let summary = strip_raw_qa_tags(raw_sum);
+            let line = if summary.is_empty() {
+                format!("{sev_ja}: {guidance}")
+            } else {
+                format!("{sev_ja}: {summary}（{guidance}）")
+            };
+            lines.push((line, tone));
+        }
+    }
+    if lines.is_empty() {
+        let status = row["visual_qa_status"].as_str().unwrap_or("");
+        let approved = row["visual_approved"].as_bool() == Some(true);
+        if status == "failed" {
+            lines.push((
+                "重大: 視覚QAで停止項目があります（自動では進めません。詳細・実験で原因を確認してから再実行してください）。".to_owned(),
+                theme::Tone::Danger,
+            ));
+        } else if status == "review_required" && !approved {
+            lines.push((
+                "注意: プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。".to_owned(),
+                theme::Tone::Warning,
+            ));
+        }
+    }
+    lines
+}
+
+fn plain_visual_qa_status(row: &Value) -> (String, theme::Tone, bool) {
+    let status = row["visual_qa_status"].as_str().unwrap_or("");
+    let approved = row["visual_approved"].as_bool() == Some(true);
+    let lines = plain_visual_qa_lines(row);
+    let lines_have_warning = lines
+        .iter()
+        .any(|(_, tone)| matches!(tone, theme::Tone::Warning | theme::Tone::Danger));
+    let has_warning = lines_have_warning
+        || status == "failed"
+        || (status == "review_required" && !approved)
+        || matches!(
+            row["state"].as_str(),
+            Some("compatibility_unconfirmed" | "stopped" | "output_missing")
+        );
+    let (summary, tone) = if status == "failed" {
+        ("視覚QA: 停止（要対応）".to_owned(), theme::Tone::Danger)
+    } else if status == "review_required" && !approved {
+        ("視覚QA: 確認が必要な項目があります".to_owned(), theme::Tone::Warning)
+    } else if lines_have_warning {
+        ("視覚QA: 確認が必要な項目があります".to_owned(), theme::Tone::Warning)
+    } else if status == "passed" || (status == "review_required" && approved) {
+        ("視覚QA: 問題ありません".to_owned(), theme::Tone::Success)
+    } else if !lines.is_empty() {
+        ("視覚QA: 確認が必要な項目があります".to_owned(), theme::Tone::Warning)
+    } else {
+        ("視覚QA: まだ確認結果がありません".to_owned(), theme::Tone::Neutral)
+    };
+    let default_open = has_warning || !lines.is_empty();
+    (summary, tone, default_open)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3144,6 +3564,7 @@ fn create_avatar_batch_task_args(selection_ids: &[String]) -> Vec<String> {
     args
 }
 
+#[allow(dead_code)]
 fn create_avatar_unity_only_task_args(selection_id: &str) -> Vec<String> {
     vec![
         "--".into(),
@@ -4821,6 +5242,7 @@ fn render_gallery_expression_row(
     adopt_requested
 }
 
+#[allow(dead_code)]
 fn combination_rule_pair_id(av_pk: &str, av_guid: &str, it_pk: &str, it_guid: &str) -> String {
     let av = if !av_guid.trim().is_empty() {
         av_guid.trim().to_ascii_lowercase()
@@ -4999,6 +5421,7 @@ fn default_outfit_blendshape_target(pf: &PrefabCandidate) -> String {
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 fn request_has_saveable_combination_adjustments(req: &Value) -> bool {
     let has_items = req["items"].as_array().is_some_and(|a| !a.is_empty());
     if !has_items {
@@ -5184,6 +5607,10 @@ fn read_log_tail(path: &Path, max_bytes: u64) -> Option<(u64, std::time::SystemT
 
 struct App {
     ctx: egui::Context,
+    surface: AppSurface,
+    main_tier: MainTier,
+    main_search: String,
+    main_focus: Option<MainFocus>,
     root: PathBuf,
     config: Value,
     config_error: bool,
@@ -5318,6 +5745,10 @@ impl App {
         };
         let mut app = Self {
             ctx,
+            surface: AppSurface::Main,
+            main_tier: MainTier::ReadyFree,
+            main_search: String::new(),
+            main_focus: None,
             root,
             config,
             config_error,
@@ -6633,6 +7064,7 @@ impl App {
         self.combo_rule_manual_edit = true;
     }
 
+    #[allow(dead_code)]
     fn save_current_combination_rule(&mut self) -> Result<Vec<String>, String> {
         let av_pk = self.avatar.clone().ok_or("アバターを選択してください")?;
         if self.items.is_empty() {
@@ -7092,6 +7524,13 @@ impl App {
                 msg.push_str("（保存すると元の未完了予約を自動的に置き換えます）");
             }
         }
+        self.surface = AppSurface::Main;
+        self.center_tab = CenterTab::Gallery;
+        self.main_focus = Some(if self.superseding_selection_id.is_some() {
+            MainFocus::ReeditBanner
+        } else {
+            MainFocus::Step3
+        });
         Ok(msg)
     }
 
@@ -8436,12 +8875,6 @@ fn issue_card_cause_summary(row: &Value) -> String {
     }
 }
 
-fn local_llm_configured() -> bool {
-    let url = std::env::var("KAIHEN_LOCAL_LLM_URL").unwrap_or_default();
-    let model = std::env::var("KAIHEN_LOCAL_LLM_MODEL").unwrap_or_default();
-    !url.trim().is_empty() && !model.trim().is_empty()
-}
-
 fn format_check_setup_output(output: &str) -> String {
     let json_slice = output
         .find('{')
@@ -8746,6 +9179,1822 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn item_display_name_for_main(&self, key: &str) -> String {
+        self.catalog
+            .products
+            .iter()
+            .find(|p| p.product_key == key)
+            .map(|p| p.name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .and_then(|name| {
+                let cleaned = strip_internal_identifiers(&name);
+                (!cleaned.is_empty() && cleaned != "（ID省略）").then_some(cleaned)
+            })
+            .unwrap_or_else(|| "衣装".to_owned())
+    }
+
+    fn reedit_replaced_outfit_name(&self) -> String {
+        let Some(id) = self.superseding_selection_id.as_deref() else {
+            return "前回のコーデ".to_owned();
+        };
+        if let Some(req) = self
+            .catalog
+            .requests
+            .iter()
+            .find(|r| r["selection_id"].as_str() == Some(id))
+        {
+            let name = review_costume_label(Some(req), &self.catalog.products);
+            if !name.trim().is_empty() {
+                return name;
+            }
+        }
+        if let Some(row) = self
+            .catalog
+            .uploads
+            .iter()
+            .find(|r| r["selection_id"].as_str() == Some(id))
+        {
+            let name = upload_card_display_name(row, "");
+            if !name.trim().is_empty() {
+                return name;
+            }
+        }
+        "前回のコーデ".to_owned()
+    }
+
+    fn main_outfit_rows(&self) -> Vec<MainOutfitRow> {
+        let Some(avatar_key) = self.avatar.as_deref() else {
+            return Vec::new();
+        };
+        let Some(avatar) = self.catalog.products.iter().find(|p| p.product_key == avatar_key) else {
+            return Vec::new();
+        };
+        let Some(avatar_id) = avatar
+            .product_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let fail_closed = self.catalog.compatibility_dictionary_fail_closed.is_some();
+        let mut rows = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for dict in &self.catalog.compatibility_dictionary {
+            if dict["avatar_product_id"].as_str().map(str::trim) != Some(avatar_id) {
+                continue;
+            }
+            let item_id = dict["item_product_id"].as_str().unwrap_or("").trim().to_owned();
+            if item_id.is_empty() || !seen_ids.insert(item_id.clone()) {
+                continue;
+            }
+            let raw_name = dict["item_name"].as_str().unwrap_or("").trim();
+            let cleaned = strip_internal_identifiers(raw_name);
+            let item_name = if cleaned.is_empty() || cleaned == "（ID省略）" {
+                "衣装".to_owned()
+            } else {
+                cleaned
+            };
+            let local_match = self
+                .catalog
+                .products
+                .iter()
+                .find(|p| p.product_id.as_deref().map(str::trim) == Some(item_id.as_str()));
+            let owner = local_match.filter(|p| p.can_item());
+            let owner_product_key = owner.map(|p| p.product_key.clone());
+            let owner_unavailable_reason = if owner_product_key.is_none() {
+                local_match.map(|p| {
+                    let reason = p
+                        .selection_block_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("準備中");
+                    format!("所持済みの商品ですが、まだ選べる状態ではありません（{reason}）。")
+                })
+            } else {
+                None
+            };
+            let raw_tier = dict["compatibility_tier"].as_str().unwrap_or("");
+            let confirmed = dict["is_confirmed"].as_bool() == Some(true);
+            let tier = if fail_closed || !confirmed {
+                None
+            } else {
+                MainTier::from_key(raw_tier)
+            };
+            let reason = if tier.is_none() {
+                if fail_closed {
+                    Some(
+                        kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA
+                            .to_owned(),
+                    )
+                } else if confirmed
+                    && MainTier::from_key(raw_tier).is_none()
+                    && raw_tier != "unsupported_with_reason"
+                {
+                    Some("対応区分を確認できないため停止しています".to_owned())
+                } else {
+                    let label = dict["reason_label_ja"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    Some(label.unwrap_or_else(|| {
+                        main_reason_label(dict["reason_code"].as_str().unwrap_or("")).to_owned()
+                    }))
+                }
+            } else {
+                None
+            };
+            let raw_booth_url = dict["booth_url_item"].as_str().unwrap_or("").trim();
+            let booth_url = if is_safe_booth_item_url(raw_booth_url) {
+                raw_booth_url.to_owned()
+            } else {
+                String::new()
+            };
+            let is_adapt = matches!(
+                MainTier::from_key(raw_tier),
+                Some(MainTier::AdaptFree | MainTier::AdaptPaid)
+            ) || dict["match_route"].as_str() == Some("mochifitter");
+            let route_label = if is_adapt {
+                "MochiFitter変換"
+            } else if dict["match_route"].as_str() == Some("unsupported") {
+                "非対応"
+            } else if tier.is_some() {
+                "通常対応"
+            } else {
+                "対応未確認"
+            };
+            let src = dict["source_character"].as_str().unwrap_or("").trim();
+            let dst = dict["target_character"].as_str().unwrap_or("").trim();
+            let profile_note = if is_adapt && !src.is_empty() && !dst.is_empty() {
+                format!("変換: {src} → {dst}")
+            } else if is_adapt {
+                "変換プロファイルを使用します".to_owned()
+            } else {
+                String::new()
+            };
+            rows.push(MainOutfitRow {
+                item_product_id: item_id,
+                item_name,
+                booth_url,
+                owner_product_key,
+                owner_unavailable_reason,
+                tier,
+                reason,
+                route_label,
+                profile_note,
+                image_uri: owner.and_then(|p| p.image_uri.clone()),
+                unowned_public_candidate: false,
+            });
+        }
+        if !fail_closed {
+            for cand in &self.catalog.free_booth_candidates {
+                if cand.selection_role == "avatar" {
+                    continue;
+                }
+                if !cand.matched_avatar_keys.iter().any(|k| k == &avatar.product_key) {
+                    continue;
+                }
+                let pid = cand.product_id.trim();
+                if pid.is_empty() || seen_ids.contains(pid) {
+                    continue;
+                }
+                if self
+                    .catalog
+                    .products
+                    .iter()
+                    .any(|p| p.product_id.as_deref().map(str::trim) == Some(pid))
+                {
+                    continue;
+                }
+                seen_ids.insert(pid.to_owned());
+                let title = strip_internal_identifiers(cand.title.trim());
+                let item_name = if title.is_empty() || title == "（ID省略）" {
+                    "衣装".to_owned()
+                } else {
+                    title
+                };
+                let url = cand.booth_url.trim();
+                let booth_url = if is_safe_booth_item_url(url) {
+                    url.to_owned()
+                } else {
+                    String::new()
+                };
+                rows.push(MainOutfitRow {
+                    item_product_id: pid.to_owned(),
+                    item_name,
+                    booth_url,
+                    owner_product_key: None,
+                    owner_unavailable_reason: None,
+                    tier: None,
+                    reason: Some(
+                        if url.is_empty() {
+                            "購入ページのURLを確認できないため停止しています。".to_owned()
+                        } else {
+                            "未所持の公開候補です。対応はまだ確認できていません（保存後に同期すると所持として判定されます）。".to_owned()
+                        },
+                    ),
+                    route_label: "未確認",
+                    profile_note: String::new(),
+                    image_uri: if is_safe_booth_image_url(&cand.thumbnail_url) {
+                        Some(cand.thumbnail_url.clone())
+                    } else {
+                        None
+                    },
+                    unowned_public_candidate: true,
+                });
+            }
+        }
+        rows
+    }
+
+    fn unmet_conditions(&self) -> Vec<UnmetCondition> {
+        let mut out = Vec::new();
+        if self.config_error {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::Config,
+                message: "設定ファイル (config.json) を読み込めません。書式を確認してください。".into(),
+            });
+        }
+        if self.paths.iter().any(|p| p.trim().is_empty()) {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::Paths,
+                message: "BOOTHの保存先と作業フォルダを指定してください。".into(),
+            });
+        }
+        if !self.ready {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::NotReady,
+                message: "商品一覧をまだ読み込めていません。".into(),
+            });
+        }
+        if self.catalog.compatibility_dictionary_fail_closed.is_some() {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::DictionaryUnavailable,
+                message: kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA
+                    .to_owned(),
+            });
+        }
+        let Some(avatar_key) = self.avatar.as_deref() else {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::SelectAvatar,
+                message: "Step 1 で着る素体を選んでください。".into(),
+            });
+            return out;
+        };
+        let avatar_prefab_missing = !self.selections.contains_key(avatar_key);
+        if avatar_prefab_missing {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::AvatarPrefab,
+                message: "選んだ素体のPrefabを1つ選んでください。".into(),
+            });
+        }
+        let mut item_prefab_missing = false;
+        for key in &self.items {
+            if !self.selections.contains_key(key) {
+                item_prefab_missing = true;
+                out.push(UnmetCondition {
+                    kind: MainUnmetKind::ItemPrefab,
+                    message: format!(
+                        "衣装「{}」のPrefabを選んでください。",
+                        self.item_display_name_for_main(key)
+                    ),
+                });
+            }
+        }
+        let mut platform_missing = false;
+        if !self.platforms.iter().any(|p| *p) {
+            platform_missing = true;
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::PlatformNone,
+                message: "対応機種を1つ以上選んでください。".into(),
+            });
+        }
+        let missing_plats = self.missing_selected_platform_names();
+        if !missing_plats.is_empty() {
+            platform_missing = true;
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::PlatformMissing,
+                message: format!(
+                    "{} のBuild Supportが未導入です。Unity Hubで追加してください。",
+                    missing_plats.join("・")
+                ),
+            });
+        }
+        if self.update_target.as_ref().is_some_and(|id| {
+            !self.catalog.update_targets.iter().any(|r| {
+                r["selection_id"].as_str() == Some(id.as_str())
+                    && r["avatar_product_key"].as_str() == Some(avatar_key)
+                    && update_target_block_reason(r, Some(id.as_str())).is_none()
+            })
+        }) {
+            out.push(UnmetCondition {
+                kind: MainUnmetKind::UpdateTarget,
+                message: "更新先のVRChatアバターを確認し直してください。".into(),
+            });
+        }
+        let mut route_blocked = false;
+        for key in &self.items {
+            if self.item_route_missing_reason(key).is_some() {
+                route_blocked = true;
+                out.push(UnmetCondition {
+                    kind: MainUnmetKind::ItemProfile,
+                    message: format!(
+                        "衣装「{}」のMochiFitterプロファイルが未導入です。",
+                        self.item_display_name_for_main(key)
+                    ),
+                });
+                continue;
+            }
+            let fit = self.effective_item_fit(key);
+            if fit.fit_mode == FitMode::MochiFitter
+                && fit.missing_conversion_characters().is_some()
+            {
+                route_blocked = true;
+                out.push(UnmetCondition {
+                    kind: MainUnmetKind::ConversionChars,
+                    message: format!(
+                        "衣装「{}」の変換元・変換先を指定してください。",
+                        self.item_display_name_for_main(key)
+                    ),
+                });
+            }
+        }
+        let paths_empty = self.paths.iter().any(|p| p.trim().is_empty());
+        let earlier_blocked = self.config_error
+            || paths_empty
+            || !self.ready
+            || self.catalog.compatibility_dictionary_fail_closed.is_some()
+            || avatar_prefab_missing
+            || item_prefab_missing
+            || platform_missing
+            || route_blocked;
+        if self.selection_source().is_none() && !earlier_blocked {
+            if let Some(key) = self
+                .items
+                .iter()
+                .find(|k| self.item_needs_explicit_confirmation(k))
+            {
+                out.push(UnmetCondition {
+                    kind: MainUnmetKind::ConfirmCompatibility,
+                    message: format!(
+                        "衣装「{}」の対応を確認してから試着を開始してください。",
+                        self.item_display_name_for_main(key)
+                    ),
+                });
+            } else {
+                out.push(UnmetCondition {
+                    kind: MainUnmetKind::SelectionNotReady,
+                    message: "試着を始める準備がまだ整っていません。".into(),
+                });
+            }
+        }
+        out
+    }
+
+    fn select_main_avatar(&mut self, key: &str) {
+        let Some(product) = self
+            .catalog
+            .products
+            .iter()
+            .find(|p| p.product_key == key && p.can_avatar())
+            .cloned()
+        else {
+            self.set_status_error("選んだ素体は現在利用できません。再同期してから選び直してください。");
+            return;
+        };
+        if self.avatar.as_ref() != Some(&product.product_key) {
+            self.clear_draft_selection(false);
+            self.avatar = Some(product.product_key.clone());
+            if let Some(default_pf) = product
+                .default_avatar_prefab
+                .as_ref()
+                .or(product.previous_avatar.as_ref())
+                .or(product.single_prefab.as_ref())
+            {
+                self.selections
+                    .insert(product.product_key.clone(), SelectedPrefab::from(default_pf));
+            }
+            self.restore_avatar = false;
+            self.compat_filter = CompatibilityFilter::Compatible;
+            self.main_search.clear();
+            self.main_tier = MainTier::ReadyFree;
+            self.main_focus = Some(MainFocus::Step2);
+            self.sync_mod_base_for_current_avatar(true);
+            self.set_status_idle(format!("「{}」を選びました。次に着る服を選んでください。", product.name));
+        } else {
+            if !self.selections.contains_key(&product.product_key) {
+                if let Some(default_pf) = product
+                    .default_avatar_prefab
+                    .as_ref()
+                    .or(product.previous_avatar.as_ref())
+                    .or(product.single_prefab.as_ref())
+                {
+                    self.selections
+                        .insert(product.product_key.clone(), SelectedPrefab::from(default_pf));
+                    self.sync_mod_base_for_current_avatar(true);
+                }
+            }
+            self.main_focus = Some(MainFocus::Step2);
+        }
+    }
+
+    fn choose_main_outfit(&mut self, item_key: &str) -> Result<(), String> {
+        if self.catalog.compatibility_dictionary_fail_closed.is_some() {
+            return Err(
+                kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA.to_owned(),
+            );
+        }
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("処理の完了を待っています。完了後に選び直してください。".to_owned());
+        }
+        let avatar_key = self
+            .avatar
+            .clone()
+            .ok_or_else(|| "先に素体を選んでください。".to_owned())?;
+        let allowed = self.main_outfit_rows().into_iter().any(|row| {
+            row.owner_product_key.as_deref() == Some(item_key)
+                && row.tier.is_some()
+                && row.owner_unavailable_reason.is_none()
+        });
+        if !allowed {
+            return Err("この衣装は所持済み・対応確認済みのため選べる状態ではありません。".to_owned());
+        }
+        if !self
+            .catalog
+            .products
+            .iter()
+            .any(|p| p.product_key == item_key && p.can_item())
+        {
+            return Err("この衣装はまだ選べる状態ではありません。再同期してください。".to_owned());
+        }
+        // Preserve the avatar binding and any re-edit replacement target; replace only the outfit draft.
+        self.items.clear();
+        self.selections.retain(|key, _| key == &avatar_key);
+        self.item_fits.clear();
+        self.item_routes.clear();
+        self.item_removals.clear();
+        self.item_attach_targets.clear();
+        self.overrides_draft.clear();
+        self.remove_objects_input.clear();
+        self.enable_floor_adjust = false;
+        self.floor_adjust_offset = 0.0;
+        self.name.clear();
+        self.active_proposal_id = None;
+        self.active_proposal_origin = None;
+        self.active_proposal_key = None;
+        self.compatible = false;
+        self.add_item(item_key, false);
+        // The single CTA on a dictionary-confirmed owned card is the explicit confirmation for the
+        // listed route (Item 286). Missing profiles and conversion gaps still fail closed below.
+        if !self
+            .items
+            .iter()
+            .any(|k| self.item_route_missing_reason(k).is_some())
+        {
+            self.compatible = true;
+        }
+        self.sync_mod_base_for_current_avatar(false);
+        self.sync_combination_rules_for_current_selection(false);
+        self.main_focus = Some(MainFocus::Step3);
+        let unmet = self.unmet_conditions();
+        if unmet.is_empty() {
+            self.start_main_preparation()
+        } else {
+            self.set_status_idle(format!(
+                "衣装「{}」を選びました。{}",
+                self.item_display_name_for_main(item_key),
+                unmet[0].message
+            ));
+            Ok(())
+        }
+    }
+
+    fn start_main_preparation(&mut self) -> Result<(), String> {
+        if self.child.is_some() || self.retry_at.is_some() {
+            return Err("処理の完了を待っています。".to_owned());
+        }
+        if self.catalog.compatibility_dictionary_fail_closed.is_some() {
+            return Err(
+                kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA.to_owned(),
+            );
+        }
+        let unmet = self.unmet_conditions();
+        if !unmet.is_empty() {
+            self.main_focus = Some(MainFocus::Step3);
+            return Err(unmet[0].message.clone());
+        }
+        let (saved_id, saved) = self.save_selection()?;
+        self.center_tab = CenterTab::Gallery;
+        let args = create_avatar_task_args(Some(saved_id.as_str()));
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        match self.start_task("create-avatar", &args_ref) {
+            Ok(()) => {
+                self.set_status_running(format!("{saved}。自動準備を開始しました"));
+                self.main_focus = Some(MainFocus::Step3);
+                Ok(())
+            }
+            Err(e) => {
+                self.set_status_error(format!("{saved}; 自動準備を開始できませんでした: {e}"));
+                Err(e)
+            }
+        }
+    }
+
+    fn cancel_main_reedit(&mut self) {
+        let replaced = self.reedit_replaced_outfit_name();
+        self.clear_draft_selection(true);
+        self.surface = AppSurface::Main;
+        self.main_focus = Some(MainFocus::Step2);
+        self.set_status_idle(format!(
+            "再編集をキャンセルしました。前回のコーデ「{replaced}」は変更していません。"
+        ));
+    }
+
+    fn apply_main_unmet_action(&mut self, kind: MainUnmetKind) {
+        match kind {
+            MainUnmetKind::Config | MainUnmetKind::Paths => {
+                self.surface = AppSurface::Advanced;
+                self.show_env_drawer = true;
+            }
+            MainUnmetKind::NotReady | MainUnmetKind::DictionaryUnavailable => {
+                if let Err(e) = self.refresh() {
+                    self.set_status_error(e);
+                }
+            }
+            MainUnmetKind::SelectAvatar => {
+                self.main_focus = Some(MainFocus::Step1);
+            }
+            MainUnmetKind::AvatarPrefab | MainUnmetKind::ItemPrefab => {
+                self.surface = AppSurface::Advanced;
+                self.center_tab = CenterTab::Prefabs;
+            }
+            MainUnmetKind::PlatformNone
+            | MainUnmetKind::PlatformMissing
+            | MainUnmetKind::UpdateTarget => {
+                self.surface = AppSurface::Advanced;
+                self.set_status_idle(
+                    "詳細・実験の左パネル「詳細オプション」で設定を確認してください。",
+                );
+            }
+            MainUnmetKind::ItemProfile => {
+                self.surface = AppSurface::Advanced;
+                self.set_status_idle(
+                    "詳細・実験の左パネル「もちふぃった～プロファイル」で未導入プロファイルを確認してください。",
+                );
+            }
+            MainUnmetKind::ConversionChars => {
+                self.surface = AppSurface::Advanced;
+                self.set_status_idle(
+                    "詳細・実験の左パネル「適用方式・詳細」で変換元・変換先を設定してください。",
+                );
+            }
+            MainUnmetKind::ConfirmCompatibility => {
+                self.compatible = true;
+                if self.unmet_conditions().is_empty() {
+                    if let Err(e) = self.start_main_preparation() {
+                        self.set_status_error(e);
+                    }
+                }
+            }
+            MainUnmetKind::SelectionNotReady => {
+                self.surface = AppSurface::Advanced;
+            }
+        }
+    }
+
+    fn main_active_upload_row(&self) -> Option<Value> {
+        let gallery = partition_gallery_uploads(
+            &self.catalog.uploads,
+            self.preview_loader.variant_previews_root.as_deref(),
+        );
+        let rank = |row: &Value| -> u8 {
+            match row["state"].as_str().unwrap_or("") {
+                "upload_review_required" => 0,
+                "stopped" | "compatibility_unconfirmed" | "output_missing" => 0,
+                "cau_registered" => 1,
+                "upload_confirmed_cau" | "upload_confirmed_manual" => 2,
+                "pending" => 3,
+                _ => 4,
+            }
+        };
+        let avatar_key = self.avatar.as_deref();
+        let matches_avatar = |row: &Value| -> bool {
+            let Some(sel_id) = row["selection_id"].as_str() else {
+                return false;
+            };
+            self.catalog.requests.iter().any(|r| {
+                r["selection_id"].as_str() == Some(sel_id)
+                    && r["avatar_product_key"].as_str() == avatar_key
+            })
+        };
+        let mut candidates: Vec<&Value> = gallery
+            .action_required
+            .iter()
+            .chain(gallery.rendered.iter())
+            .copied()
+            .collect();
+        if candidates.is_empty() {
+            candidates = gallery
+                .other
+                .iter()
+                .filter(|row| {
+                    !matches!(
+                        row["state"].as_str(),
+                        Some("cancelled" | "dismissed" | "rejected")
+                    )
+                })
+                .copied()
+                .collect();
+        }
+        candidates.sort_by_key(|row| {
+            (
+                if avatar_key.is_some() && matches_avatar(row) {
+                    0u8
+                } else {
+                    1u8
+                },
+                rank(row),
+                std::cmp::Reverse(row["saved_at_ns"].as_i64().unwrap_or(0)),
+            )
+        });
+        candidates.into_iter().next().cloned()
+    }
+
+    fn draw_main_screen(&mut self, ctx: &egui::Context) {
+        self.draw_main_screen_inner(ctx);
+    }
+
+    fn draw_main_screen_inner(&mut self, ctx: &egui::Context) {
+        let idle = self.child.is_none() && self.retry_at.is_none();
+        let busy = !idle;
+        let display_status = sanitize_user_message(&self.status);
+        let phase = self.status_phase;
+        let focus_for_frame = self.main_focus;
+
+        let mut pending = MainPending::default();
+
+        // Compact header: app name, fixed Step indicator, one-line status, 詳細・実験 and 再同期 only.
+        egui::TopBottomPanel::top("main-header").show(ctx, |ui| {
+            ui.add_space(theme::SPACE_1);
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(egui::RichText::new("KaihenFactory").strong().color(theme::FOREGROUND));
+                ui.add_space(theme::SPACE_2);
+                ui.label(egui::RichText::new("素体 › 衣装 › 確認・送信").strong());
+                ui.add_space(theme::SPACE_3);
+                if ui.button("詳細・実験").clicked() {
+                    pending.open_advanced = true;
+                }
+                if ui
+                    .add_enabled(
+                        !self.config_error && idle && self.paths.iter().all(|p| !p.is_empty()),
+                        egui::Button::new("再同期"),
+                    )
+                    .on_hover_text("BOOTH資産・公開対応表・試着履歴を同期します")
+                    .on_disabled_hover_text("保存先を設定するか、現在の処理が終わるまで待ってください")
+                    .clicked()
+                {
+                    pending.resync = true;
+                }
+            });
+            let summary = concise_status_line(&display_status);
+            let line = if summary.is_empty() {
+                "状態: 準備OK".to_owned()
+            } else {
+                format!("状態: {summary}")
+            };
+            let summary_color = if self.config_error
+                || self.paths.iter().any(|p| p.is_empty())
+                || self.cached_flags.active_attempt_exists
+                || self.blocked_retry.is_some()
+                || phase.is_failure()
+                || self.watch_error.is_some()
+            {
+                theme::WARNING_FG
+            } else if phase == StatusPhase::Success {
+                theme::SUCCESS_FG
+            } else {
+                theme::MUTED_FOREGROUND
+            };
+            ui.label(egui::RichText::new(line).small().color(summary_color));
+            ui.add_space(theme::SPACE_1);
+        });
+
+        // Re-edit banner (P0-1 / P1-4): always visible at the top while replacing a saved outfit.
+        if self.superseding_selection_id.is_some() {
+            let replaced = self.reedit_replaced_outfit_name();
+            let mut replace_save = false;
+            let mut cancel = false;
+            egui::TopBottomPanel::top("main-reedit-banner").show(ctx, |ui| {
+                ui.add_space(theme::SPACE_1);
+                theme::card_frame(true).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "前回のコーデ「{replaced}」を置き換えて保存します。"
+                            ))
+                            .strong(),
+                        );
+                        let save_resp = ui.add_enabled(idle, theme::primary_button("置換保存"));
+                        if focus_for_frame == Some(MainFocus::ReeditBanner) {
+                            save_resp.request_focus();
+                        }
+                        if save_resp.clicked() {
+                            replace_save = true;
+                        }
+                        if ui.add_enabled(idle, egui::Button::new("キャンセル")).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(theme::SPACE_1);
+            });
+            if replace_save {
+                if let Err(e) = self.start_main_preparation() {
+                    self.set_status_error(e);
+                }
+            }
+            if cancel {
+                self.cancel_main_reedit();
+            }
+        }
+
+        let paths_empty = self.paths.iter().any(|p| p.trim().is_empty());
+        let first_run_empty =
+            self.ready && self.catalog.products.is_empty() && !self.config_error && !paths_empty;
+        let global_error: Option<(String, String, MainRecoveryAction, bool)> = if busy || first_run_empty {
+            None
+        } else if self.config_error {
+            Some((
+                "設定ファイル (config.json) を読み込めません。書式を確認してください。".into(),
+                "設定ファイルの書式を直してからアプリを起動し直してください。".into(),
+                MainRecoveryAction::Config,
+                false,
+            ))
+        } else if paths_empty {
+            Some((
+                "保存先がまだ設定されていません。".into(),
+                "BOOTHの保存先と作業データの親フォルダを指定すると自動で読み込みが始まります。"
+                    .into(),
+                MainRecoveryAction::Paths,
+                false,
+            ))
+        } else if let Some((_, _, diag)) = self.blocked_retry.clone() {
+            Some((
+                concise_status_line(&sanitize_user_message(&diag)),
+                failure_resume_condition(StatusPhase::LockBlocked, false, &diag),
+                MainRecoveryAction::RetryBlocked,
+                true,
+            ))
+        } else if let Some(error) = self.watch_error.clone() {
+            Some((
+                format!(
+                    "自動更新の監視が停止しています。{}",
+                    concise_status_line(&sanitize_user_message(&error))
+                ),
+                "「再同期」で保存先の監視を再開してください。".into(),
+                MainRecoveryAction::Resync,
+                false,
+            ))
+        } else if self.cached_flags.active_attempt_exists && !self.ready {
+            let cause = if !display_status.is_empty() {
+                format!(
+                    "前回の作成処理が途中で止まっています。{}",
+                    concise_status_line(&display_status)
+                )
+            } else {
+                "前回の作成処理が途中で止まっています。".into()
+            };
+            Some((
+                cause,
+                failure_resume_condition(phase, true, &self.status),
+                MainRecoveryAction::RecoverAttempt,
+                true,
+            ))
+        } else if !self.ready {
+            let cause = if display_status.is_empty() {
+                "商品一覧をまだ読み込めていません。".into()
+            } else {
+                concise_status_line(&display_status)
+            };
+            let resume = if phase.is_failure() {
+                failure_resume_condition(phase, false, &self.status)
+            } else {
+                "「再同期」で商品一覧を読み込んでください。".into()
+            };
+            Some((
+                cause,
+                resume,
+                if phase.is_failure() {
+                    MainRecoveryAction::RunFix
+                } else {
+                    MainRecoveryAction::Resync
+                },
+                phase.is_failure(),
+            ))
+        } else if phase.is_failure() && self.catalog.uploads.is_empty() && !display_status.is_empty() {
+            Some((
+                concise_status_line(&display_status),
+                failure_resume_condition(phase, false, &self.status),
+                MainRecoveryAction::RunFix,
+                true,
+            ))
+        } else {
+            None
+        };
+
+        let avatars: Vec<Product> = {
+            let mut v: Vec<Product> = self
+                .catalog
+                .products
+                .iter()
+                .filter(|p| p.can_avatar())
+                .cloned()
+                .collect();
+            v.sort_by(|a, b| {
+                display_name_sort_key(&a.name)
+                    .cmp(&display_name_sort_key(&b.name))
+                    .then_with(|| a.product_key.cmp(&b.product_key))
+            });
+            v
+        };
+        let avatar_key = self.avatar.clone();
+        let avatar_name = avatar_key
+            .as_deref()
+            .and_then(|key| self.catalog.products.iter().find(|p| p.product_key == key))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let main_rows = self.main_outfit_rows();
+        let active_row = self.main_active_upload_row();
+        let unmet = self.unmet_conditions();
+        let dictionary_fail_closed = self.catalog.compatibility_dictionary_fail_closed.clone();
+        let reedit_mode = self.superseding_selection_id.is_some();
+        let superseding_id = self.superseding_selection_id.clone();
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("main-screen-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(theme::SPACE_2);
+
+                    if let Some((cause, resume, action, show_logs)) = &global_error {
+                        let action_label = match action {
+                            MainRecoveryAction::Config => "設定を確認する（詳細・実験）",
+                            MainRecoveryAction::Paths => "保存先を設定する（詳細・実験）",
+                            MainRecoveryAction::Resync => "再同期",
+                            MainRecoveryAction::RunFix => "再診断して修復",
+                            MainRecoveryAction::RecoverAttempt => "安全に中断を取り消して再開",
+                            MainRecoveryAction::RetryBlocked => "再試行",
+                        };
+                        theme::card_frame(true).show(ui, |ui| {
+                            ui.set_max_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                theme::badge(ui, theme::Tone::Danger, "要対応");
+                                ui.add(egui::Label::new(egui::RichText::new(cause)).wrap());
+                            });
+                            ui.label(
+                                egui::RichText::new(format!("再開条件: {resume}"))
+                                    .small()
+                                    .color(theme::WARNING_FG),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(!busy, theme::primary_button(action_label))
+                                    .clicked()
+                                {
+                                    pending.recovery_action = Some(*action);
+                                }
+                                if *show_logs && ui.button("詳細・実験でログを見る").clicked() {
+                                    pending.open_advanced_logs = true;
+                                }
+                            });
+                        });
+                        ui.add_space(theme::SPACE_2);
+                    }
+
+                    // STEP 1 — 素体
+                    let step1_anchor = ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                    if focus_for_frame == Some(MainFocus::Step1) {
+                        step1_anchor.scroll_to_me(Some(egui::Align::TOP));
+                    }
+                    ui.heading("STEP 1 — どの素体で着る？（Unityは開きません）");
+                    if avatars.is_empty() {
+                        theme::card_frame(false).show(ui, |ui| {
+                            ui.set_max_width(ui.available_width());
+                            if self.catalog.products.is_empty() {
+                                ui.label("まず着る素体を1回だけ登録します。次回からは選ぶだけです。");
+                            } else {
+                                ui.label(
+                                    "登録できる素体が見つかりませんでした。BOOTHから素体を追加・保存してから再同期してください。",
+                                );
+                            }
+                            if ui
+                                .add_enabled(idle, theme::primary_button("素体を登録する"))
+                                .clicked()
+                            {
+                                pending.register_avatar = true;
+                            }
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for av in &avatars {
+                                let selected =
+                                    avatar_key.as_deref() == Some(av.product_key.as_str());
+                                theme::card_frame(selected).show(ui, |ui| {
+                                    ui.set_width(220.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&av.name).strong(),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&av.name);
+                                    let has_modbase = self.catalog.mod_bases.iter().any(|m| {
+                                        m["avatar_product_key"].as_str()
+                                            == Some(av.product_key.as_str())
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if selected {
+                                            theme::badge(ui, theme::Tone::Success, "● 選択中");
+                                        }
+                                        if has_modbase {
+                                            theme::badge(
+                                                ui,
+                                                theme::Tone::Neutral,
+                                                "素体Variantあり",
+                                            );
+                                        }
+                                    });
+                                    if !selected
+                                        && ui
+                                            .add_enabled(
+                                                idle && self.ready,
+                                                theme::primary_button("この素体で着る"),
+                                            )
+                                            .clicked()
+                                    {
+                                        pending.select_avatar = Some(av.product_key.clone());
+                                    }
+                                });
+                            }
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.set_width(220.0);
+                                ui.label(egui::RichText::new("新しい素体を登録する").strong());
+                                ui.label(
+                                    egui::RichText::new("BOOTHから入手した素体を登録します")
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                                if ui.add_enabled(idle, egui::Button::new("素体を登録する")).clicked()
+                                {
+                                    pending.register_avatar = true;
+                                }
+                            });
+                        });
+                    }
+
+                    // STEP 2 — 衣装（4区分 + 未確認の明示停止 + 未所持公開候補）
+                    if avatar_key.is_some() {
+                        ui.add_space(theme::SPACE_3);
+                        let step2_anchor =
+                            ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                        if focus_for_frame == Some(MainFocus::Step2) {
+                            step2_anchor.scroll_to_me(Some(egui::Align::TOP));
+                        }
+                        ui.heading(format!("STEP 2 — どの服を着る？（素体: {avatar_name}）"));
+                        if let Some(fc) = &dictionary_fail_closed {
+                            let fc_label = fc["reason_label_ja"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(
+                                    kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA,
+                                );
+                            theme::card_frame(true).show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                theme::badge(ui, theme::Tone::Danger, fc_label);
+                                ui.label(
+                                    "公開対応表を取得できないため、衣装の自動選択と準備を停止しています。",
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(idle, theme::primary_button("再同期"))
+                                        .clicked()
+                                    {
+                                        pending.resync = true;
+                                    }
+                                    if ui.button("詳細・実験でログを見る").clicked() {
+                                        pending.open_advanced_logs = true;
+                                    }
+                                });
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                for tier in MainTier::ALL {
+                                    if ui
+                                        .selectable_label(self.main_tier == tier, tier.label())
+                                        .clicked()
+                                    {
+                                        self.main_tier = tier;
+                                    }
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("この区分内を検索");
+                                accessible_singleline_text_edit_named(
+                                    ui,
+                                    &mut self.main_search,
+                                    "この区分内を検索",
+                                    "衣装名で検索",
+                                    240.0,
+                                );
+                            });
+                            let query = self.main_search.trim().to_lowercase();
+                            let visible_tier_rows: Vec<&MainOutfitRow> = main_rows
+                                .iter()
+                                .filter(|r| {
+                                    r.tier == Some(self.main_tier)
+                                        && (query.is_empty()
+                                            || r.item_name.to_lowercase().contains(&query))
+                                })
+                                .collect();
+                            if visible_tier_rows.is_empty() {
+                                ui.label(if query.is_empty() {
+                                    format!("{}に表示できる衣装はまだありません。", self.main_tier.label())
+                                } else {
+                                    "この区分に一致する衣装はありません。".to_owned()
+                                });
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    for row in visible_tier_rows {
+                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                    }
+                                });
+                            }
+                            let candidates: Vec<&MainOutfitRow> = main_rows
+                                .iter()
+                                .filter(|r| r.unowned_public_candidate)
+                                .collect();
+                            if !candidates.is_empty() {
+                                ui.add_space(theme::SPACE_2);
+                                ui.label(
+                                    egui::RichText::new("未所持の公開候補（対応は未確認）").strong(),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    for row in candidates {
+                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                    }
+                                });
+                            }
+                            let unconfirmed: Vec<&MainOutfitRow> = main_rows
+                                .iter()
+                                .filter(|r| r.tier.is_none() && !r.unowned_public_candidate)
+                                .collect();
+                            if !unconfirmed.is_empty() {
+                                ui.add_space(theme::SPACE_2);
+                                ui.label(egui::RichText::new("対応未確認・停止中").strong());
+                                ui.label(
+                                    egui::RichText::new(
+                                        "対応や費用が未確認の衣装は自動では進めません。理由を確認してから選び直してください。",
+                                    )
+                                    .small()
+                                    .color(theme::MUTED_FOREGROUND),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    for row in unconfirmed {
+                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                    }
+                                });
+                            }
+                        }
+                    }
+
+                    // STEP 3 — 自動準備・確認・送信
+                    if !first_run_empty {
+                        ui.add_space(theme::SPACE_3);
+                        let step3_anchor =
+                            ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                        if focus_for_frame == Some(MainFocus::Step3) {
+                            step3_anchor.scroll_to_me(Some(egui::Align::TOP));
+                        }
+                        ui.heading("STEP 3 — 自動で準備して確認します（Unity編集画面は表示しません）");
+
+                        if let Some(running) = &self.child {
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                if let Some((step, total, step_text)) =
+                                    parse_progress_step(&display_status)
+                                {
+                                    let remaining = total.saturating_sub(step);
+                                    let progress = (step as f32 / total as f32).clamp(0.05, 1.0);
+                                    ui.add(
+                                        egui::ProgressBar::new(progress)
+                                            .desired_height(14.0)
+                                            .text(format!(
+                                                "工程 {step}/{total}（残り {remaining}工程）: {step_text}"
+                                            )),
+                                    );
+                                } else {
+                                    let progress_text = if display_status.is_empty() {
+                                        "処理中…".to_owned()
+                                    } else {
+                                        concise_status_line(&display_status)
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(0.45)
+                                            .animate(true)
+                                            .desired_height(12.0)
+                                            .text(progress_text),
+                                    );
+                                }
+                                let elapsed = running.started_at.elapsed();
+                                let estimate = estimate_task_duration_from_history(Path::new(
+                                    &self.project_root(),
+                                ));
+                                let timing_line = match estimate {
+                                    Some(estimate) => format!(
+                                        "経過 {} / 目安 {}（あなたの操作は不要です）",
+                                        format_duration_jp(elapsed),
+                                        format_duration_jp(estimate)
+                                    ),
+                                    None => format!(
+                                        "経過 {}（あなたの操作は不要です）",
+                                        format_duration_jp(elapsed)
+                                    ),
+                                };
+                                ui.label(
+                                    egui::RichText::new(timing_line)
+                                        .small()
+                                        .color(theme::MUTED_FOREGROUND),
+                                );
+                            });
+                            ui.add_space(theme::SPACE_2);
+                        } else if let Some((_, _, _, attempt)) = self.retry_at.clone() {
+                            theme::card_frame(false).show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                ui.label(format!(
+                                    "ロック待機中（自動再試行 {attempt}/{}）。操作は不要です。",
+                                    MAX_LOCK_RETRIES
+                                ));
+                            });
+                            ui.add_space(theme::SPACE_2);
+                        }
+
+                        if !unmet.is_empty() && !busy {
+                            theme::card_frame(true).show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                ui.heading("あと必要なこと");
+                                for (idx, item) in unmet.iter().enumerate() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("・{}", item.message)),
+                                            )
+                                            .wrap(),
+                                        );
+                                        let label = item.kind.action_label();
+                                        let clicked = if idx == 0 {
+                                            ui.add_enabled(idle, theme::primary_button(label))
+                                                .clicked()
+                                        } else {
+                                            ui.add_enabled(idle, egui::Button::new(label)).clicked()
+                                        };
+                                        if clicked {
+                                            pending.unmet_action = Some(item.kind);
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(theme::SPACE_2);
+                        }
+
+                        if let Some(row) = &active_row {
+                            let st = row["state"].as_str().unwrap_or("");
+                            let sel_id = row["selection_id"].as_str().map(str::to_owned);
+                            let skip_replaced = reedit_mode
+                                && superseding_id.as_deref() == sel_id.as_deref();
+                            if !skip_replaced {
+                                let card_title = strip_raw_qa_tags(&upload_card_display_name(row, "試着結果"));
+                                if matches!(
+                                    st,
+                                    "stopped" | "compatibility_unconfirmed" | "output_missing" | "pending"
+                                ) {
+                                    let cause = row["stop_reason"]
+                                        .as_str()
+                                        .or_else(|| row["action_hint"].as_str())
+                                        .or_else(|| row["visual_qa_summary"].as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| {
+                                            concise_status_line(&sanitize_user_message(
+                                                &strip_raw_qa_tags(s),
+                                            ))
+                                        })
+                                        .unwrap_or_else(|| match st {
+                                            "pending" => "自動準備の順番を待っています。".to_owned(),
+                                            "compatibility_unconfirmed" => {
+                                                "衣装の対応が未確認のため停止しています。".to_owned()
+                                            }
+                                            "output_missing" => {
+                                                "生成された出力が見つからないため停止しています。"
+                                                    .to_owned()
+                                            }
+                                            _ => "自動準備を完了できませんでした。".to_owned(),
+                                        });
+                                    let resume = row["resume_condition"]
+                                        .as_str()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| {
+                                            sanitize_user_message(&strip_raw_qa_tags(s))
+                                        })
+                                        .unwrap_or_else(|| match st {
+                                            "pending" => {
+                                                "保存先の監視が再開すると自動で続きます。「再同期」で状態を更新できます。"
+                                                    .to_owned()
+                                            }
+                                            "compatibility_unconfirmed" => {
+                                                "衣装の対応を確認してから「このコーデで再編集」で選び直してください。"
+                                                    .to_owned()
+                                            }
+                                            "output_missing" => {
+                                                "生成物を確認してから「このコーデで再編集」で作り直してください。"
+                                                    .to_owned()
+                                            }
+                                            _ => {
+                                                "原因を解消してから「再診断して修復」を押すと、修復後に自動で再開します。"
+                                                    .to_owned()
+                                            }
+                                        });
+                                    let found_req = sel_id.as_deref().and_then(|id| {
+                                        self.catalog.requests.iter().find(|r| {
+                                            r["selection_id"].as_str() == Some(id)
+                                        }).cloned()
+                                    });
+                                    theme::card_frame(true).show(ui, |ui| {
+                                        ui.set_max_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            theme::badge(ui, theme::Tone::Danger, "要対応");
+                                            ui.label(
+                                                egui::RichText::new(&card_title).strong(),
+                                            );
+                                        });
+                                        ui.add(egui::Label::new(egui::RichText::new(&cause)).wrap());
+                                        ui.label(
+                                            egui::RichText::new(format!("再開条件: {resume}"))
+                                                .small()
+                                                .color(theme::WARNING_FG),
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            let primary_label = match st {
+                                                "compatibility_unconfirmed" => {
+                                                    if found_req.is_some() {
+                                                        "このコーデで再編集"
+                                                    } else {
+                                                        "再同期"
+                                                    }
+                                                }
+                                                "output_missing" => {
+                                                    if found_req.is_some() {
+                                                        "このコーデで再編集"
+                                                    } else {
+                                                        "再診断して修復"
+                                                    }
+                                                }
+                                                "pending" => "再同期",
+                                                _ => "再診断して修復",
+                                            };
+                                            if ui
+                                                .add_enabled(
+                                                    idle,
+                                                    theme::primary_button(primary_label),
+                                                )
+                                                .clicked()
+                                            {
+                                                match (st, &found_req, &sel_id) {
+                                                    ("compatibility_unconfirmed" | "output_missing", Some(req), _) => {
+                                                        pending.reedit = Some((
+                                                            req.clone(),
+                                                            Some(st.to_owned()),
+                                                        ));
+                                                    }
+                                                    ("pending", _, _) => {
+                                                        pending.resync = true;
+                                                    }
+                                                    _ => {
+                                                        pending.run_fix = true;
+                                                    }
+                                                }
+                                            }
+                                            if st == "pending" {
+                                                if let Some(id) = &sel_id {
+                                                    if ui
+                                                        .add_enabled(
+                                                            idle,
+                                                            egui::Button::new("この予約だけ再実行"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        pending.rerun_selection =
+                                                            Some(id.clone());
+                                                    }
+                                                }
+                                            } else if found_req.is_some()
+                                                && matches!(
+                                                    st,
+                                                    "stopped" | "output_missing"
+                                                )
+                                                && ui
+                                                    .add_enabled(
+                                                        idle,
+                                                        egui::Button::new("このコーデで再編集"),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                if let Some(req) = found_req.clone() {
+                                                    pending.reedit =
+                                                        Some((req, Some(st.to_owned())));
+                                                }
+                                            }
+                                            if ui.button("詳細・実験でログを見る").clicked() {
+                                                pending.open_advanced_logs = true;
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(theme::SPACE_2);
+                                } else {
+                                    let (qa_summary, qa_tone, qa_open) =
+                                        plain_visual_qa_status(row);
+                                    let qa_lines = plain_visual_qa_lines(row);
+                                    theme::card_frame(st == "cau_registered").show(ui, |ui| {
+                                        ui.set_max_width(ui.available_width());
+                                        ui.label(egui::RichText::new(&card_title).strong());
+                                        let status_label = strip_raw_qa_tags(
+                                            &sanitize_user_message(
+                                                row["display_status_label"]
+                                                    .as_str()
+                                                    .or_else(|| row["progress_label"].as_str())
+                                                    .unwrap_or("状態不明"),
+                                            ),
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            theme::badge(
+                                                ui,
+                                                upload_state_tone(Some(st)),
+                                                &status_label,
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    row["platform"]
+                                                        .as_str()
+                                                        .unwrap_or("windows")
+                                                        .to_uppercase(),
+                                                )
+                                                .small()
+                                                .color(theme::MUTED_FOREGROUND),
+                                            );
+                                            theme::badge(ui, qa_tone, &qa_summary);
+                                            if qa_open {
+                                                ui.label(
+                                                    egui::RichText::new("要対応")
+                                                        .small()
+                                                        .color(theme::WARNING_FG),
+                                                );
+                                            }
+                                        });
+                                        egui::CollapsingHeader::new("視覚QAの要約")
+                                            .id_salt(format!(
+                                                "main-qa-{}",
+                                                row["selection_id"]
+                                                    .as_str()
+                                                    .unwrap_or_default()
+                                            ))
+                                            .default_open(qa_open)
+                                            .show(ui, |ui| {
+                                                if qa_lines.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "追加の確認項目はありません。",
+                                                        )
+                                                        .small()
+                                                        .color(theme::MUTED_FOREGROUND),
+                                                    );
+                                                }
+                                                for (line, tone) in &qa_lines {
+                                                    let color = match tone {
+                                                        theme::Tone::Danger => theme::DANGER_FG,
+                                                        theme::Tone::Warning => {
+                                                            theme::WARNING_FG
+                                                        }
+                                                        theme::Tone::Success => {
+                                                            theme::SUCCESS_FG
+                                                        }
+                                                        _ => theme::MUTED_FOREGROUND,
+                                                    };
+                                                    ui.label(
+                                                        egui::RichText::new(format!("・{line}"))
+                                                            .small()
+                                                            .color(color),
+                                                    );
+                                                }
+                                            });
+                                        if let Some(id) = &sel_id {
+                                            let img_size = ((ui.available_width() - 56.0)
+                                                / 4.0)
+                                                .clamp(96.0, 168.0);
+                                            let row_vis = ui.is_rect_visible(
+                                                egui::Rect::from_min_size(
+                                                    ui.next_widget_position(),
+                                                    egui::vec2(
+                                                        ui.available_width(),
+                                                        img_size + 24.0,
+                                                    ),
+                                                ),
+                                            );
+                                            ui.add_space(theme::SPACE_1);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (angle, lbl) in [
+                                                    ("front", "正面"),
+                                                    ("diagonal", "斜め"),
+                                                    ("back", "背面"),
+                                                    ("feet", "足元"),
+                                                ] {
+                                                    ui.vertical(|ui| {
+                                                        match self
+                                                            .preview_loader
+                                                            .get_or_request_variant_angle(
+                                                                id.as_str(),
+                                                                angle,
+                                                                row_vis,
+                                                            )
+                                                        {
+                                                            PreviewLookup::Ready(tex) => {
+                                                                ui.add(egui::Image::new((
+                                                                    tex,
+                                                                    egui::vec2(
+                                                                        img_size, img_size,
+                                                                    ),
+                                                                )));
+                                                            }
+                                                            state => {
+                                                                let (rect, _) =
+                                                                    ui.allocate_exact_size(
+                                                                        egui::vec2(
+                                                                            img_size,
+                                                                            img_size,
+                                                                        ),
+                                                                        egui::Sense::hover(),
+                                                                    );
+                                                                ui.painter().rect_filled(
+                                                                    rect,
+                                                                    egui::CornerRadius::same(
+                                                                        theme::RADIUS,
+                                                                    ),
+                                                                    theme::SURFACE_ALT,
+                                                                );
+                                                                let placeholder = match state {
+                                                                    PreviewLookup::Loading
+                                                                    | PreviewLookup::NotRequested => {
+                                                                        "読込中…"
+                                                                    }
+                                                                    _ => "画像なし",
+                                                                };
+                                                                ui.painter().text(
+                                                                    rect.center(),
+                                                                    egui::Align2::CENTER_CENTER,
+                                                                    placeholder,
+                                                                    egui::FontId::proportional(
+                                                                        11.0,
+                                                                    ),
+                                                                    theme::MUTED_FOREGROUND,
+                                                                );
+                                                            }
+                                                        }
+                                                        ui.label(
+                                                            egui::RichText::new(lbl)
+                                                                .small()
+                                                                .color(theme::MUTED_FOREGROUND),
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                            let expression_view = parse_expression_gallery(row);
+                                            let default_preset_id = self
+                                                .catalog
+                                                .requests
+                                                .iter()
+                                                .find(|r| {
+                                                    r["selection_id"].as_str()
+                                                        == Some(id.as_str())
+                                                })
+                                                .and_then(request_default_expression_preset_id);
+                                            if let Some(request) =
+                                                render_gallery_expression_row(
+                                                    ui,
+                                                    &mut self.preview_loader,
+                                                    &mut self.expression_preview_selection,
+                                                    id.as_str(),
+                                                    &card_title,
+                                                    &expression_view,
+                                                    default_preset_id.as_deref(),
+                                                    idle,
+                                                    self.ready,
+                                                )
+                                            {
+                                                pending.adopt_expression = Some(request);
+                                            }
+                                        }
+                                        if let Some(hint) = format_upload_guidance(row, false) {
+                                            let cleaned = strip_raw_qa_tags(
+                                                &sanitize_user_message(&hint),
+                                            );
+                                            if !cleaned.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new(cleaned)
+                                                        .small()
+                                                        .color(theme::MUTED_FOREGROUND),
+                                                );
+                                            }
+                                        }
+                                        ui.add_space(theme::SPACE_1);
+                                        let can_approve =
+                                            row["can_approve_visual"].as_bool() == Some(true)
+                                                || st == "upload_review_required";
+                                        if can_approve {
+                                            if let Some(id) = &sel_id {
+                                                if ui
+                                                    .add_enabled(
+                                                        idle,
+                                                        theme::primary_button(
+                                                            "外観OK（CAU準備完了へ）",
+                                                        ),
+                                                    )
+                                                    .on_hover_text(
+                                                        "4アングル・顔・表情のプレビューに問題がないことを確認し、CAU準備完了へ進めます。",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    pending.approve_visual = Some(id.clone());
+                                                }
+                                            }
+                                        }
+                                        if st == "cau_registered" {
+                                            if let Some(id) = &sel_id {
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "送信は取り消せません。新規は非公開で保存されます。",
+                                                    )
+                                                    .small()
+                                                    .color(theme::WARNING_FG),
+                                                );
+                                                if ui
+                                                    .add_enabled(
+                                                        idle,
+                                                        theme::primary_button(
+                                                            "VRChat公式画面で送信開始",
+                                                        ),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    pending.open_review_id = Some(id.clone());
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Unity (CAU) の起動と送信は公式画面でご本人が操作します。",
+                                                    )
+                                                    .small()
+                                                    .color(theme::MUTED_FOREGROUND),
+                                                );
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    idle,
+                                                    egui::Button::new("送信結果を再照合"),
+                                                )
+                                                .clicked()
+                                            {
+                                                pending.reconcile = true;
+                                            }
+                                        } else if matches!(
+                                            st,
+                                            "upload_confirmed_cau" | "upload_confirmed_manual"
+                                        ) {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "送信結果を記録しました。VRChatで実際に着用できたことを確認してから次へ進んでください。",
+                                                )
+                                                .small()
+                                                .color(theme::SUCCESS_FG),
+                                            );
+                                            if let Some(id) = &sel_id {
+                                                let found_req = self
+                                                    .catalog
+                                                    .requests
+                                                    .iter()
+                                                    .find(|r| {
+                                                        r["selection_id"].as_str()
+                                                            == Some(id.as_str())
+                                                    })
+                                                    .cloned();
+                                                if let Some(req) = found_req {
+                                                    if ui
+                                                        .add_enabled(
+                                                            idle && self.ready,
+                                                            theme::primary_button(
+                                                                "同じ素体で次の服を着る",
+                                                            ),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        pending.next_outfit = Some(req);
+                                                    }
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    idle,
+                                                    egui::Button::new("送信結果を再照合"),
+                                                )
+                                                .clicked()
+                                            {
+                                                pending.reconcile = true;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(theme::SPACE_2);
+                                }
+                            }
+                        }
+
+                        if active_row.is_none() && !busy {
+                            if reedit_mode {
+                                ui.label(
+                                    "上の「置換保存」を押すと、前回のコーデを置き換えて自動準備を開始します。",
+                                );
+                            } else if avatar_key.is_some() && unmet.is_empty() {
+                                if ui
+                                    .add_enabled(
+                                        idle && self.ready,
+                                        theme::primary_button("自動準備を開始する"),
+                                    )
+                                    .clicked()
+                                {
+                                    pending.start_preparation = true;
+                                }
+                            } else if avatar_key.is_none() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "素体と衣装を選ぶと、ここに自動準備の進捗と確認結果が表示されます。",
+                                    )
+                                    .color(theme::MUTED_FOREGROUND),
+                                );
+                            }
+                        }
+                    }
+                    ui.add_space(theme::SPACE_3);
+                });
+        });
+
+        if pending.open_advanced {
+            self.surface = AppSurface::Advanced;
+        }
+        if pending.open_advanced_logs {
+            self.surface = AppSurface::Advanced;
+            self.show_env_drawer = true;
+        }
+        if pending.register_avatar {
+            self.surface = AppSurface::Advanced;
+            self.show_env_drawer = true;
+            self.set_status_idle(
+                "公式BOOTH Library Managerで素体を保存し、「再同期」で登録してください。",
+            );
+        }
+        if pending.resync {
+            if let Err(e) = self.refresh() {
+                self.set_status_error(e);
+            }
+        }
+        if let Some(key) = pending.select_avatar.take() {
+            self.select_main_avatar(&key);
+        }
+        if let Some(key) = pending.choose_outfit.take() {
+            if let Err(e) = self.choose_main_outfit(&key) {
+                self.set_status_error(e);
+            }
+        }
+        if let Some(url) = pending.open_url.take() {
+            if is_safe_booth_item_url(&url) {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+                self.set_status_idle("BOOTHの公式ページを開きました。購入・保存すると自動で続きます。");
+            }
+        }
+        if let Some(action) = pending.recovery_action.take() {
+            match action {
+                MainRecoveryAction::Config | MainRecoveryAction::Paths => {
+                    self.surface = AppSurface::Advanced;
+                    self.show_env_drawer = true;
+                }
+                MainRecoveryAction::Resync => {
+                    if let Err(e) = self.refresh() {
+                        self.set_status_error(e);
+                    }
+                }
+                MainRecoveryAction::RunFix => self.run_check_setup_fix(),
+                MainRecoveryAction::RecoverAttempt => match self.start_task("recover-attempt", &[]) {
+                    Ok(()) => self.set_status_running("(1/2) 前回の中断状態を安全に確認・復元中..."),
+                    Err(e) => self.set_status_error(e),
+                },
+                MainRecoveryAction::RetryBlocked => {
+                    if let Some((task, args, _)) = self.blocked_retry.take() {
+                        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                        if let Err(e) = self.start_task(task, &args_ref) {
+                            self.set_status_error(e);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(kind) = pending.unmet_action.take() {
+            self.apply_main_unmet_action(kind);
+        }
+        if pending.run_fix {
+            self.run_check_setup_fix();
+        }
+        if pending.recover_attempt {
+            match self.start_task("recover-attempt", &[]) {
+                Ok(()) => self.set_status_running("(1/2) 前回の中断状態を安全に確認・復元中..."),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if pending.retry_blocked {
+            if let Some((task, args, _)) = self.blocked_retry.take() {
+                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Err(e) = self.start_task(task, &args_ref) {
+                    self.set_status_error(e);
+                }
+            }
+        }
+        if let Some(id) = pending.approve_visual.take() {
+            match self.start_task("approve-avatar-visual", &["--", id.as_str()]) {
+                Ok(()) => self.set_status_running("外観確認済みとして承認を記録中…"),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if let Some(id) = pending.open_review_id.take() {
+            self.review_selected_ids = vec![id];
+            self.review_confirm_open = true;
+            ctx.request_repaint();
+        }
+        if pending.reconcile {
+            match self.start_task("reconcile-uploads", &[]) {
+                Ok(()) => self.set_status_running("VRChat送信結果を再照合中（再送なし）..."),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if pending.start_preparation {
+            if let Err(e) = self.start_main_preparation() {
+                self.set_status_error(e);
+            }
+        }
+        if let Some(id) = pending.rerun_selection.take() {
+            let args = create_avatar_task_args(Some(id.as_str()));
+            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+            match self.start_task("create-avatar", &args_ref) {
+                Ok(()) => self.set_status_running("選択したコーデを再実行中…"),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if let Some(req) = pending.next_outfit.take() {
+            match self.prepare_next_outfit_draft(&req) {
+                Ok(msg) => {
+                    self.set_status_idle(msg);
+                    self.main_focus = Some(MainFocus::Step2);
+                }
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if let Some((req, state)) = pending.reedit.take() {
+            match self.restore_selection_for_reedit(&req, state.as_deref()) {
+                Ok(msg) => self.set_status_idle(msg),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if let Some((id, preset)) = pending.adopt_expression.take() {
+            match self.adopt_default_expression(&id, &preset) {
+                Ok(msg) => self.set_status_idle(msg),
+                Err(e) => self.set_status_error(e),
+            }
+        }
+        if let Some(target) = pending.scroll_to.take() {
+            self.main_focus = Some(target);
+        } else if focus_for_frame.is_some() && self.main_focus == focus_for_frame {
+            self.main_focus = None;
+        }
+    }
+
     fn draw_ui(&mut self, ctx: &egui::Context) {
         self.preview_loader.drain(ctx);
         self.poll_review_watch(ctx);
@@ -9067,6 +11316,12 @@ impl App {
             }
         }
 
+        if self.surface == AppSurface::Main {
+            self.draw_main_screen(ctx);
+            self.show_review_confirmation(ctx);
+            return;
+        }
+
         egui::TopBottomPanel::top("status-header").show(ctx, |ui| {
             ui.add_space(theme::SPACE_1);
             let idle = self.child.is_none() && self.retry_at.is_none();
@@ -9074,6 +11329,10 @@ impl App {
             let vault = self.catalog.vault_path.clone();
             ui.horizontal_wrapped(|ui| {
                 ui.heading(egui::RichText::new("KaihenFactory").strong().color(theme::FOREGROUND));
+                if ui.button("← メインに戻る").clicked() {
+                    self.surface = AppSurface::Main;
+                }
+                ui.label(egui::RichText::new("詳細・実験").small().color(theme::MUTED_FOREGROUND));
                 ui.add_space(theme::SPACE_2);
                 // Fixed 3-step auto-closet indicator
                 let step1_done = self.avatar.is_some();
@@ -9353,24 +11612,6 @@ impl App {
                             .clicked()
                         {
                             run_fix = true;
-                        }
-                        // Secondary actions stay non-primary.
-                        if !active_attempt_pending
-                            && blocked.is_none()
-                            && primary_phase != StatusPhase::NetworkFailure
-                            && self.watch_error.is_none()
-                        {
-                            if ui
-                                .add_enabled(
-                                    !self.config_error
-                                        && self.child.is_none()
-                                        && self.paths.iter().all(|p| !p.trim().is_empty()),
-                                    egui::Button::new("再同期"),
-                                )
-                                .clicked()
-                            {
-                                run_refresh = true;
-                            }
                         }
                         if blocked.is_some() && ui.button("閉じる").clicked() {
                             close_blocked = true;
@@ -9684,13 +11925,6 @@ impl App {
                                 Err(e) => self.set_status_error(e),
                             }
                         }
-                        if ui.add_enabled(!self.status.is_empty() && idle, egui::Button::new("状態テキストをコピー"))
-                            .on_hover_text("共有前に個人情報が含まれないか確認してください。")
-                            .on_disabled_hover_text("コピーする状態メッセージがありません")
-                            .clicked()
-                        {
-                            ctx.copy_text(self.status.clone());
-                        }
                     });
                     if let Some(report) = self.check_setup_report.clone() {
                         ui.add_space(theme::SPACE_1);
@@ -9786,36 +12020,6 @@ impl App {
                             Err(e) => self.set_status_error(e),
                         }
                     }
-                    if ui.add_enabled(action_available, egui::Button::new("予約だけ保存"))
-                        .on_hover_text("続けて別のコーデを選ぶ場合に使います。")
-                        .on_disabled_hover_text(disabled_reason.as_deref().unwrap_or("保存条件を満たしていません"))
-                        .clicked()
-                    {
-                        match self.save_selection() {
-                            Ok((_, saved)) => self.set_status_idle(saved),
-                            Err(e) => self.set_status_error(e),
-                        }
-                    }
-                    let has_saved_work = self.cached_flags.upload_counts[0] > 0
-                        || self.cached_flags.upload_counts[1] > 0
-                        || self.cached_flags.upload_counts[2] > 0
-                        || self.cached_flags.active_attempt_exists;
-                    if ui.add_enabled(
-                        self.ready && idle && has_saved_work,
-                        egui::Button::new(resume_saved_label),
-                    )
-                    .on_hover_text("保存済みの未処理コーデを作成して4アングル試着とCAU設定を準備します（Unityは「Unity (CAU) を開く」から起動できます）。")
-                    .on_disabled_hover_text("実行待ち・確認待ちの保存済みコーデはありません。")
-                    .clicked()
-                    {
-                        self.center_tab = CenterTab::Gallery;
-                        let args = create_avatar_task_args(None);
-                        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-                        match self.start_task("create-avatar", &args_ref) {
-                            Ok(()) => self.set_status_running("保存済みコーデを作成中"),
-                            Err(e) => self.set_status_error(e),
-                        }
-                    }
                     ui.add_space(theme::SPACE_2);
                     if let Some(reason) = &disabled_reason {
                         ui.label(egui::RichText::new(reason).small().color(theme::MUTED_FOREGROUND));
@@ -9846,6 +12050,25 @@ impl App {
                     .show(ui, |ui| {
                     ui.set_max_width((panel_inner_w - 10.0).max(180.0));
                     ui.heading("コーデ構成");
+                    egui::CollapsingHeader::new("Face Emo 自動設定（実験的・任意）")
+                        .id_salt("face-emo-experimental-optional")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Face Emoの自動設定は実験的な任意機能です。使わなくても素体・衣装・試着・CAU準備・公式画面での送信は進められます。",
+                                )
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "既存のFace Emo設定は自動では変更しません。必要な場合だけ手動で設定してください。",
+                                )
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                            );
+                        });
                     let avatar_product = self
                         .avatar
                         .as_ref()
@@ -10430,24 +12653,6 @@ impl App {
                                     .id_salt("avatar-modifications")
                                     .default_open(false)
                                     .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    self.avatar.is_some() && !self.items.is_empty() && self.child.is_none(),
-                                                    egui::Button::new("現在の調整を組合せルールに保存"),
-                                                )
-                                                .on_hover_text("現在のアバター×衣装のON/OFF・体型・除去・足元設定を端末内に保存し、次回から追加費用なしで自動適用します。")
-                                                .on_disabled_hover_text("アバターと衣装を選び、他の処理が終わってから保存できます。")
-                                                .clicked()
-                                            {
-                                                match self.save_current_combination_rule() {
-                                                    Ok(_) => {
-                                                        let _ = self.refresh();
-                                                    }
-                                                    Err(e) => self.set_status_error(e),
-                                                }
-                                            }
-                                        });
                                         let base_pf = self.avatar.as_deref().and_then(|ak| self.selected_prefab_info(ak));
                                         let selected_item_pfs: Vec<(String, PrefabCandidate)> = self
                                             .items
@@ -10771,69 +12976,7 @@ impl App {
                                         ui.label("この方向の公開プロファイルは未確認");
                                     }
                                 }
-                                let booth_urls = mochifitter_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
-                                let priority_urls = mochifitter_priority_missing_free_urls(&self.catalog.mochifitter_free_targets);
-                                let priority_booth_urls = mochifitter_priority_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
-                                let owned_booth_urls = mochifitter_owned_missing_free_booth_urls(&self.catalog.mochifitter_free_targets);
-                                let priority_external_count = priority_urls.len().saturating_sub(priority_booth_urls.len());
                                 ui.add_space(theme::SPACE_1);
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.add_enabled(
-                                        !priority_urls.is_empty(),
-                                        egui::Button::new(format!("必要無料URL一括コピー ({}件)", priority_urls.len())),
-                                    )
-                                    .on_hover_text(format!(
-                                        "所持アバターおよび着せ替え候補に必要な未導入無料URLを重複除去してコピーします（BOOTH {}件 / 外部 {}件）。",
-                                        priority_booth_urls.len(),
-                                        priority_external_count
-                                    ))
-                                    .on_disabled_hover_text("所持アバター・着せ替え候補に必要な未導入無料プロファイルはありません。")
-                                    .clicked()
-                                    {
-                                        ui.ctx().copy_text(priority_urls.join("\n"));
-                                        self.set_status_idle(format!(
-                                            "必要な未導入無料MochiFitter URL {}件（BOOTH {}件 / 外部 {}件）をクリップボードへコピーしました。",
-                                            priority_urls.len(),
-                                            priority_booth_urls.len(),
-                                            priority_external_count
-                                        ));
-                                    }
-                                    if ui.add_enabled(
-                                        !owned_booth_urls.is_empty(),
-                                        egui::Button::new(format!("所持BOOTHをブラウザで開く ({}件)", owned_booth_urls.len())),
-                                    )
-                                    .on_hover_text("所持アバターの未導入無料BOOTHページを最大5件までブラウザで開きます。公式BOOTH Library Managerまたはブラウザで保存後、「再同期」してください。")
-                                    .on_disabled_hover_text("所持アバターに未導入の無料BOOTHプロファイルはありません。")
-                                    .clicked()
-                                    {
-                                        let open_count = owned_booth_urls.len().min(5);
-                                        for url in owned_booth_urls.iter().take(open_count) {
-                                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                                        }
-                                        self.set_status_idle(if owned_booth_urls.len() > open_count {
-                                            format!(
-                                                "所持アバターの未導入無料BOOTH {}件中 先頭{}件をブラウザで開きました（保存後「再同期」）。",
-                                                owned_booth_urls.len(),
-                                                open_count
-                                            )
-                                        } else {
-                                            format!(
-                                                "所持アバターの未導入無料BOOTH {}件をブラウザで開きました（保存後「再同期」）。",
-                                                open_count
-                                            )
-                                        });
-                                    }
-                                    if ui.add_enabled(
-                                        !booth_urls.is_empty(),
-                                        egui::Button::new(format!("未導入無料BOOTH URL一括コピー ({}件)", booth_urls.len())),
-                                    )
-                                    .on_disabled_hover_text("未導入の無料BOOTHプロファイルはありません。")
-                                    .clicked()
-                                    {
-                                        ui.ctx().copy_text(booth_urls.join("\n"));
-                                        self.set_status_idle(format!("未導入無料MochiFitter BOOTH URL {}件をクリップボードへコピーしました。", booth_urls.len()));
-                                    }
-                                });
                                 ui.hyperlink_to("公開プロファイル一覧", "https://github.com/eringiriri/mochifitter_list");
                             });
                     }
@@ -11241,7 +13384,6 @@ impl App {
                         if let Some(queue) = queue_opt {
                             let unfetched_total = queue.unfetched_registered.len();
                             let unfetched_3d = queue.summary.unfetched_registered_3d;
-                            let booth_urls = unfetched_registered_booth_urls(&queue);
                             ui.add_space(theme::SPACE_1);
                             ui.horizontal_wrapped(|ui| {
                                 let label = if unfetched_3d > 0 && unfetched_3d != unfetched_total {
@@ -11250,21 +13392,6 @@ impl App {
                                     format!("BLM登録済み未DL: {unfetched_total}件 / 予約: {}件", queue.reserved_downloads.len())
                                 };
                                 ui.label(egui::RichText::new(label).small().color(theme::MUTED_FOREGROUND));
-                                if ui
-                                    .add_enabled(
-                                        !booth_urls.is_empty(),
-                                        egui::Button::new(format!("未DL BOOTH URL一括コピー ({}件)", booth_urls.len())),
-                                    )
-                                    .on_hover_text("BOOTH Library Manager登録済みで未ダウンロード商品のBOOTH URLをクリップボードへコピーします。")
-                                    .on_disabled_hover_text("BOOTH Library Manager登録済みの未ダウンロード商品はありません。")
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(booth_urls.join("\n"));
-                                    self.set_status_idle(format!(
-                                        "BLM登録済み未DL BOOTH URL {}件をクリップボードへコピーしました。",
-                                        booth_urls.len()
-                                    ));
-                                }
                             });
                             if !queue.reserved_downloads.is_empty() {
                                 ui.add_space(theme::SPACE_1);
@@ -11655,11 +13782,8 @@ impl App {
                         let mut archive_stopped_requested = false;
                         let mut dismiss_requested = None;
                         let mut approve_visual_requested: Option<String> = None;
-                        let mut save_combo_rule_requested: Option<String> = None;
                         let mut adopt_default_expression_requested: Option<(String, String)> = None;
                         let mut rerun_selection_requested: Option<String> = None;
-                        let mut resume_unity_requested: Option<String> = None;
-                        let mut propose_edit_requested: Option<(String, String)> = None;
                         let mut load_request_row: Option<(Value, Option<String>)> = None;
                         let mut next_outfit_request: Option<Value> = None;
                         let mut open_review_requested = false;
@@ -11671,7 +13795,6 @@ impl App {
                         let mut comparison_zoom_close_requested = false;
                         let mut comparison_duplicate_requested: Option<String> = None;
                         let mut comparison_adopt_requested: Option<String> = None;
-                        let llm_ready = local_llm_configured();
 
                         // Item 188: persistent Unity (CAU) launch watch with elapsed time and safe recovery.
                         if let Some(watch) = self.review_watch.clone() {
@@ -12064,24 +14187,6 @@ impl App {
                                                             rerun_selection_requested = Some(id.to_owned());
                                                         }
                                                     }
-                                                    let can_resume_unity = row["can_resume_unity"].as_bool() == Some(true);
-                                                    if can_resume_unity {
-                                                        if ui.add_enabled(
-                                                            idle && has_catalog && sel_id.is_some() && found_req.is_some(),
-                                                            egui::Button::new("Unity Batchmodeのみ再開"),
-                                                        )
-                                                            .on_hover_text("インポート済み資産を再利用し、BOOTH資産の取り込みとDuckDB再取込をせずにUnity Batchmodeから再開します。")
-                                                            .on_disabled_hover_text("保存済みコーデの読込と他の処理の完了後に実行できます。")
-                                                            .clicked()
-                                                        {
-                                                            if let Some(id) = sel_id {
-                                                                resume_unity_requested = Some(id.to_owned());
-                                                            }
-                                                        }
-                                                    } else {
-                                                        ui.add_enabled(false, egui::Button::new("Unity Batchmodeのみ再開"))
-                                                            .on_disabled_hover_text("この予約はインポート完了前の停止、または生成結果があるため使えません。「この予約だけ再実行」または「このコーデで再編集」で取り込みからやり直してください。");
-                                                    }
                                                 }
                                                 if can_cancel {
                                                     if ui.add_enabled(idle, egui::Button::new("予約を取り消す")).clicked() {
@@ -12303,17 +14408,6 @@ self.status_detail.clear();
                                                 }
                                             }
                                         }
-                                        if found_req.is_some_and(request_has_saveable_combination_adjustments) {
-                                            if ui.add_enabled(idle, egui::Button::new("組合せルール保存"))
-                                                .on_hover_text("このコーデのON/OFF・シェイプキー調整を0トークン組合せルールとして保存します。")
-                                                .on_disabled_hover_text("他の処理が終わってから保存できます。")
-                                                .clicked()
-                                            {
-                                                if let Some(id) = sel_id {
-                                                    save_combo_rule_requested = Some(id.to_owned());
-                                                }
-                                            }
-                                        }
                                         if can_dismiss {
                                             if ui.add_enabled(idle, egui::Button::new("Upload対象から外す"))
                                                 .on_hover_text("生成済みアバターや履歴は残したままCAU対象から外します。")
@@ -12347,32 +14441,6 @@ self.status_detail.clear();
                                             }
                                         }
                                     });
-
-                                    let can_ai_edit = sel_id.is_some()
-                                        && found_req.is_some_and(|r| r["decision"].as_str() == Some("accepted"));
-                                    if can_ai_edit && llm_ready {
-                                        if let Some(id) = sel_id {
-                                            ui.add_space(theme::SPACE_1);
-                                            ui.horizontal_wrapped(|ui| {
-                                                let entry = self.ai_edit_inputs.entry(id.to_owned()).or_default();
-                                                accessible_singleline_text_edit_named(
-                                                    ui,
-                                                    entry,
-                                                    "AI微調整の指示",
-                                                    "AI微調整の指示: 例「目を少し丸くして」",
-                                                    240.0,
-                                                );
-                                                let has_text = !entry.trim().is_empty();
-                                                if ui.add_enabled(idle && has_text, egui::Button::new("AI微調整案を作成"))
-                                                    .on_hover_text("ローカルOpenAI互換APIでBlendShape・表示切替・単一マテリアル色の改変案を「おすすめコーデ」へ作成します（Unity起動・Uploadなし）。")
-                                                    .on_disabled_hover_text("改変指示を入力し、他の処理が終わってから実行してください。")
-                                                    .clicked()
-                                                {
-                                                    propose_edit_requested = Some((id.to_owned(), entry.trim().to_owned()));
-                                                }
-                                            });
-                                        }
-                                    }
 
                                     let checks_opt = row["visual_qa_checks"].as_array().filter(|a| !a.is_empty());
                                     let auto_adj_opt = row["auto_combination_adjustments"].as_array().filter(|a| !a.is_empty());
@@ -12917,12 +14985,6 @@ self.status_detail.clear();
                                 Err(e) => self.set_status_error(e),
                             }
                         }
-                        if let Some(id) = save_combo_rule_requested {
-                            match self.start_task("save-combination-rule", &["--", id.as_str()]) {
-                                Ok(()) => self.set_status_running("0トークン組合せルールを保存中…"),
-                                Err(e) => self.set_status_error(e),
-                            }
-                        }
                         if let Some((id, preset_id)) = adopt_default_expression_requested {
                             match self.adopt_default_expression(&id, &preset_id) {
                                 Ok(message) => self.set_status_idle(message),
@@ -12935,24 +14997,6 @@ self.status_detail.clear();
                             match self.start_task("create-avatar", &args_ref) {
                                 Ok(()) => self.set_status_running("選択したコーデを再実行中…"),
                                 Err(e) => self.set_status_error(e),
-                            }
-                        }
-                        if let Some(id) = resume_unity_requested {
-                            let args = create_avatar_unity_only_task_args(&id);
-                            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-                            match self.start_task("create-avatar", &args_ref) {
-                                Ok(()) => self.set_status_running("インポート済み資産を再利用してUnity Batchmodeを再開中…"),
-                                Err(e) => self.set_status_error(e),
-                            }
-                        }
-                        if let Some((id, instruction)) = propose_edit_requested {
-                            self.pending_ai_edit_clear = Some(id.clone());
-                            match self.start_task("propose-edit", &["--", id.as_str(), instruction.as_str()]) {
-                                Ok(()) => self.set_status_running("ローカルAI微調整案を作成中…"),
-                                Err(e) => {
-                                    self.pending_ai_edit_clear = None;
-                                    self.set_status_error(e);
-                                }
                             }
                         }
                         if let Some(req) = next_outfit_request {
@@ -14551,6 +16595,7 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.surface = AppSurface::Advanced;
         app.show_env_drawer = false;
         let clear = eframe::App::clear_color(&app, &ctx.style().visuals);
         assert_eq!(clear, theme::CANVAS.to_normalized_gamma_f32());
@@ -15318,6 +17363,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.surface = AppSurface::Advanced;
         app.ready = true;
         app.center_tab = CenterTab::Gallery;
         app.catalog.uploads = vec![
@@ -15424,6 +17470,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.surface = AppSurface::Advanced;
         app.ready = true;
         app.center_tab = CenterTab::Gallery;
         app.catalog.uploads = vec![json!({
@@ -16308,6 +18355,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.surface = AppSurface::Advanced;
         app.paths = [
             root.path().join("booth").to_string_lossy().into_owned(),
             ws_parent.to_string_lossy().into_owned(),
@@ -16667,6 +18715,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("config.json"), r#"{"paths": {}, "workspace": "KaihenFactory/default"}"#).unwrap();
         let mut app = App::new(root.path().to_path_buf(), ctx.clone());
+        app.surface = AppSurface::Advanced;
         app.show_env_drawer = false;
         app.ready = true;
 
@@ -16980,6 +19029,7 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(root.to_path_buf(), ctx);
+        app.surface = AppSurface::Advanced;
         app.paths = [
             "booth".to_owned(),
             ws_parent.to_string_lossy().into_owned(),
@@ -19831,5 +21881,619 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("偽の表情")), "fake preset row must be hidden: {labels:?}");
         assert_eq!(ux_clickable_count(&update, "この表情を既定にする"), 0);
         assert_eq!(ux_clickable_count(&update, "偽の表情"), 0);
+    }
+
+    // ---- Step B delegated main screen, 詳細・実験 isolation, and Item 304 regressions ----
+
+    fn step_b_main_app(root: &Path, ctx: egui::Context) -> App {
+        let mut app = ux_batch_app_with_ctx(root, ctx);
+        app.surface = AppSurface::Main;
+        app.show_env_drawer = false;
+        app.ready = true;
+        app
+    }
+
+    fn step_b_dict_row(
+        avatar_id: &str,
+        item_id: &str,
+        item_name: &str,
+        tier: &str,
+        match_route: &str,
+        confirmed: bool,
+        reason_code: Option<&str>,
+        reason_label_ja: Option<&str>,
+        booth_url: &str,
+    ) -> Value {
+        let adapt = match_route == "mochifitter";
+        let profile_cost_class = match tier {
+            "adapt_free" => json!("free"),
+            "adapt_paid" => json!("paid"),
+            _ => Value::Null,
+        };
+        json!({
+            "dict_version": "kaihen-compat-dict/v1",
+            "avatar_product_id": avatar_id,
+            "item_product_id": item_id,
+            "avatar_name": "Avatar A",
+            "item_name": item_name,
+            "compatibility_tier": tier,
+            "match_route": match_route,
+            "cost_class": match tier {
+                "ready_free" => json!("free"),
+                "ready_paid" => json!("paid"),
+                _ => Value::Null,
+            },
+            "profile_id": if adapt { json!("520->232") } else { Value::Null },
+            "source_character": if adapt { json!("shinano") } else { Value::Null },
+            "target_character": if adapt { json!("milltina") } else { Value::Null },
+            "profile_cost_class": profile_cost_class,
+            "booth_url_item": booth_url,
+            "booth_url_profile": Value::Null,
+            "is_confirmed": confirmed,
+            "reason_code": reason_code,
+            "reason_label_ja": reason_label_ja,
+            "source_refs": [],
+            "observed_at": "2026-10-31T00:00:00Z"
+        })
+    }
+
+    #[test]
+    fn step_b_main_first_run_has_single_primary_cta_and_no_developer_chrome() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        app.catalog.products.clear();
+        app.catalog.compatibility_dictionary.clear();
+        app.avatar = None;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "素体 › 衣装 › 確認・送信"));
+        assert!(labels.iter().any(|l| l == "詳細・実験"));
+        assert!(labels.iter().any(|l| l == "再同期"));
+        assert_eq!(ux_clickable_count(&update, "再同期"), 1, "main header must have one 再同期: {labels:?}");
+        assert!(
+            labels.iter().any(|l| l == "まず着る素体を1回だけ登録します。次回からは選ぶだけです。"),
+            "first-run explanation missing: {labels:?}"
+        );
+        assert_eq!(
+            ux_clickable_count(&update, "素体を登録する"),
+            1,
+            "first-run empty state must expose exactly one primary CTA: {labels:?}"
+        );
+        assert!(!labels.iter().any(|l| l.starts_with("STEP 3")), "first-run empty state must hide Step 3: {labels:?}");
+        for absent in [
+            "試着ギャラリー 0",
+            "CAU準備完了 0",
+            "要確認 0",
+            "環境・詳細 ▾",
+            "Vaultを開く",
+            "Face Emo 自動設定（実験的・任意）",
+            "比較スタジオ",
+            "試着トレイ",
+        ] {
+            assert!(!labels.iter().any(|l| l == absent), "developer/feature chrome leaked into main: {absent:?} {labels:?}");
+        }
+        let register_id = ux_find_clickable(&update, "素体を登録する");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, register_id, None);
+        assert_eq!(app.surface, AppSurface::Advanced);
+        assert!(app.show_env_drawer);
+        assert!(app.status.contains("BOOTH Library Manager"));
+    }
+
+    #[test]
+    fn step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar.default_avatar_prefab.as_ref().unwrap()),
+        );
+        let mut items = Vec::new();
+        for (idx, (key, name, id)) in [
+            ("local:item1", "無料ワンピース", "2001"),
+            ("local:item2", "有料ドレス", "2002"),
+            ("local:item3", "無料変換服", "2003"),
+            ("local:item4", "有料変換服", "2004"),
+            ("local:item5", "非対応服", "2005"),
+            ("local:item6", "未確認服", "2006"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if idx == 0 {
+                items.push(ux_batch_prefab_product(
+                    key, name, "clothing", id, &"2".repeat(32),
+                    "item/pkg.unitypackage", &"c".repeat(64), 0,
+                ));
+            } else {
+                items.push(sample_product(key, name, "clothing", Some(id), vec!["1001"]));
+            }
+        }
+        app.catalog.products = std::iter::once(avatar).chain(items).collect();
+        app.avatar = Some("local:av".into());
+        app.catalog.combinations = vec![ux_batch_combo_row(
+            "local:av", "local:item1", "confirmed", "native", false, true,
+        )];
+        app.catalog.compatibility_dictionary = vec![
+            step_b_dict_row("1001", "2001", "無料ワンピース", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/2001"),
+            step_b_dict_row("1001", "2002", "有料ドレス", "ready_paid", "direct", true, None, None, "https://booth.pm/ja/items/2002"),
+            step_b_dict_row("1001", "2003", "無料変換服", "adapt_free", "mochifitter", true, None, None, "https://booth.pm/ja/items/2003"),
+            step_b_dict_row("1001", "2004", "有料変換服", "adapt_paid", "mochifitter", true, None, None, "https://booth.pm/ja/items/2004"),
+            step_b_dict_row("1001", "2005", "非対応服", "unsupported_with_reason", "unsupported", false, Some("not_supported"), Some("この素体には対応していないと公開情報で確認できました"), "https://booth.pm/ja/items/2005"),
+            step_b_dict_row("1001", "2006", "未確認服", "ready_free", "direct", false, Some("unknown_price"), Some("費用が公開情報で未確認のため停止しています"), "https://booth.pm/ja/items/2006"),
+            step_b_dict_row("1001", "2007", "未所持無料服", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/2007"),
+            step_b_dict_row("1001", "2008", "危険URL服", "ready_free", "direct", true, None, None, "https://evil.example/2008"),
+        ];
+        app.catalog.free_booth_candidates = vec![serde_json::from_value(json!({
+            "product_id": "2999",
+            "title": "公開候補服",
+            "selection_role": "clothing",
+            "booth_url": "https://booth.pm/ja/items/2999",
+            "matched_avatar_keys": ["local:av"]
+        })).unwrap()];
+        app.capture_tasks = true;
+
+        let rows = app.main_outfit_rows();
+        let by_id = |id: &str| rows.iter().find(|r| r.item_product_id == id).cloned().unwrap();
+        assert_eq!(by_id("2005").tier, None);
+        assert!(by_id("2005").reason.as_deref().unwrap().contains("対応していない"));
+        assert_eq!(by_id("2006").tier, None);
+        assert!(by_id("2006").reason.as_deref().unwrap().contains("費用が公開情報で未確認"));
+        assert_eq!(by_id("2007").tier, Some(MainTier::ReadyFree));
+        assert_eq!(by_id("2007").owner_product_key, None);
+        assert_eq!(by_id("2007").booth_url, "https://booth.pm/ja/items/2007");
+        assert_eq!(by_id("2008").booth_url, "");
+        let candidate = by_id("2999");
+        assert!(candidate.unowned_public_candidate);
+        assert_eq!(candidate.tier, None);
+        assert!(main_reason_label("unknown_compatibility").contains("未確認"));
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        for tier in ["通常無料", "通常有料", "MochiFitter無料対応", "MochiFitter有料対応"] {
+            assert!(labels.iter().any(|l| l == tier), "missing tier tab {tier}: {labels:?}");
+        }
+        assert!(labels.iter().any(|l| l == "無料ワンピース"));
+        assert!(ux_clickable_count(&update, "この服で着る") == 1, "owned confirmed card must expose one CTA: {labels:?}");
+        assert!(labels.iter().any(|l| l == "未所持の公開候補（対応は未確認）"));
+        assert!(labels.iter().any(|l| l == "公開候補服"));
+        assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
+        assert!(labels.iter().any(|l| l == "非対応服"));
+        assert!(labels.iter().any(|l| l == "未確認服"));
+        assert!(labels.iter().any(|l| l == "理由を見る"));
+        assert!(
+            labels.iter().any(|l| l.contains("購入ページのURLを確認できないため停止しています。")),
+            "unsafe unowned URL must fail closed: {labels:?}"
+        );
+        assert!(ux_clickable_count(&update, "BOOTHで購入") >= 1);
+
+        // Within-tier search filters only the selected tier.
+        app.main_tier = MainTier::ReadyPaid;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let paid_labels = ux_tree_labels(&update);
+        assert!(paid_labels.iter().any(|l| l == "有料ドレス"));
+        assert!(!paid_labels.iter().any(|l| l == "無料ワンピース"));
+        app.main_tier = MainTier::ReadyFree;
+        app.main_search = "存在しない".into();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        assert!(ux_tree_labels(&update).iter().any(|l| l == "この区分に一致する衣装はありません。"));
+
+        // Owned confirmed CTA chooses the outfit and starts delegated preparation.
+        app.main_search.clear();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let wear_id = ux_find_clickable(&update, "この服で着る");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wear_id, None);
+        assert_eq!(app.avatar.as_deref(), Some("local:av"));
+        assert_eq!(app.captured_tasks.len(), 1, "expected create-avatar task: {:?}", app.captured_tasks);
+        assert_eq!(app.captured_tasks[0].0, "create-avatar");
+        assert!(!app.captured_tasks[0].1.iter().any(|a| a == "--unity-only" || a == "--review"));
+        let saved_id = app.captured_tasks[0]
+            .1
+            .windows(2)
+            .find(|w| w[0] == "--selection-id")
+            .map(|w| w[1].clone())
+            .expect("create-avatar must include --selection-id");
+        let saved: Value = serde_json::from_str(
+            &fs::read_to_string(
+                Path::new(&app.project_root())
+                    .join(".kaihenfactory/requests")
+                    .join(format!("{saved_id}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["avatar_product_key"], "local:av");
+        assert_eq!(saved["items"][0]["product_key"], "local:item1");
+        assert!(app.status.contains("無料ワンピース"));
+
+        // Dictionary fail-closed marker stops every tier/CTA and refuses direct selection.
+        let root_fc = tempfile::tempdir().unwrap();
+        let ctx_fc = egui::Context::default();
+        ctx_fc.enable_accesskit();
+        theme::apply(&ctx_fc);
+        let _ = install_japanese_font(&ctx_fc);
+        let mut fc = step_b_main_app(root_fc.path(), ctx_fc);
+        let av_fc = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let item_fc = ux_batch_prefab_product(
+            "local:item1", "無料ワンピース", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        fc.selections.insert("local:av".into(), SelectedPrefab::from(av_fc.default_avatar_prefab.as_ref().unwrap()));
+        fc.catalog.products = vec![av_fc, item_fc];
+        fc.avatar = Some("local:av".into());
+        fc.catalog.compatibility_dictionary = vec![step_b_dict_row(
+            "1001", "2001", "無料ワンピース", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/2001",
+        )];
+        fc.catalog.compatibility_dictionary_fail_closed = Some(json!({
+            "reason_code": "source_unavailable",
+            "reason_label_ja": "公開情報を取得できないため停止しています",
+            "errors": ["dictionary_error: checksum mismatch"],
+            "unknown_behavior": "explicit_stop"
+        }));
+        fc.capture_tasks = true;
+        let update_fc = ux_accesskit_run(&mut fc, Vec::new());
+        let labels_fc = ux_tree_labels(&update_fc);
+        assert!(labels_fc.iter().any(|l| l.contains("公開情報を取得できないため停止しています")));
+        assert!(!labels_fc.iter().any(|l| l == "通常無料"), "fail-closed must not show tier tabs: {labels_fc:?}");
+        assert_eq!(ux_clickable_count(&update_fc, "この服で着る"), 0);
+        assert!(fc.choose_main_outfit("local:item1").is_err());
+        assert!(fc.items.is_empty());
+        assert!(fc.captured_tasks.is_empty());
+    }
+
+    #[test]
+    fn step_b_main_step3_progress_plain_qa_official_upload_and_error_card() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app.selections.insert("local:av".into(), SelectedPrefab::from(avatar.default_avatar_prefab.as_ref().unwrap()));
+        app.catalog.products = vec![avatar];
+        app.avatar = Some("local:av".into());
+        app.capture_tasks = true;
+
+        let sid = "aaaaaaaa-1111-4111-8111-111111111111";
+        let mut row = item212_expression_row(sid);
+        row["can_approve_visual"] = json!(true);
+        row["visual_qa_status"] = json!("review_required");
+        row["visual_approved"] = json!(false);
+        row["visual_qa_checks"] = json!([{
+            "severity": "warning",
+            "summary": "[rule] 衣装の裾が地面に少しめり込んでいます [auto] MaterialColor Shader Prop (_Color)"
+        }]);
+        row["combination_rule_hits"] = json!(["[rule] 保存則を適用"]);
+        row["auto_combination_adjustments"] = json!(["[auto] 自動調整"]);
+        app.catalog.uploads = vec![row];
+        app.refresh_cached_flags();
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        for expected in ["正面", "斜め", "背面", "足元", "表情", "視覚QAの要約", "外観OK（CAU準備完了へ）"] {
+            assert!(labels.iter().any(|l| l == expected), "missing Step 3 preview/CTA {expected:?}: {labels:?}");
+        }
+        assert!(
+            labels.iter().any(|l| l.contains("注意:") && l.contains("衣装の裾")),
+            "plain Japanese QA severity + guidance must be default-open: {labels:?}"
+        );
+        assert!(labels.iter().any(|l| l.contains("保存済みの調整: 保存則を適用")), "plain rule line missing: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("自動調整: 自動調整")), "plain auto line missing: {labels:?}");
+        assert!(labels.iter().any(|l| l == "要対応"), "Visual QA warning must show 要対応: {labels:?}");
+        for raw in ["[rule]", "[auto]", "[{sev}]", "MaterialColor", "Shader Prop (_Color)", "Blueprint ID:", "Missing outfit list"] {
+            assert!(
+                !labels.iter().any(|l| l.contains(raw)),
+                "raw developer token {raw:?} leaked to main: {labels:?}"
+            );
+        }
+        let approve_id = ux_find_clickable(&update, "外観OK（CAU準備完了へ）");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, approve_id, None);
+        assert_eq!(app.captured_tasks.len(), 1);
+        assert_eq!(app.captured_tasks[0].0, "approve-avatar-visual");
+        assert_eq!(app.captured_tasks[0].1, vec!["--".to_owned(), sid.to_owned()]);
+
+        // Official upload framing keeps Item 201 explicit confirmation modal before opening review.
+        let mut ready_row = item212_expression_row(sid);
+        ready_row["state"] = json!("cau_registered");
+        ready_row["display_status_label"] = json!("CAU準備完了");
+        ready_row["can_approve_visual"] = json!(false);
+        ready_row["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
+        ready_row["output_prefab_guid"] = json!("c".repeat(32));
+        app.catalog.uploads = vec![ready_row];
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "送信は取り消せません。新規は非公開で保存されます。"));
+        assert!(labels.iter().any(|l| l == "送信結果を再照合"));
+        let send_id = ux_find_clickable(&update, "VRChat公式画面で送信開始");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
+        assert!(app.review_confirm_open);
+        assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let confirm_id = ux_find_clickable(&update, "この1件を確認してUnity (CAU) を開く");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, confirm_id, None);
+        assert_eq!(app.captured_tasks.last().unwrap().0, "open-review");
+        assert_eq!(
+            app.captured_tasks.last().unwrap().1,
+            vec!["--".to_owned(), "--selection-id".to_owned(), sid.to_owned()]
+        );
+
+        // Inline failure card: plain cause + resume condition + single primary CTA, raw tokens/logs kept out of main.
+        app.catalog.uploads = vec![json!({
+            "selection_id": "bbbbbbbb-1111-4111-8111-111111111111",
+            "avatar_name": "bbbbbbbb-1111-4111-8111-111111111111",
+            "display_name": "bbbbbbbb-1111-4111-8111-111111111111",
+            "state": "stopped",
+            "display_status_label": "作成停止",
+            "platform": "windows",
+            "visibility": "private",
+            "stop_reason": "[rule] MaterialColor Missing outfit list Shader Prop (_Color) avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa 衣装を読み込めませんでした。",
+            "resume_condition": "[auto] 衣装を選び直してから再診断してください。",
+            "can_approve_visual": false,
+            "has_complete_previews": false,
+            "preview_status": "missing"
+        })];
+        app.refresh_cached_flags();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "要対応"));
+        assert!(labels.iter().any(|l| l.contains("再開条件:")));
+        assert!(labels.iter().any(|l| l == "再診断して修復"));
+        for raw in ["[rule]", "[auto]", "MaterialColor", "Shader Prop (_Color)", "Missing outfit list", "avtr_", "bbbbbbbb-1111"] {
+            assert!(
+                !labels.iter().any(|l| l.contains(raw)),
+                "raw internal token/log {raw:?} leaked into main failure card: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_b_main_reedit_banner_replace_save_and_cancel_preserve_history() {
+        let root = tempfile::tempdir().unwrap();
+        let ws_parent = root.path().join("ws");
+        let proj = ws_parent.join("KaihenFactory/default");
+        fs::create_dir_all(proj.join(".kaihenfactory/requests")).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        app.paths = ["booth".to_owned(), ws_parent.to_string_lossy().into_owned()];
+        let av = sample_product("local:b1", "Avatar A", "avatar", Some("1001"), vec![]);
+        let cloth = sample_product("local:b2", "Outfit B", "clothing", Some("2001"), vec!["1001"]);
+        app.catalog.products = vec![av, cloth];
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let old_req = json!({
+            "selection_id": old_id,
+            "avatar_product_key": "local:b1",
+            "avatar_prefab_guid": "b".repeat(32),
+            "avatar_package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:b2",
+                "prefab_guid": "b".repeat(32),
+                "package": {"source": "b1/test.unitypackage", "sha256": "a".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "avatar_name": "Saved Outfit",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native",
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        });
+        let old_path = proj.join(".kaihenfactory/requests").join(format!("{old_id}.json"));
+        fs::write(&old_path, serde_json::to_string_pretty(&old_req).unwrap()).unwrap();
+        let old_bytes = fs::read(&old_path).unwrap();
+        app.catalog.requests = vec![old_req.clone()];
+        app.capture_tasks = true;
+
+        app.restore_selection_for_reedit(&old_req, Some("stopped")).unwrap();
+        assert_eq!(app.surface, AppSurface::Main);
+        assert_eq!(app.main_focus, Some(MainFocus::ReeditBanner));
+        assert_eq!(app.superseding_selection_id.as_deref(), Some(old_id));
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(
+            labels.iter().any(|l| l == "前回のコーデ「Outfit B」を置き換えて保存します。"),
+            "re-edit banner must name the replaced outfit: {labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "置換保存"));
+        assert!(labels.iter().any(|l| l == "キャンセル"));
+
+        // Cancel exits re-edit without writing or altering the prior saved request.
+        let cancel_id = ux_find_clickable(&update, "キャンセル");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, cancel_id, None);
+        assert_eq!(app.surface, AppSurface::Main);
+        assert_eq!(app.superseding_selection_id, None);
+        assert!(app.items.is_empty());
+        assert_eq!(app.avatar.as_deref(), Some("local:b1"));
+        assert_eq!(app.catalog.requests.len(), 1);
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        assert!(app.status.contains("再編集をキャンセルしました"));
+        assert!(app.status.contains("Outfit B"));
+        assert!(app.captured_tasks.is_empty());
+
+        // Replace save writes supersedes_selection_id and starts delegated preparation.
+        app.restore_selection_for_reedit(&old_req, Some("stopped")).unwrap();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let save_id = ux_find_clickable(&update, "置換保存");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, save_id, None);
+        assert_eq!(app.captured_tasks.len(), 1);
+        assert_eq!(app.captured_tasks[0].0, "create-avatar");
+        let new_id = app.captured_tasks[0]
+            .1
+            .windows(2)
+            .find(|w| w[0] == "--selection-id")
+            .map(|w| w[1].clone())
+            .expect("create-avatar must include --selection-id");
+        let saved: Value = serde_json::from_str(
+            &fs::read_to_string(proj.join(".kaihenfactory/requests").join(format!("{new_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["supersedes_selection_id"].as_str(), Some(old_id));
+        assert_eq!(app.superseding_selection_id, None);
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+    }
+
+    #[test]
+    fn step_b_main_unmet_checklist_lists_all_conditions_with_direct_actions() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        app.ready = false;
+        app.platforms = [false, false, false];
+        let av = sample_product("local:av", "Avatar A", "avatar", Some("1001"), vec![]);
+        let item = sample_product("local:item", "Dress B", "clothing", Some("2001"), vec!["1001"]);
+        app.catalog.products = vec![av, item];
+        app.avatar = Some("local:av".into());
+        app.items = vec!["local:item".into()];
+        app.update_target = Some("99999999-9999-4999-8999-999999999999".into());
+        app.item_fits.insert(
+            "local:item".into(),
+            ItemFitDraft { fit_mode: FitMode::MochiFitter, ..Default::default() },
+        );
+        let kinds: Vec<MainUnmetKind> = app.unmet_conditions().into_iter().map(|u| u.kind).collect();
+        for expected in [
+            MainUnmetKind::NotReady,
+            MainUnmetKind::AvatarPrefab,
+            MainUnmetKind::ItemPrefab,
+            MainUnmetKind::PlatformNone,
+            MainUnmetKind::UpdateTarget,
+            MainUnmetKind::ConversionChars,
+        ] {
+            assert!(kinds.contains(&expected), "unmet conditions must include {expected:?}: {kinds:?}");
+        }
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        for message in [
+            "商品一覧をまだ読み込めていません。",
+            "選んだ素体のPrefabを1つ選んでください。",
+            "衣装「Dress B」のPrefabを選んでください。",
+            "対応機種を1つ以上選んでください。",
+            "更新先のVRChatアバターを確認し直してください。",
+            "衣装「Dress B」の変換元・変換先を指定してください。",
+            "Prefab調整を開く（詳細・実験）",
+            "詳細・実験で対応機種を選ぶ",
+            "詳細・実験で更新先を確認する",
+            "変換設定を開く（詳細・実験）",
+        ] {
+            assert!(
+                labels.iter().any(|l| l.contains(message)),
+                "missing unmet checklist item/action {message:?}: {labels:?}"
+            );
+        }
+        let jump_id = ux_find_clickable(&update, "詳細・実験で対応機種を選ぶ");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, jump_id, None);
+        assert_eq!(app.surface, AppSurface::Advanced);
+        assert!(app.status.contains("詳細オプション"));
+
+        let mut prefab_jump = step_b_main_app(root.path(), egui::Context::default());
+        prefab_jump.apply_main_unmet_action(MainUnmetKind::ItemPrefab);
+        assert_eq!(prefab_jump.surface, AppSurface::Advanced);
+        assert_eq!(prefab_jump.center_tab, CenterTab::Prefabs);
+        prefab_jump.apply_main_unmet_action(MainUnmetKind::Config);
+        assert!(prefab_jump.show_env_drawer);
+        prefab_jump.surface = AppSurface::Main;
+        prefab_jump.apply_main_unmet_action(MainUnmetKind::SelectAvatar);
+        assert_eq!(prefab_jump.main_focus, Some(MainFocus::Step1));
+    }
+
+    #[test]
+    fn step_b_advanced_isolation_face_emo_optional_deletions_and_main_text_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        let av = sample_product("local:av", "Avatar A", "avatar", Some("1001"), vec![]);
+        let item = sample_product("local:item", "Dress B", "clothing", Some("2001"), vec!["1001"]);
+        app.catalog.products = vec![av, item];
+        app.avatar = Some("local:av".into());
+        app.selections.insert("local:av".into(), SelectedPrefab { guid: "b".repeat(32), package: None });
+        app.items = vec!["local:item".into()];
+        app.selections.insert("local:item".into(), SelectedPrefab { guid: "b".repeat(32), package: None });
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "この区分内を検索"));
+        let _ = ux_find_text_input(&update, "この区分内を検索");
+        for (_, node) in &update.nodes {
+            if node.role() == egui::accesskit::Role::TextInput {
+                let label = node.label().unwrap_or("");
+                assert!(
+                    !label.trim().is_empty() && label.trim() != "入力欄",
+                    "main text input must have an explicit AccessKit label: {label:?}"
+                );
+            }
+        }
+        for advanced_only in [
+            "環境・詳細 ▾",
+            "Face Emo 自動設定（実験的・任意）",
+            "試着トレイ",
+            "比較スタジオ",
+            "ダウンロード予約するBOOTH商品URL",
+            "適用方式・詳細",
+        ] {
+            assert!(
+                !labels.iter().any(|l| l == advanced_only),
+                "advanced-only control leaked into main: {advanced_only:?} {labels:?}"
+            );
+        }
+
+        app.surface = AppSurface::Advanced;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let labels = ux_tree_labels(&update);
+        assert!(labels.iter().any(|l| l == "← メインに戻る"));
+        assert!(labels.iter().any(|l| l == "詳細・実験"));
+        assert!(labels.iter().any(|l| l == "Face Emo 自動設定（実験的・任意）"));
+        assert!(
+            labels.iter().any(|l| l.contains("実験的な任意機能です")),
+            "Face Emo optional explanation missing in 詳細・実験: {labels:?}"
+        );
+        for deleted in [
+            "状態テキストをコピー",
+            "予約だけ保存",
+            "Unity Batchmodeのみ再開",
+            "必要無料URL一括コピー",
+            "所持BOOTHをブラウザで開く",
+            "未導入無料BOOTH URL一括コピー",
+            "未DL BOOTH URL一括コピー",
+            "現在の調整を組合せルールに保存",
+            "組合せルール保存",
+            "AI微調整案を作成",
+            "AI微調整の指示",
+        ] {
+            assert!(
+                !labels.iter().any(|l| l.contains(deleted)),
+                "deleted advanced control still present {deleted:?}: {labels:?}"
+            );
+        }
+        let back_id = ux_find_clickable(&update, "← メインに戻る");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, back_id, None);
+        assert_eq!(app.surface, AppSurface::Main);
     }
 }
