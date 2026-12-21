@@ -921,6 +921,212 @@ namespace KaihenFactory {
             return info;
         }
 
+        sealed class SourceFxGestureInfo {
+            public int TransitionCount;
+            public List<string> Controllers = new List<string>();
+        }
+
+        static bool IsVrcAvatarDescriptorDoc(UnityProject project, Doc doc) {
+            if (doc == null || doc.Stripped) return false;
+            if (doc.TypeName != "MonoBehaviour" && doc.ClassId != 114) return false;
+            var scriptRef = ParseRef(FieldScalar(doc.Lines, "m_Script", 2));
+            if (scriptRef != null && string.Equals(scriptRef.Guid, VrcAvatarDescriptorGuid, StringComparison.OrdinalIgnoreCase))
+                return true;
+            var script = project.ScriptName(doc).ToLowerInvariant();
+            return script == "vrcsdk3a.dll" || script == "vrcavatardescriptor.cs";
+        }
+
+        static List<KeyValuePair<string, Doc>> FindVrcAvatarDescriptorDocs(
+            UnityProject project, string avatarRel, List<KeyValuePair<string, Doc>> graph,
+            Dictionary<string, Ref> fieldOverrides) {
+            var output = new List<KeyValuePair<string, Doc>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Add(string path, Doc doc) {
+                if (doc == null) return;
+                var key = (path ?? "") + "#" + doc.FileId;
+                if (!seen.Add(key)) return;
+                output.Add(new KeyValuePair<string, Doc>(path ?? "", doc));
+            }
+            foreach (var pair in graph)
+                if (IsVrcAvatarDescriptorDoc(project, pair.Value)) Add(pair.Key, pair.Value);
+            if (output.Count > 0) return output;
+            foreach (var pair in ComponentDocs(project, graph, "RestorationCheckpoint.cs")) {
+                var reference = ComponentFieldRef(fieldOverrides, pair.Key, pair.Value, "TargetAvatar");
+                if (reference == null || string.IsNullOrEmpty(reference.FileId) || reference.FileId == "0") continue;
+                if (!string.IsNullOrEmpty(reference.Guid)) {
+                    var resolvedPath = project.ResolveGuid(reference.Guid);
+                    if (string.IsNullOrEmpty(resolvedPath) || !project.Exists(resolvedPath)) continue;
+                    if (resolvedPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)) {
+                        foreach (var chainPath in project.PrefabSourceChain(resolvedPath).Item1) {
+                            var docs = project.DocsById(chainPath);
+                            if (docs.TryGetValue(reference.FileId, out var found)) Add(chainPath, found);
+                        }
+                    } else {
+                        var docs = project.DocsById(resolvedPath);
+                        if (docs.TryGetValue(reference.FileId, out var found)) Add(resolvedPath, found);
+                    }
+                    continue;
+                }
+                var resolved = ResolvePrefabFileId(project, avatarRel, pair.Key, reference.FileId, graph);
+                if (resolved.Doc != null) Add(resolved.Prefab ?? avatarRel, resolved.Doc);
+            }
+            return output;
+        }
+
+        static bool IsUnityTruthy(string value) {
+            var v = ParseScalar(value ?? "").Trim().ToLowerInvariant();
+            if (v == "1" || v == "true") return true;
+            if (v == "0" || v == "false" || v.Length == 0) return false;
+            int n;
+            return int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n != 0;
+        }
+
+        static bool HasSourceFxGestureEqualsCondition(Doc transition) {
+            foreach (var item in ParseListField(transition.Lines, "m_Conditions", 2)) {
+                if (!(item is List<string> lines)) continue;
+                var modeText = (ItemField(lines, "m_ConditionMode", 4) ?? "").Trim();
+                int mode;
+                if (!int.TryParse(modeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out mode) || mode != 6)
+                    continue;
+                var eventName = (ItemField(lines, "m_ConditionEvent", 4) ?? "").Trim();
+                if (eventName != "GestureLeft" && eventName != "GestureRight") continue;
+                var thresholdText = (ItemField(lines, "m_EventTreshold", 4) ??
+                                     ItemField(lines, "m_EventThreshold", 4) ?? "").Trim();
+                double threshold;
+                if (!double.TryParse(thresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out threshold))
+                    continue;
+                if (double.IsNaN(threshold) || double.IsInfinity(threshold)) continue;
+                if (threshold < 0.0 || threshold > 7.0) continue;
+                if (Math.Abs(threshold - Math.Round(threshold)) > 0.0001) continue;
+                return true;
+            }
+            return false;
+        }
+
+        static bool ClipDocHasNonVisemeFaceCurve(Doc clipDoc, HashSet<string> visemeNames) {
+            if (clipDoc == null) return false;
+            foreach (var key in new[] { "m_EditorCurves", "m_FloatCurves" }) {
+                foreach (var item in ParseListField(clipDoc.Lines, key, 2)) {
+                    if (!(item is List<string> lines)) continue;
+                    var attribute = (ItemField(lines, "attribute", 4) ?? "").Trim();
+                    if (!attribute.StartsWith("blendShape.", StringComparison.Ordinal)) continue;
+                    var shape = attribute.Substring("blendShape.".Length).Trim();
+                    if (shape.Length == 0) continue;
+                    if (shape.StartsWith("vrc.v_", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (visemeNames != null && visemeNames.Contains(shape)) continue;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static bool AnimationAssetHasNonVisemeFaceCurve(
+            UnityProject project, string assetPath, HashSet<string> visemeNames) {
+            foreach (var doc in project.Docs(assetPath)) {
+                if (doc.ClassId == 74 || doc.TypeName == "AnimationClip") {
+                    if (ClipDocHasNonVisemeFaceCurve(doc, visemeNames)) return true;
+                }
+            }
+            return false;
+        }
+
+        static bool MotionRefHasNonVisemeFaceCurve(
+            UnityProject project, Dictionary<string, Doc> controllerDocsById, Ref motionRef,
+            HashSet<string> visemeNames, HashSet<string> visitedMotionRefs, int depth = 0) {
+            if (motionRef == null || depth > 16) return false;
+            var key = (motionRef.Guid ?? "") + "|" + (motionRef.FileId ?? "");
+            if (!visitedMotionRefs.Add(key)) return false;
+            if (!string.IsNullOrEmpty(motionRef.Guid)) {
+                var assetPath = project.ResolveGuid(motionRef.Guid);
+                if (string.IsNullOrEmpty(assetPath) || !project.Exists(assetPath)) return false;
+                if (assetPath.EndsWith(".anim", StringComparison.OrdinalIgnoreCase))
+                    return AnimationAssetHasNonVisemeFaceCurve(project, assetPath, visemeNames);
+                return false;
+            }
+            if (string.IsNullOrEmpty(motionRef.FileId) || motionRef.FileId == "0") return false;
+            Doc motionDoc;
+            if (controllerDocsById == null || !controllerDocsById.TryGetValue(motionRef.FileId, out motionDoc))
+                return false;
+            if (motionDoc.ClassId == 206 || motionDoc.TypeName == "BlendTree") {
+                var childMotions = new List<Ref>();
+                foreach (var child in ParseListField(motionDoc.Lines, "m_Childs", 2)) {
+                    if (!(child is List<string> childLines)) continue;
+                    var childRef = ParseRef(ItemField(childLines, "m_Motion", 4));
+                    if (childRef != null) childMotions.Add(childRef);
+                }
+                if (childMotions.Count == 0) return false;
+                var picked = new List<Ref> { childMotions[0] };
+                if (childMotions.Count > 1) picked.Add(childMotions[childMotions.Count - 1]);
+                foreach (var childRef in picked) {
+                    if (MotionRefHasNonVisemeFaceCurve(
+                            project, controllerDocsById, childRef, visemeNames, visitedMotionRefs, depth + 1))
+                        return true;
+                }
+                return false;
+            }
+            if (motionDoc.ClassId == 74 || motionDoc.TypeName == "AnimationClip")
+                return ClipDocHasNonVisemeFaceCurve(motionDoc, visemeNames);
+            return false;
+        }
+
+        // Item 300: precheck-side detection of source FX face-motion gesture
+        // transitions. It intentionally reads Unity YAML without UnityEngine so
+        // Neutral-only output can be rejected before upload when source gestures
+        // should have been imported by Face Emo 1.7.0.
+        static SourceFxGestureInfo ParseSourceFaceMotionGestureTransitions(
+            UnityProject project, string avatarRel, List<KeyValuePair<string, Doc>> graph,
+            Dictionary<string, Ref> fieldOverrides) {
+            var info = new SourceFxGestureInfo();
+            var descriptors = FindVrcAvatarDescriptorDocs(project, avatarRel, graph, fieldOverrides);
+            if (descriptors.Count == 0) return info;
+            var visemeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var controllerPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in descriptors) {
+                var doc = pair.Value;
+                foreach (var item in ParseListField(doc.Lines, "VisemeBlendShapes", 2)) {
+                    var name = item as string;
+                    if (!string.IsNullOrWhiteSpace(name)) visemeNames.Add(name.Trim());
+                }
+                foreach (var item in ParseListField(doc.Lines, "baseAnimationLayers", 2)) {
+                    if (!(item is List<string> lines)) continue;
+                    var typeText = (ItemField(lines, "type", 4) ?? "").Trim();
+                    int layerType;
+                    if (!int.TryParse(typeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out layerType) ||
+                        layerType != 5) continue;
+                    var controllerRef = ParseRef(ItemField(lines, "animatorController", 4));
+                    if (controllerRef == null || string.IsNullOrEmpty(controllerRef.Guid)) continue;
+                    var controllerPath = project.ResolveGuid(controllerRef.Guid);
+                    if (string.IsNullOrEmpty(controllerPath) ||
+                        !controllerPath.EndsWith(".controller", StringComparison.OrdinalIgnoreCase) ||
+                        !project.Exists(controllerPath)) continue;
+                    controllerPaths.Add(controllerPath);
+                }
+            }
+            foreach (var controllerPath in controllerPaths.OrderBy(p => p, StringComparer.Ordinal)) {
+                info.Controllers.Add(controllerPath);
+                var docs = project.Docs(controllerPath);
+                var byId = new Dictionary<string, Doc>();
+                foreach (var d in docs) if (!byId.ContainsKey(d.FileId)) byId[d.FileId] = d;
+                foreach (var transition in docs) {
+                    if (transition.ClassId != 1101 && transition.ClassId != 1109 &&
+                        transition.TypeName != "AnimatorStateTransition" && transition.TypeName != "AnimatorTransition")
+                        continue;
+                    if (IsUnityTruthy(FieldScalar(transition.Lines, "m_Mute", 2))) continue;
+                    var dstRef = ParseRef(FieldScalar(transition.Lines, "m_DstState", 2));
+                    if (dstRef == null || string.IsNullOrEmpty(dstRef.FileId) || dstRef.FileId == "0") continue;
+                    Doc stateDoc;
+                    if (!byId.TryGetValue(dstRef.FileId, out stateDoc)) continue;
+                    if (stateDoc.ClassId != 1102 && stateDoc.TypeName != "AnimatorState") continue;
+                    if (!HasSourceFxGestureEqualsCondition(transition)) continue;
+                    var motionRef = ParseRef(FieldScalar(stateDoc.Lines, "m_Motion", 2));
+                    if (!MotionRefHasNonVisemeFaceCurve(
+                            project, byId, motionRef, visemeNames, new HashSet<string>())) continue;
+                    info.TransitionCount++;
+                }
+            }
+            return info;
+        }
+
         static string ResolveExplicitRootGameObjectId(UnityProject project, string relPath) {
             if (string.IsNullOrEmpty(relPath) || !project.Exists(relPath)) return "";
             var docs = project.Docs(relPath);
@@ -1217,6 +1423,8 @@ namespace KaihenFactory {
 
             var avatarGraph = PrefabGraph(project, avatarRel);
             var fieldOverrides = BuildPrefabFieldOverrides(project, avatarGraph);
+            var sourceFxGestures = ParseSourceFaceMotionGestureTransitions(
+                project, avatarRel, avatarGraph, fieldOverrides);
             var launchers = ComponentDocs(project, avatarGraph, "FaceEmoLauncherComponent.cs");
             if (launchers.Count == 0) {
                 report.Fail("faceemo.launcher", "FaceEmoLauncherComponent not found in avatar prefab graph", avatarRel, "m_Script");
@@ -1327,6 +1535,22 @@ namespace KaihenFactory {
 
                 var regModes = FlattenModes(registeredInfo).Where(m => string.IsNullOrEmpty(m.Missing)).ToList();
                 var unregModes = FlattenModes(unregisteredInfo).Where(m => string.IsNullOrEmpty(m.Missing)).ToList();
+                if (sourceFxGestures.TransitionCount > 0 && regModes.Count > 0) {
+                    var animatedModes = regModes.Where(m => m.HasAnimation).ToList();
+                    if (animatedModes.Count > 0) {
+                        report.Passed("menu.expression.source_fx_imported",
+                            "source FX has " + sourceFxGestures.TransitionCount +
+                            " face-motion gesture transition(s); Registered contains " + animatedModes.Count +
+                            " animated expression mode(s)",
+                            projectAssetRel, "SerializableMode.ChangeDefaultFace");
+                    } else if (regModes.Any(m => m.ChangeDefaultFace)) {
+                        report.Fail("menu.expression.source_fx_imported",
+                            "source FX has " + sourceFxGestures.TransitionCount +
+                            " face-motion gesture transition(s), but Registered contains only default-face Neutral mode(s) " +
+                            "with no imported animation; Face Emo 1.7.0 importer must preserve source gesture expressions",
+                            projectAssetRel, "SerializableMode.ChangeDefaultFace");
+                    }
+                }
                 if (options.DistinguishDefaultShell && regNonempty) {
                     foreach (var m in regModes.Where(m => !m.HasAnimation)) {
                         if (m.ChangeDefaultFace)
@@ -1933,6 +2157,7 @@ namespace KaihenFactory {
                 else if (check == "fx.layers") message = "生成FXコントローラーにレイヤーがありません";
                 else message = "生成FXコントローラーの参照または内容が不正です";
             } else if (check == "menu.registered.nonempty") message = "Face Emoの登録済み表情 (Registered) が空です";
+            else if (check == "menu.expression.source_fx_imported") message = "元FXのジェスチャー表情がFace Emoに取り込まれていません（Neutralのみの自動初期化では元の表情がDEFAULT FACEに上書きされます）";
             else if (check == "menu.expression.registered") message = "登録した表情がFace EmoのRegisteredに正しく登録されていません（Unregisteredのみ、またはアニメーション未設定）";
             else if (check == "menu.parameters.defined") message = "生成ExMenuのパラメータがFXコントローラー/MA Parametersに定義されていません";
             else if (check.StartsWith("menu.", StringComparison.Ordinal)) message = "Face Emoのメニュー構造 (SerializableMenu) が不正です";

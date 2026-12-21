@@ -302,6 +302,30 @@ class ExpressionPresetCSharpTests(unittest.TestCase):
             )
             self.assertIn("KAIHEN_EXPRESSION_PRESET_OK", result.stdout)
 
+    def test_item300_faceemo_branch_animations_become_expression_preset_candidates(self):
+        batch = BATCH.read_text(encoding="utf-8")
+        has_fn = batch[batch.index("static bool HasFaceEmoBranchAnimation("):]
+        has_fn = has_fn[:has_fn.index("static void AddFaceEmoBranchExpressionCandidates(")]
+        for field in ("BaseAnimation", "LeftHandAnimation", "RightHandAnimation", "BothHandsAnimation"):
+            self.assertIn(field, has_fn)
+        add_fn = batch[batch.index("static void AddFaceEmoBranchExpressionCandidates("):]
+        add_fn = add_fn[:add_fn.index("static List<ExpressionPresetCandidate> BuildFaceEmoExpressionCandidates(")]
+        self.assertIn('id = modeId + "_branch_" + (branchIndex + 1),', add_fn)
+        self.assertIn("change_default_face = false,", add_fn)
+        self.assertIn('new[] { "Base", "Left", "Right", "Both" }', add_fn)
+        self.assertIn("display = modeDisplay + \" \" + (branchIndex + 1);", add_fn)
+        self.assertIn("ResolveFaceEmoExpressionClip", add_fn)
+        self.assertIn("TryExtractFaceEmoClipBindings", add_fn)
+        build_fn = batch[batch.index("static List<ExpressionPresetCandidate> BuildFaceEmoExpressionCandidates("):]
+        build_fn = build_fn[:build_fn.index("static bool TryResolveExpressionTarget(")]
+        self.assertIn("var hasBranchAnimationRefs = !mode.ChangeDefaultFace && mode.Branches != null &&", build_fn)
+        self.assertIn("HasFaceEmoBranchAnimation(b)", build_fn)
+        branch_call = build_fn.index("AddFaceEmoBranchExpressionCandidates(modeId, branchModeDisplay, mode, candidates);")
+        branch_continue = build_fn.index("continue;", branch_call)
+        mode_fallback = build_fn.index("var clip = mode.Animation != null")
+        self.assertLess(branch_call, branch_continue)
+        self.assertLess(branch_continue, mode_fallback)
+
     def test_batch_integration_keeps_expression_capture_out_of_4_angle_qa_and_output_assets(self):
         batch = BATCH.read_text(encoding="utf-8")
         helper_source = HELPER.read_text(encoding="utf-8")

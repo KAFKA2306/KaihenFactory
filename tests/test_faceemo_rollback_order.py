@@ -131,6 +131,44 @@ class AssetRollbackOrderTests(unittest.TestCase):
             ],
         )
 
+    def test_imported_faceemo_assets_are_rolled_back_after_dependents_in_child_before_parent_order(self):
+        imported_parent = "Assets/Suzuryg/FaceEmo/Imported"
+        imported_dir = "Assets/Suzuryg/FaceEmo/Imported/20261221_120000"
+        generated_dir = "Assets/Suzuryg/FaceEmo/Generated/20261221_120000"
+        prefab_folder = "Assets/Suzuryg/FaceEmo/Prefabs/RuruneLike_abcdef0123456789"
+        project_folder = "Assets/KaihenFactory/FaceEmo/22222222-2222-2222-2222-222222222222"
+        output = "Assets/KaihenFactory/Prefabs/22222222-2222-2222-2222-222222222222.prefab"
+        # EnsureFaceEmoSetup records the imported parent/child before generation,
+        # moves the project folder after the generated prefab folder, and Batch
+        # records the saved Variant last.
+        created_assets = [
+            imported_parent,
+            imported_dir,
+            generated_dir,
+            prefab_folder,
+            project_folder,
+            output,
+        ]
+        order = self.order(*created_assets)
+        self.assertEqual(
+            order,
+            [output, project_folder, prefab_folder, generated_dir, imported_dir, imported_parent],
+        )
+        self.assertLess(order.index(imported_dir), order.index(imported_parent))
+
+        batch = BATCH.read_text(encoding="utf-8")
+        import_fn = batch[batch.index("static FaceEmoImportOutcome ImportFaceEmoSourceFx"):]
+        import_fn = import_fn[:import_fn.index("static FaceEmoSetupResult EnsureFaceEmoSetup")]
+        parent_add = import_fn.index("createdAssets.Add(importedParent);")
+        child_add = import_fn.index("createdAssets.Add(importedDir);")
+        ctor = import_fn.index("importerConstructor.Invoke(")
+        self.assertLess(parent_add, child_add)
+        self.assertLess(child_add, ctor)
+        self.assertIn("WaitForUniqueFaceEmoImportedSlot", import_fn)
+        self.assertIn("PruneMissingImportedTracking", import_fn)
+        self.assertIn("createdAssets.Remove(tracked);", import_fn)
+        self.assertNotIn("createdAssets.Add(importedDir);", batch[:batch.index("static FaceEmoImportOutcome ImportFaceEmoSourceFx")])
+
     def test_batch_uses_dependency_safe_rollback_for_both_cleanup_paths(self):
         batch = BATCH.read_text(encoding="utf-8")
         helper = SOURCE.read_text(encoding="utf-8")
