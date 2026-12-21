@@ -829,7 +829,7 @@
     {
       "id": "cost_and_tier_clarity",
       "status": "verified",
-      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-search.png, step-2-unconfirmed-reason.png。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。"
+      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-four-tiers.png, step-2-search.png, step-2-unconfirmed-reason.png（step-2-four-tiers.png は Step C の旧撮影から Step D 修正後ビルド＋同一隔離 fixture の再撮影に差し替え）。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。"
     },
     {
       "id": "item_300_item304_trust_foundation",
