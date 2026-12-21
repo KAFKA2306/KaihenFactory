@@ -251,6 +251,22 @@ select selection_id, platform, avatar_name,
             then 'Upload対象から除外済みです（生成アバターと履歴は保持されています）。'
         else ''
     end as action_hint,
+    case
+        when state = 'cau_registered' then 'cau_registered'
+        when state in ('upload_confirmed_cau', 'upload_confirmed_manual') then 'upload_confirmed'
+        when state = 'upload_review_required' and has_complete_previews and not historical_upload
+            then 'review_ready_approve'
+        when state = 'upload_review_required' and historical_upload then 'review_historical_unity'
+        when state = 'upload_review_required' then 'review_incomplete_reedit'
+        when state = 'pending' then 'pending_run_saved'
+        when state = 'compatibility_unconfirmed' then 'compat_unconfirmed_reedit'
+        when state = 'stopped' and not coalesce(registered, false)
+             and stopped_stage in ('Unity Batchmode', '生成結果の確定')
+            then 'stopped_resume_unity'
+        when state = 'stopped' then 'stopped_resume_saved'
+        when state = 'dismissed' then 'dismissed'
+        else 'none'
+    end as action_guidance_code,
     scale_compensation, sdk_autofix_applied, validation_warnings,
     case when state = 'dismissed' then null
          when registered and prefab_missing
@@ -270,5 +286,20 @@ select selection_id, platform, avatar_name,
             then concat_ws(' / ', coalesce(nullif(symptom, ''), visual_qa_summary), '再開条件: ' || trim(resume_condition))
          when decision = 'accepted' and not coalesce(registered, false) then coalesce(nullif(symptom, ''), visual_qa_summary)
     end as stop_reason,
+    case when state = 'dismissed' then null
+         when registered and prefab_missing then 'stopped_prefab_missing'
+         when registered and cau_missing then 'stopped_cau_missing'
+         when state = 'upload_review_required' and registered and historical_upload
+            then 'stopped_historical_changed'
+         when state = 'upload_review_required' and registered and visual_qa_status = 'review_required'
+            then 'stopped_visual_qa_review'
+         when state = 'upload_review_required' and registered then 'stopped_visual_unverified'
+         when state = 'compatibility_unconfirmed' then 'stopped_compat_unconfirmed'
+         when state = 'stopped' and not coalesce(registered, false)
+              and nullif(trim(resume_condition), '') is not null
+              and trim(resume_condition) is distinct from nullif(trim(symptom), '')
+            then 'stopped_with_resume_condition'
+         when decision = 'accepted' and not coalesce(registered, false) then 'stopped_from_symptom'
+    end as stop_guidance_code,
     confirmed_blueprint as blueprint_id
 from classified

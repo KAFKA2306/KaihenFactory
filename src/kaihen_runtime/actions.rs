@@ -1923,6 +1923,80 @@ pub fn approve_visual_review(
     Ok((id, guid, event_id))
 }
 
+pub fn record_wear_confirmation(
+    unity: &Path,
+    selection_id: &str,
+) -> Result<(String, String, Option<String>), String> {
+    let id = validate_uuid_str(selection_id)?;
+    let requests = safe_rel(unity, ".kaihenfactory/requests")?;
+    let rows = history_rows(&requests, false)?;
+    let originals: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r.get("selection_id").and_then(Value::as_str) == Some(id.as_str()))
+        .collect();
+    if originals.len() != 1
+        || originals[0].get("decision").and_then(Value::as_str) != Some("accepted")
+    {
+        return Err("採用済みのコーデを選んでください".into());
+    }
+    let superseded = rows.iter().any(|r| {
+        r.get("supersedes_selection_id").and_then(Value::as_str) == Some(id.as_str())
+            && matches!(
+                r.get("decision").and_then(Value::as_str),
+                Some("accepted" | "cancelled" | "dismissed")
+            )
+    });
+    if superseded {
+        return Err("このコーデは置換・取消・除外済みです。再同期して選び直してください".into());
+    }
+    let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json"))?;
+    if !result_path.is_file() {
+        return Err("このコーデの生成結果が見つかりません。".into());
+    }
+    let result = read_json(&result_path)?;
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
+    if !matches!(state, "upload_confirmed_cau" | "upload_confirmed_manual") {
+        return Err(
+            "VRChatへの送信確認が記録されたコーデだけ着用確認を記録できます。".into(),
+        );
+    }
+    let request_hash_value = request_hash(originals[0])?;
+    let avatar_key = originals[0]
+        .get("avatar_product_key")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let events_dir = safe_rel(unity, ".kaihenfactory/events")?;
+    for ev in history_rows(&events_dir, false)? {
+        if ev.get("event_type").and_then(Value::as_str) == Some("wear_confirmation")
+            && ev.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
+            && ev.get("request_hash").and_then(Value::as_str)
+                == Some(request_hash_value.as_str())
+        {
+            let ev_id = ev
+                .get("event_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            return Ok((id, ev_id, avatar_key));
+        }
+    }
+    let event_id = Uuid::new_v4().to_string();
+    let ev_payload = json!({
+        "schema_version": 1,
+        "event_id": event_id,
+        "event_type": "wear_confirmation",
+        "selection_id": id,
+        "request_hash": request_hash_value,
+        "avatar_product_key": avatar_key,
+        "stage": "着用確認",
+        "source": "gui_wear_confirmation",
+        "occurred_at": now_utc_iso(),
+    });
+    save_json(&safe_rel(&events_dir, &(event_id.clone() + ".json"))?, &ev_payload)?;
+    println!("done: wear confirmation {}", request_display_name(originals[0], None));
+    Ok((id, event_id, avatar_key))
+}
+
 pub fn save_combination_rule(
     unity: &Path,
     data: &Path,
@@ -7329,5 +7403,119 @@ mod proposal_actionable_tests {
         assert!(!proposal_actionable_now(false, true, false));
         assert!(proposal_conversion_prepared(true, true));
         assert!(!proposal_conversion_prepared(false, true));
+    }
+}
+
+#[cfg(test)]
+mod wear_confirmation_tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, String) {
+        let root = tempdir().unwrap();
+        let unity = root.path().join("unity");
+        fs::create_dir_all(unity.join(".kaihenfactory/requests")).unwrap();
+        fs::create_dir_all(unity.join(".kaihenfactory/results")).unwrap();
+        let sid = "aaaaaaaa-1111-4111-8111-333333333333".to_owned();
+        let req = json!({
+            "selection_id": sid,
+            "decision": "accepted",
+            "origin": "manual",
+            "avatar_product_key": "local:av",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "av/pkg.unitypackage", "sha256": "a".repeat(64)},
+            "avatar_name": "Look One",
+            "avatar_display_name": "Look One",
+            "items": [{"product_key": "local:item", "display_name": "Dress B"}],
+            "platforms": ["windows"],
+            "visibility": "private",
+        });
+        fs::write(
+            unity.join(".kaihenfactory/requests").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&req).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            unity.join(".kaihenfactory/results").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&json!({
+                "selection_id": sid,
+                "state": "upload_confirmed_cau"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (root, unity, sid)
+    }
+
+    fn event_files(unity: &Path) -> Vec<PathBuf> {
+        let dir = unity.join(".kaihenfactory/events");
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect()
+    }
+
+    #[test]
+    fn record_wear_confirmation_logs_event_idempotently_and_fails_closed() {
+        let (_root, unity, sid) = fixture();
+        let (id, event_id, avatar) = record_wear_confirmation(&unity, &sid).expect("wear confirmation");
+        assert_eq!(id, sid);
+        assert_eq!(avatar.as_deref(), Some("local:av"));
+        assert_eq!(event_id.len(), 36);
+        let files = event_files(&unity);
+        assert_eq!(files.len(), 1);
+        let ev: Value = serde_json::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
+        assert_eq!(ev["event_type"], "wear_confirmation");
+        assert_eq!(ev["stage"], "着用確認");
+        assert_eq!(ev["source"], "gui_wear_confirmation");
+        assert_eq!(ev["selection_id"], sid);
+        assert_eq!(ev["avatar_product_key"], "local:av");
+        assert_eq!(ev["request_hash"].as_str().map(str::len), Some(64));
+        assert!(ev["occurred_at"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Repeating the same confirmation is idempotent per selection + request hash.
+        let (_, event_id_2, _) = record_wear_confirmation(&unity, &sid).unwrap();
+        assert_eq!(event_id_2, event_id);
+        assert_eq!(event_files(&unity).len(), 1);
+
+        // Only upload-confirmed results can record wear confirmation.
+        let result_path = unity.join(".kaihenfactory/results").join(format!("{sid}.json"));
+        fs::write(&result_path, serde_json::to_string(&json!({"selection_id": sid, "state": "cau_registered"})).unwrap()).unwrap();
+        let err = record_wear_confirmation(&unity, &sid).unwrap_err();
+        assert!(err.contains("送信確認"), "{err}");
+        assert_eq!(event_files(&unity).len(), 1);
+
+        // Missing result fails closed.
+        fs::remove_file(&result_path).unwrap();
+        let err = record_wear_confirmation(&unity, &sid).unwrap_err();
+        assert!(err.contains("生成結果"), "{err}");
+
+        // Superseded selections fail closed.
+        let (root2, unity2, sid2) = fixture();
+        let result2 = unity2.join(".kaihenfactory/results").join(format!("{sid2}.json"));
+        fs::write(&result2, serde_json::to_string(&json!({"selection_id": sid2, "state": "upload_confirmed_manual"})).unwrap()).unwrap();
+        let superseding = "bbbbbbbb-2222-4222-8222-444444444444";
+        fs::write(
+            unity2.join(".kaihenfactory/requests").join(format!("{superseding}.json")),
+            serde_json::to_string(&json!({
+                "selection_id": superseding,
+                "decision": "accepted",
+                "supersedes_selection_id": sid2,
+                "avatar_product_key": "local:av",
+                "avatar_name": "Look Two",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = record_wear_confirmation(&unity2, &sid2).unwrap_err();
+        assert!(err.contains("置換"), "{err}");
+        assert!(event_files(&unity2).is_empty());
+        drop(root2);
     }
 }
