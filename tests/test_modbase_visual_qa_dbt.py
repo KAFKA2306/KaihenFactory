@@ -921,7 +921,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             compile_dbt.compute_dbt_source_sha256(ROOT / "dbt"),
             "dbt/compiled/pipeline.json is stale relative to dbt/ sources; run mise run compile-dbt",
         )
-        self.assertEqual(len(compiled.get("models") or []), 17)
+        self.assertEqual(len(compiled.get("models") or []), 20)
 
     def test_rust_duckdb_pipeline_is_strictly_equivalent_to_python_dbt(self):
         try:
@@ -1255,7 +1255,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     rs_snap = json.loads(dump_proc.stdout)
 
                     self.assertEqual(set(rs_snap.keys()), set(py_snap.keys()))
-                    self.assertEqual(len(rs_snap), 17)
+                    self.assertEqual(len(rs_snap), 20)
                     for tbl in sorted(py_snap):
                         self.assertEqual(rs_snap[tbl]["table_type"], py_snap[tbl]["table_type"], f"{tbl} table_type")
                         self.assertEqual(rs_snap[tbl]["columns"], py_snap[tbl]["columns"], f"{tbl} schema")
