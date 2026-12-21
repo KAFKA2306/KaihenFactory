@@ -172,6 +172,26 @@ class UxDocsRegressionTests(unittest.TestCase):
         for name in actual:
             self.assertGreater((screenshot_dir / name).stat().st_size, 10_000, name)
 
+    def test_four_tiers_screenshot_is_current_stepd_evidence(self):
+        blueprint = read("docs/ux/ux-blueprint.md")
+        guarantee = read("docs/feature-guarantee.md")
+        manifest = json.loads((UX / "ux-journey-kaihenfactory.json").read_text(encoding="utf-8"))
+
+        self.assertIn("screenshots/step-2-four-tiers.png", blueprint)
+        self.assertIn("step-2-four-tiers.png", guarantee)
+        self.assertNotIn("4 区分一覧（Step C 撮影）", blueprint)
+        self.assertIn("Step D 修正後ビルドで再撮影", blueprint)
+
+        checks = {c["id"]: c for c in manifest["validation_checks"]}
+        self.assertIn("step-2-four-tiers.png", checks["cost_and_tier_clarity"]["evidence"])
+
+        png = (UX / "screenshots" / "step-2-four-tiers.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        width = int.from_bytes(png[16:20], "big")
+        height = int.from_bytes(png[20:24], "big")
+        self.assertGreaterEqual(width, 1600)
+        self.assertGreaterEqual(height, 900)
+
     def test_new_evidence_has_no_private_local_paths(self):
         for rel in (
             "docs/feature-guarantee.md",

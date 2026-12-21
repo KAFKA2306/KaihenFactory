@@ -59,7 +59,7 @@
 - MochiFitter 有料対応: [screenshots/step-2-adapt-paid.png](screenshots/step-2-adapt-paid.png)
 - 未確認・非対応の停止と「理由を見る」: [screenshots/step-2-unconfirmed-reason.png](screenshots/step-2-unconfirmed-reason.png)
 - 区分内検索（「サマー」入力）: [screenshots/step-2-search.png](screenshots/step-2-search.png)
-- 4 区分一覧（Step C 撮影）: [screenshots/step-2-four-tiers.png](screenshots/step-2-four-tiers.png)
+- 4 区分一覧（Step D 修正後ビルドで再撮影。4 区分タブ、所持済み通常無料「無料・今すぐ」／未所持通常無料「無料・BOOTHで入手」）: [screenshots/step-2-four-tiers.png](screenshots/step-2-four-tiers.png)
 
 ### Step 3・境界・完了
 
@@ -99,7 +99,7 @@ Item 304 の 10 件は、主経路・初見の分かりやすさ・失敗回復�
 | 実測 | 操作・結果 | 証跡 |
 | --- | --- | --- |
 | 初回保存先選択（`measure_happy_phase1`） | 6 クリック＋パス入力 2 回で BOOTH フォルダ・作業フォルダを設定。起動→初回画面 5.88 秒、BOOTH フォルダ選択（ネイティブダイアログ待ち含む）41.32 秒、作業フォルダ選択→同期完了 5.93 秒、起動→同期完了合計 90.87 秒。設定ファイルへの保存を確認 | [first-run.png](screenshots/first-run.png)、`docs/feature-guarantee.md` |
-| 主画面 Step 1〜Step 2（`measure_happy_full`） | 素体カードから「この素体で着る」1 クリックで Step 2 へ遷移（検出まで 5.75 秒）。4 区分を順に切替（6.47 / 5.85 / 6.09 / 5.68 秒）。所持済み無料「無料・今すぐ」、未所持無料「無料・BOOTHで入手」、未所持有料「有料・BOOTHで購入」、MochiFitter 無料/有料プロファイル注記を確認 | [step-1-avatar.png](screenshots/step-1-avatar.png)、[step-2-ready-free.png](screenshots/step-2-ready-free.png)、[step-2-ready-paid.png](screenshots/step-2-ready-paid.png)、[step-2-adapt-free.png](screenshots/step-2-adapt-free.png)、[step-2-adapt-paid.png](screenshots/step-2-adapt-paid.png)、[step-2-unconfirmed-reason.png](screenshots/step-2-unconfirmed-reason.png) |
+| 主画面 Step 1〜Step 2（`measure_happy_full`） | 素体カードから「この素体で着る」1 クリックで Step 2 へ遷移（検出まで 5.75 秒）。4 区分を順に切替（6.47 / 5.85 / 6.09 / 5.68 秒）。所持済み無料「無料・今すぐ」、未所持無料「無料・BOOTHで入手」、未所持有料「有料・BOOTHで購入」、MochiFitter 無料/有料プロファイル注記を確認 | [step-1-avatar.png](screenshots/step-1-avatar.png)、[step-2-ready-free.png](screenshots/step-2-ready-free.png)、[step-2-ready-paid.png](screenshots/step-2-ready-paid.png)、[step-2-adapt-free.png](screenshots/step-2-adapt-free.png)、[step-2-adapt-paid.png](screenshots/step-2-adapt-paid.png)、[step-2-four-tiers.png](screenshots/step-2-four-tiers.png)、[step-2-unconfirmed-reason.png](screenshots/step-2-unconfirmed-reason.png) |
 | 区分内検索（`measure_search`） | 通常無料タブの検索欄へ「サマー」を設定（5.69 秒）し、一致カード「無料サマーワンピース」が表示されることを確認。未所持候補・対応未確認停止の共通セクションは区分タブ外に残ることを確認（空結果文言は未実測） | [step-2-search.png](screenshots/step-2-search.png) |
 | Step 3 確認・境界・着用（`measure_happy_full`） | 合成プレビューで「外観要確認」、日本語 QA 要約、表情プレビューなし理由、主 CTA「外観OK（CAU準備完了へ）」を確認。`cau_registered` fixture で「CAU準備完了」「送信は取り消せません。新規は非公開で保存されます。」「VRChat公式画面で送信開始」を確認し、「VRChat送信対象の確認」モーダルを開いて「送信対象から外す」「この1件を確認して Unity (CAU) を開く」「キャンセル」を確認（Unity 起動は押していない）。`upload_confirmed_cau` fixture で「送信確認済み」「VRChatで実際に着用できたら記録」「同じ素体で次の服を着る」を確認 | [step-3-review.png](screenshots/step-3-review.png)、[step-3-boundary.png](screenshots/step-3-boundary.png)、[step-3-publish-confirm.png](screenshots/step-3-publish-confirm.png)、[step-3-wear-confirmed.png](screenshots/step-3-wear-confirmed.png) |
 | 失敗回復（`measure_failure`） | 合成孤立 `.meta`（`Assets/Outfit/old.prefab.meta`）で、起動→エラー検出 9.21 秒、孤立ファイルが残る状態の「再診断して修復」は 5.53 秒でブロック維持、削除後の「再診断して修復」は 8.49 秒で通常画面へ回復しエラーカードが消滅 | [failure-orphan-meta.png](screenshots/failure-orphan-meta.png)、[failure-orphan-recovered.png](screenshots/failure-orphan-recovered.png) |
@@ -107,7 +107,7 @@ Item 304 の 10 件は、主経路・初見の分かりやすさ・失敗回復�
 
 ### 4.1 初見観察で発見し修正した不具合
 
-未所持の通常無料カードが所持済みと同じ「無料・今すぐ」と表示され、未所持の通常有料カードの費用ラベルが所有状態を反映していませんでした。`MainTier::cost_label(is_owned)` を所有状態対応に修正し、未所持無料を「無料・BOOTHで入手」、未所持有料を「有料・BOOTHで購入」、所持済みを「無料・今すぐ」「有料・所持済み」に統一しました。回帰 assertion を追加し、修正後のビルドで Step D の 4 区分実測と画面証跡を再取得しています。
+未所持の通常無料カードが所持済みと同じ「無料・今すぐ」と表示され、未所持の通常有料カードの費用ラベルが所有状態を反映していませんでした。`MainTier::cost_label(is_owned)` を所有状態対応に修正し、未所持無料を「無料・BOOTHで入手」、未所持有料を「有料・BOOTHで購入」、所持済みを「無料・今すぐ」「有料・所持済み」に統一しました。回帰 assertion を追加し、修正後のビルドで Step D の 4 区分実測と画面証跡を再取得しています。また、Step C の旧撮影だった `docs/ux/screenshots/step-2-four-tiers.png` に修正前の「無料・今すぐ」が未所持カードに残っていたため、修正後ビルド＋同一隔離 fixture（`step2`）で 4 区分画面を再撮影して差し替えました（4 区分タブ、所持済み「無料・今すぐ」／未所持「無料・BOOTHで入手」を確認）。
 
 ## 5. 未解消の改善候補と人間ゲート
 
