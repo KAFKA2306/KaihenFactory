@@ -49,6 +49,218 @@ INTEGRATION = ["--validate-target-avatar-path", "--distinguish-default-shell"]
 CHILD_PREFAB = "Assets/Test/Item75Analog.prefab"
 CHILD_ARGS = ["--avatar-prefab", CHILD_PREFAB]
 
+SOURCE_FX_CONTROLLER = "Assets/Test/SourceFx.controller"
+SOURCE_FX_CONTROLLER_GUID = "c0ffee00000000000000000000000010"
+SOURCE_FX_ANIM = "Assets/Test/SourceFxMouthOpen.anim"
+SOURCE_FX_ANIM_GUID = "c0ffee00000000000000000000000011"
+SOURCE_FX_VISEME_ANIM = "Assets/Test/SourceFxViseme.anim"
+SOURCE_FX_VISEME_ANIM_GUID = "c0ffee00000000000000000000000012"
+
+
+def _source_fx_curve_item(shape: str, value: int) -> str:
+    return f"""  - curve:
+      serializedVersion: 2
+      m_Curve:
+      - serializedVersion: 3
+        time: 0
+        value: 0
+        inSlope: 0
+        outSlope: 0
+        tangentMode: 136
+        weightedMode: 0
+        inWeight: 0.33333334
+        outWeight: 0.33333334
+      - serializedVersion: 3
+        time: 0.1
+        value: {value}
+        inSlope: 0
+        outSlope: 0
+        tangentMode: 136
+        weightedMode: 0
+        inWeight: 0.33333334
+        outWeight: 0.33333334
+    attribute: blendShape.{shape}
+    path: Body
+    classID: 137
+    script: {{fileID: 0}}
+    flags: 0
+"""
+
+
+def _write_source_fx_anim(root: Path, rel: str, guid: str, curves: list[tuple[str, int]]) -> None:
+    items = "".join(_source_fx_curve_item(shape, value) for shape, value in curves)
+    text = (
+        "%YAML 1.1\n"
+        "%TAG !u! tag:unity3d.com,2011:\n"
+        "--- !u!74 &7400000\n"
+        "AnimationClip:\n"
+        "  m_ObjectHideFlags: 0\n"
+        f"  m_Name: {Path(rel).stem}\n"
+        "  serializedVersion: 7\n"
+        "  m_Legacy: 0\n"
+        "  m_Compressed: 0\n"
+        "  m_UseHighQualityCurve: 1\n"
+        "  m_RotationCurves: []\n"
+        "  m_CompressedRotationCurves: []\n"
+        "  m_EulerCurves: []\n"
+        "  m_PositionCurves: []\n"
+        "  m_ScaleCurves: []\n"
+        "  m_FloatCurves:\n" + items +
+        "  m_PPtrCurves: []\n"
+        "  m_EditorCurves: []\n"
+        "  m_SampleRate: 60\n"
+        "  m_WrapMode: 0\n"
+    )
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.with_suffix(".anim.meta").write_text(
+        "fileFormatVersion: 2\n"
+        f"guid: {guid}\n"
+        "NativeFormatImporter:\n"
+        "  externalObjects: {}\n"
+        "  mainObjectFileID: 7400000\n"
+        "  userData: \n"
+        "  assetBundleName: \n"
+        "  assetBundleVariant: \n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def _write_source_fx_controller(root: Path, anim_guid: str) -> None:
+    text = (
+        "%YAML 1.1\n"
+        "%TAG !u! tag:unity3d.com,2011:\n"
+        "--- !u!91 &9100000\n"
+        "AnimatorController:\n"
+        "  m_ObjectHideFlags: 0\n"
+        "  m_Name: SourceFx\n"
+        "  serializedVersion: 5\n"
+        "  m_AnimatorParameters: []\n"
+        "  m_AnimatorLayers:\n"
+        "  - serializedVersion: 5\n"
+        "    m_Name: Face\n"
+        "    m_StateMachine: {fileID: 1107000000000000001}\n"
+        "    m_Mask: {fileID: 0}\n"
+        "    m_Motions: []\n"
+        "    m_Behaviours: []\n"
+        "    m_BlendingMode: 0\n"
+        "    m_SyncedLayerIndex: -1\n"
+        "    m_DefaultWeight: 0\n"
+        "    m_IKPass: 0\n"
+        "    m_SyncedLayerAffectsTiming: 0\n"
+        "    m_Controller: {fileID: 9100000}\n"
+        "--- !u!1107 &1107000000000000001\n"
+        "AnimatorStateMachine:\n"
+        "  serializedVersion: 6\n"
+        "  m_ObjectHideFlags: 0\n"
+        "  m_Name: Face\n"
+        "  m_ChildStates: []\n"
+        "  m_ChildStateMachines: []\n"
+        "  m_AnyStateTransitions:\n"
+        "  - {fileID: 1101000000000000002}\n"
+        "  m_EntryTransitions: []\n"
+        "  m_StateMachineTransitions: {}\n"
+        "  m_StateMachineBehaviours: []\n"
+        "  m_AnyStatePosition: {x: 50, y: 20, z: 0}\n"
+        "  m_EntryPosition: {x: 50, y: 120, z: 0}\n"
+        "  m_ExitPosition: {x: 800, y: 120, z: 0}\n"
+        "  m_ParentStateMachinePosition: {x: 800, y: 20, z: 0}\n"
+        "  m_DefaultState: {fileID: 0}\n"
+        "--- !u!1101 &1101000000000000002\n"
+        "AnimatorStateTransition:\n"
+        "  m_ObjectHideFlags: 0\n"
+        "  m_Name: \n"
+        "  m_Conditions:\n"
+        "  - m_ConditionMode: 6\n"
+        "    m_ConditionEvent: GestureLeft\n"
+        "    m_EventTreshold: 1\n"
+        "  m_DstStateMachine: {fileID: 0}\n"
+        "  m_DstState: {fileID: 1102000000000000001}\n"
+        "  m_Solo: 0\n"
+        "  m_Mute: 0\n"
+        "  m_IsExit: 0\n"
+        "  serializedVersion: 3\n"
+        "  m_TransitionDuration: 0.1\n"
+        "  m_TransitionOffset: 0\n"
+        "  m_ExitTime: 0.75\n"
+        "  m_HasExitTime: 0\n"
+        "  m_HasFixedDuration: 1\n"
+        "  m_InterruptionSource: 0\n"
+        "  m_OrderedInterruption: 1\n"
+        "  m_CanTransitionToSelf: 1\n"
+        "--- !u!1102 &1102000000000000001\n"
+        "AnimatorState:\n"
+        "  serializedVersion: 6\n"
+        "  m_ObjectHideFlags: 0\n"
+        "  m_Name: MouthOpen\n"
+        "  m_Speed: 1\n"
+        "  m_CycleOffset: 0\n"
+        "  m_Transitions: []\n"
+        "  m_StateMachineBehaviours: []\n"
+        "  m_Position: {x: 50, y: 50, z: 0}\n"
+        "  m_IKOnFeet: 0\n"
+        "  m_WriteDefaultValues: 1\n"
+        "  m_Mirror: 0\n"
+        "  m_SpeedParameterActive: 0\n"
+        "  m_MirrorParameterActive: 0\n"
+        "  m_CycleOffsetParameterActive: 0\n"
+        "  m_TimeParameterActive: 0\n"
+        f"  m_Motion: {{fileID: 7400000, guid: {anim_guid}, type: 2}}\n"
+        "  m_Tag: \n"
+        "  m_SpeedParameter: \n"
+        "  m_MirrorParameter: \n"
+        "  m_CycleOffsetParameter: \n"
+        "  m_TimeParameter: \n"
+    )
+    path = root / SOURCE_FX_CONTROLLER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.with_suffix(".controller.meta").write_text(
+        "fileFormatVersion: 2\n"
+        f"guid: {SOURCE_FX_CONTROLLER_GUID}\n"
+        "NativeFormatImporter:\n"
+        "  externalObjects: {}\n"
+        "  mainObjectFileID: 9100000\n"
+        "  userData: \n"
+        "  assetBundleName: \n"
+        "  assetBundleVariant: \n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def _attach_source_fx(root: Path, visemes: list[str] | None = None) -> None:
+    layer = (
+        "  baseAnimationLayers: []\n"
+    )
+    replacement = (
+        "  baseAnimationLayers:\n"
+        "  - type: 5\n"
+        f"    animatorController: {{fileID: 9100000, guid: {SOURCE_FX_CONTROLLER_GUID}, type: 2}}\n"
+    )
+    _patch(root, "Assets/Test/AvatarSource.prefab", layer, replacement)
+    if visemes:
+        viseme_block = "  VisemeBlendShapes: []\n"
+        new_block = "  VisemeBlendShapes:\n" + "".join(f"  - {name}\n" for name in visemes)
+        _patch(root, "Assets/Test/AvatarSource.prefab", viseme_block, new_block)
+
+
+def _add_source_fx_gesture(root: Path) -> None:
+    _write_source_fx_anim(root, SOURCE_FX_ANIM, SOURCE_FX_ANIM_GUID,
+                          [("mouth_o_3", 100), ("Smile", 80)])
+    _write_source_fx_controller(root, SOURCE_FX_ANIM_GUID)
+    _attach_source_fx(root)
+
+
+def _add_source_fx_viseme_only(root: Path) -> None:
+    _write_source_fx_anim(root, SOURCE_FX_VISEME_ANIM, SOURCE_FX_VISEME_ANIM_GUID,
+                          [("vrc.v_aa", 100), ("Fcl_MTH_A", 90)])
+    _write_source_fx_controller(root, SOURCE_FX_VISEME_ANIM_GUID)
+    _attach_source_fx(root, visemes=["vrc.v_aa", "Fcl_MTH_A"])
+
+
 CHILD_PREFAB_TEXT = """%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
 --- !u!1001 &1000000000000000001
@@ -410,6 +622,10 @@ AnimatorStateTransition:
             raise AssertionError("fixture FX controller is missing m_AnimatorLayers")
         path.write_text(text.replace(marker, added + marker, 1), encoding="utf-8", newline="\n")
         mutate(root, "fx_undefined_condition_params")
+    elif name == "source_fx_gesture":
+        _add_source_fx_gesture(root)
+    elif name == "source_fx_viseme_only":
+        _add_source_fx_viseme_only(root)
     elif name == "auto_generated_neutral_only":
         _patch(
             root,
@@ -750,6 +966,59 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
         self.assertIn("default-face mode", output)
         self.assertIn("all 1 Registered mode display names appear in ExpressionsMenu controls", output)
 
+    def test_source_fx_gesture_blocks_neutral_only_and_passes_with_imported_animation(self):
+        project = self.make_case(
+            "source-fx-gesture-neutral-only",
+            ("source_fx_gesture", "auto_generated_neutral_only", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 1, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=1 -> FAIL", output)
+        self.assertEqual(fails, ["menu.expression.source_fx_imported"], output)
+        self.assertIn("source FX has 1 face-motion gesture transition(s)", output)
+        self.assertIn("Face Emo 1.7.0 importer must preserve source gesture expressions", output)
+        api = subprocess.run(
+            [str(self.harness), "--api", str(project), VARIANT, "", ""],
+            capture_output=True,
+            timeout=60,
+        )
+        payload = json.loads(api.stdout.decode("utf-8-sig"))
+        critical = [f for f in payload["findings"] if f["level"] == "FAIL"]
+        self.assertEqual([f["check"] for f in critical], ["menu.expression.source_fx_imported"])
+        self.assertIn("Neutralのみの自動初期化", critical[0]["guidance"])
+
+        project = self.make_case(
+            "source-fx-gesture-animated",
+            ("source_fx_gesture", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=19 WARN=2 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertIn("[PASS] menu.expression.source_fx_imported: source FX has 1 face-motion gesture transition(s); "
+                      "Registered contains 2 animated expression mode(s)", output)
+
+    def test_source_fx_viseme_only_curves_are_not_counted_as_face_gestures(self):
+        project = self.make_case(
+            "source-fx-viseme-only-neutral",
+            ("source_fx_viseme_only", "auto_generated_neutral_only", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=3 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertNotIn("menu.expression.source_fx_imported", output)
+
+        project = self.make_case(
+            "source-fx-viseme-only-baseline",
+            ("source_fx_viseme_only", "targetavatar_path_synced"),
+        )
+        code, summary, fails, output, stderr = self.run_cli(project, *INTEGRATION)
+        self.assertEqual(code, 0, output + stderr)
+        self.assertEqual(summary, "SUMMARY: PASS=18 WARN=2 FAIL=0 -> OK", output)
+        self.assertEqual(fails, [])
+        self.assertNotIn("menu.expression.source_fx_imported", output)
+
     def test_duplicate_launcher_blocks(self):
         self.assert_case("duplicate_launcher", [], 1,
                          "SUMMARY: PASS=16 WARN=2 FAIL=1 -> FAIL", ["faceemo.launcher.duplicate"])
@@ -992,6 +1261,52 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         self.assertLess(generate_idx, neutral_idx)
         self.assertLess(neutral_idx, fx_idx)
         self.assertLess(fx_idx, save_idx)
+
+    def test_item300_imports_source_fx_before_neutral_and_fails_closed(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
+        preserve_idx = batch.index("static FaceEmoSetupResult PreserveExistingFaceEmoSetup")
+        ensure_idx = batch.index("static FaceEmoSetupResult EnsureFaceEmoSetup")
+        preserve_end = batch.index("sealed class FaceEmoImportOutcome", preserve_idx)
+        preserve_block = batch[preserve_idx:preserve_end]
+        auto_block = batch[ensure_idx:]
+        self.assertNotIn("ImportFaceEmoSourceFx", preserve_block)
+        import_call = auto_block.index("ImportFaceEmoSourceFx(")
+        neutral_add = auto_block.index("var neutralModeId = menu.AddMode(")
+        self.assertLess(import_call, neutral_add)
+        import_fn = batch[batch.index("static FaceEmoImportOutcome ImportFaceEmoSourceFx"):ensure_idx]
+        optional_idx = import_fn.index("importOptionalClipsMethod.Invoke")
+        patterns_idx = import_fn.index("importExpressionPatternsMethod.Invoke")
+        self.assertLess(optional_idx, patterns_idx)
+        self.assertIn("forceBlinkDisableProperty.SetValue(importer, importedBlink != null", import_fn)
+        parent_track = import_fn.index("createdAssets.Add(importedParent)")
+        child_track = import_fn.index("createdAssets.Add(importedDir)")
+        ctor_idx = import_fn.index("importerConstructor.Invoke")
+        self.assertLess(parent_track, child_track)
+        self.assertLess(child_track, ctor_idx)
+        self.assertIn("PruneMissingImportedTracking", import_fn)
+        self.assertIn("ImportExpressionPatterns", import_fn)
+        self.assertIn("Face Emo 1.7.0", import_fn)
+        self.assertIn("sourceTransitionCount", import_fn)
+        self.assertIn("アニメーション付きブランチ", import_fn)
+        self.assertIn("DEFAULT FACE", import_fn)
+        self.assertIn("Neutralのみの自動初期化にはフォールバックしません", import_fn)
+        self.assertIn("warnings.AddRange(faceEmoSetup.Warnings);", batch)
+        self.assertIn("ImportedModeCount", batch)
+        self.assertIn("ImportedBranchCount", batch)
+        self.assertIn("SourceGestureTransitionCount", batch)
+        # Item 212 must use imported branch animations as real expression presets.
+        self.assertIn("HasFaceEmoBranchAnimation", batch)
+        self.assertIn("AddFaceEmoBranchExpressionCandidates", batch)
+        self.assertIn('"_branch_"', batch)
+        self.assertIn("mode.ChangeDefaultFace", batch)
+        # Precheck detects source FX gestures and rejects Neutral-only output.
+        self.assertIn('"menu.expression.source_fx_imported"', checker)
+        self.assertIn("ParseSourceFaceMotionGestureTransitions", checker)
+        self.assertIn("MotionRefHasNonVisemeFaceCurve", checker)
+        self.assertIn('"vrc.v_"', checker)
+        self.assertIn("VisemeBlendShapes", checker)
+        self.assertIn("Face Emo 1.7.0 importer must preserve source gesture expressions", checker)
 
     def test_python_and_rust_classify_faceemo_precheck_failure(self):
         checks = [{

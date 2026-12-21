@@ -1193,7 +1193,8 @@ namespace KaihenFactory {
             AssetDatabase.AddObjectToAsset(asset, container);
         }
 
-        static int EnsureFaceEmoGeneratedNeutralMenuRecursive(UnityEngine.Object menuObject, HashSet<int> visited) {
+        static int EnsureFaceEmoGeneratedNeutralMenuRecursive(
+            UnityEngine.Object menuObject, HashSet<int> visited, bool insideNeutralFolder = false) {
             if (menuObject == null) return 0;
             if (!visited.Add(menuObject.GetInstanceID())) return 0;
             var serialized = new SerializedObject(menuObject);
@@ -1201,17 +1202,18 @@ namespace KaihenFactory {
             if (controls == null || !controls.isArray) return 0;
             var matched = 0;
             var changed = false;
-            var subMenus = new List<UnityEngine.Object>();
+            var subMenus = new List<KeyValuePair<UnityEngine.Object, bool>>();
             for (var i = 0; i < controls.arraySize; i++) {
                 var control = controls.GetArrayElementAtIndex(i);
                 var parameter = control.FindPropertyRelative("parameter");
                 var parameterNameProperty = parameter == null ? null : parameter.FindPropertyRelative("name");
                 var parameterName = parameterNameProperty == null ? null : parameterNameProperty.stringValue;
                 var value = control.FindPropertyRelative("value");
+                var nameProperty = control.FindPropertyRelative("name");
+                var controlName = nameProperty == null ? "" : (nameProperty.stringValue ?? "");
                 if (string.Equals(parameterName, "SYNC_EM_EMOTE", StringComparison.Ordinal) &&
-                    value != null && Mathf.Approximately(value.floatValue, 0f)) {
+                    value != null && (insideNeutralFolder || Mathf.Approximately(value.floatValue, 0f))) {
                     matched++;
-                    var nameProperty = control.FindPropertyRelative("name");
                     if (nameProperty == null)
                         throw new InvalidOperationException("FaceEmo generated Neutral menu control has no name field");
                     if (!string.Equals(nameProperty.stringValue, FaceEmoNeutralModeDisplayName, StringComparison.Ordinal)) {
@@ -1221,22 +1223,24 @@ namespace KaihenFactory {
                 }
                 var subMenu = control.FindPropertyRelative("subMenu");
                 if (subMenu != null && subMenu.objectReferenceValue != null)
-                    subMenus.Add(subMenu.objectReferenceValue);
+                    subMenus.Add(new KeyValuePair<UnityEngine.Object, bool>(
+                        subMenu.objectReferenceValue,
+                        insideNeutralFolder || string.Equals(controlName, FaceEmoNeutralModeDisplayName, StringComparison.Ordinal)));
             }
             if (changed) {
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 EditorUtility.SetDirty(menuObject);
             }
             foreach (var subMenu in subMenus)
-                matched += EnsureFaceEmoGeneratedNeutralMenuRecursive(subMenu, visited);
+                matched += EnsureFaceEmoGeneratedNeutralMenuRecursive(subMenu.Key, visited, subMenu.Value);
             return matched;
         }
 
-        // Upstream Face Emo only creates the mode-switch control when there are
-        // multiple modes, and names the single default-face branch from the absent
-        // animation clip ("NoExpression"). Auto-initialization registers one
-        // Neutral default-face mode, so make that control display the real mode
-        // name instead of rewriting the Face Emo project or ExMenu structure.
+        // Upstream Face Emo names the default-face branch from its absent animation
+        // clip ("NoExpression"). Auto-initialization adds one Neutral default-face
+        // mode so make that generated control display the real mode name: at the
+        // emote-select root for Neutral-only, or inside the Neutral mode folder when
+        // imported expression-pattern modes coexist with it.
         static void EnsureFaceEmoGeneratedNeutralMenu(GameObject rootObject) {
             var installer = rootObject == null ? null :
                 rootObject.GetComponent<nadena.dev.modular_avatar.core.ModularAvatarMenuInstaller>();
@@ -1278,6 +1282,10 @@ namespace KaihenFactory {
             public FaceEmoProject Project;
             public AV3Setting Setting;
             public bool Preserved;
+            public List<string> Warnings = new List<string>();
+            public int ImportedModeCount;
+            public int ImportedBranchCount;
+            public int SourceGestureTransitionCount;
         }
 
         sealed class ExpressionPreviewCapture {
@@ -1455,6 +1463,293 @@ namespace KaihenFactory {
             };
         }
 
+        sealed class FaceEmoImportOutcome {
+            public int SourceGestureTransitionCount;
+            public int ImportedModeCount;
+            public int ImportedBranchCount;
+            public List<string> Warnings = new List<string>();
+        }
+
+        static object GetFaceEmoReflectedMember(object target, string name) {
+            if (target == null || string.IsNullOrEmpty(name)) return null;
+            var type = target.GetType();
+            var field = type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (field != null) return field.GetValue(target);
+            var property = type.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            return property != null && property.CanRead ? property.GetValue(target, null) : null;
+        }
+
+        static AnimatorController GetFaceEmoSourceFxController(object descriptor) {
+            var layers = GetFaceEmoReflectedMember(descriptor, "baseAnimationLayers") as IEnumerable;
+            if (layers == null) return null;
+            foreach (var layer in layers) {
+                if (layer == null) continue;
+                var typeValue = GetFaceEmoReflectedMember(layer, "type");
+                if (typeValue == null) continue;
+                int typeNumber;
+                try {
+                    typeNumber = Convert.ToInt32(typeValue);
+                } catch {
+                    continue;
+                }
+                if (typeNumber != 5) continue;
+                var controller = GetFaceEmoReflectedMember(layer, "animatorController") as AnimatorController;
+                if (controller != null) return controller;
+            }
+            return null;
+        }
+
+        static bool IsFaceEmoSourceGestureFaceTransition(
+            AnimatorTransitionBase transition, List<BlendShape> faceShapes, MethodInfo isFaceMotion) {
+            if (transition == null || transition.mute || transition.destinationState == null) return false;
+            var conditions = transition.conditions;
+            if (conditions == null || conditions.Length == 0) return false;
+            var hasGestureCondition = false;
+            foreach (var condition in conditions) {
+                if (!string.Equals(condition.parameter, "GestureLeft", StringComparison.Ordinal) &&
+                    !string.Equals(condition.parameter, "GestureRight", StringComparison.Ordinal))
+                    continue;
+                if (condition.mode != AnimatorConditionMode.Equals) continue;
+                if (condition.threshold < 0f || condition.threshold > 7f) continue;
+                if (Mathf.Abs(condition.threshold - Mathf.Round(condition.threshold)) > 0.001f) continue;
+                hasGestureCondition = true;
+                break;
+            }
+            if (!hasGestureCondition) return false;
+            try {
+                return (bool)isFaceMotion.Invoke(null, new object[] { transition.destinationState.motion, faceShapes });
+            } catch (TargetInvocationException ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 の ImportUtility.IsFaceMotion に失敗しました: " +
+                    (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+            }
+        }
+
+        static void CountFaceEmoSourceStateMachineFaceGestureTransitions(
+            AnimatorStateMachine stateMachine, List<BlendShape> faceShapes, MethodInfo isFaceMotion,
+            HashSet<int> visitedStateMachines, ref int count) {
+            if (stateMachine == null) return;
+            var instanceId = stateMachine.GetInstanceID();
+            if (!visitedStateMachines.Add(instanceId)) return;
+            if (stateMachine.entryTransitions != null)
+                foreach (var transition in stateMachine.entryTransitions)
+                    if (IsFaceEmoSourceGestureFaceTransition(transition, faceShapes, isFaceMotion)) count++;
+            if (stateMachine.anyStateTransitions != null)
+                foreach (var transition in stateMachine.anyStateTransitions)
+                    if (IsFaceEmoSourceGestureFaceTransition(transition, faceShapes, isFaceMotion)) count++;
+            if (stateMachine.states != null)
+                foreach (var childState in stateMachine.states) {
+                    var state = childState.state;
+                    if (state == null || state.transitions == null) continue;
+                    foreach (var transition in state.transitions)
+                        if (IsFaceEmoSourceGestureFaceTransition(transition, faceShapes, isFaceMotion)) count++;
+                }
+            if (stateMachine.stateMachines != null)
+                foreach (var childMachine in stateMachine.stateMachines)
+                    CountFaceEmoSourceStateMachineFaceGestureTransitions(
+                        childMachine.stateMachine, faceShapes, isFaceMotion, visitedStateMachines, ref count);
+        }
+
+        static int CountFaceEmoSourceFaceGestureTransitions(
+            AnimatorController controller, List<BlendShape> faceShapes, MethodInfo isFaceMotion) {
+            if (controller == null || faceShapes == null || isFaceMotion == null) return 0;
+            var count = 0;
+            var visited = new HashSet<int>();
+            if (controller.layers != null)
+                foreach (var layer in controller.layers)
+                    CountFaceEmoSourceStateMachineFaceGestureTransitions(
+                        layer.stateMachine, faceShapes, isFaceMotion, visited, ref count);
+            return count;
+        }
+
+        static MethodInfo RequireFaceEmoMethod(
+            Type type, string name, string role, BindingFlags flags, int parameterCount) {
+            if (type == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 の " + role + " の型が見つかりません");
+            var method = type.GetMethods(flags).FirstOrDefault(m =>
+                string.Equals(m.Name, name, StringComparison.Ordinal) &&
+                m.GetParameters().Length == parameterCount);
+            if (method == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 の " + role + " (" + type.FullName + "." + name + ") が見つかりません");
+            return method;
+        }
+
+        static string WaitForUniqueFaceEmoImportedSlot(MethodInfo getNewAssetDir) {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (true) {
+                string dir;
+                try {
+                    dir = (getNewAssetDir.Invoke(null, null) as string ?? "").Replace('\\', '/').TrimEnd('/');
+                } catch (TargetInvocationException ex) {
+                    throw new InvalidOperationException("Face Emo 1.7.0 の ImportUtility.GetNewAssetDir に失敗しました: " +
+                        (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+                }
+                if (string.IsNullOrEmpty(dir))
+                    throw new InvalidOperationException("Face Emo 1.7.0 の ImportUtility.GetNewAssetDir が空のパスを返しました");
+                if (!AssetDatabase.IsValidFolder(dir) && !Directory.Exists(dir)) return dir;
+                if (DateTime.UtcNow >= deadline)
+                    throw new InvalidOperationException("Face Emo 1.7.0 のインポート先ディレクトリが使用中です: " + dir);
+                System.Threading.Thread.Sleep(50);
+            }
+        }
+
+        // Item 300: use Face Emo 1.7.0's canonical existing-FX importer before the
+        // Neutral mode is added. The imported pattern modes and their duplicated
+        // face-difference clips are played after DEFAULT FACE, preserving original
+        // gesture expressions instead of silently collapsing to Neutral-only.
+        static FaceEmoImportOutcome ImportFaceEmoSourceFx(
+            FaceEmoInstaller installer, MonoBehaviour descriptor, AV3Setting av3Setting,
+            Suzuryg.FaceEmo.Domain.Menu menu, List<string> createdAssets) {
+            var importerType = FindTypeInLoadedAssemblies("Suzuryg.FaceEmo.Detail.AV3.Importers.ExpressionImporter");
+            if (importerType == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 の標準インポーター (Suzuryg.FaceEmo.Detail.AV3.Importers.ExpressionImporter) が見つかりません");
+            var utilityType = FindTypeInLoadedAssemblies("Suzuryg.FaceEmo.Detail.AV3.Importers.ImportUtility");
+            if (utilityType == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 のインポートユーティリティ (Suzuryg.FaceEmo.Detail.AV3.Importers.ImportUtility) が見つかりません");
+            var localizationType = FindTypeInLoadedAssemblies("Suzuryg.FaceEmo.Detail.Localization.IReadOnlyLocalizationSetting");
+            if (localizationType == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 のローカライズ設定インターフェース (IReadOnlyLocalizationSetting) が見つかりません");
+            object localizationSetting;
+            try {
+                localizationSetting = installer.Container.Resolve(localizationType);
+            } catch (Exception ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 のローカライズ設定を解決できません: " + ex.Message, ex);
+            }
+            if (localizationSetting == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 のローカライズ設定を解決できません");
+            var getAllFaceShapesMethod = RequireFaceEmoMethod(
+                utilityType, "GetAllFaceBlendShapeValues", "表情BlendShape取得",
+                BindingFlags.Public | BindingFlags.Static, 4);
+            var isFaceMotionMethod = RequireFaceEmoMethod(
+                utilityType, "IsFaceMotion", "表情モーション判定",
+                BindingFlags.Public | BindingFlags.Static, 2);
+            var getNewAssetDirMethod = RequireFaceEmoMethod(
+                utilityType, "GetNewAssetDir", "インポート先ディレクトリ取得",
+                BindingFlags.Public | BindingFlags.Static, 0);
+            var importOptionalClipsMethod = RequireFaceEmoMethod(
+                importerType, "ImportOptionalClips", "オプションクリップ取り込み",
+                BindingFlags.Public | BindingFlags.Instance, 1);
+            var importExpressionPatternsMethod = RequireFaceEmoMethod(
+                importerType, "ImportExpressionPatterns", "表情パターン取り込み",
+                BindingFlags.Public | BindingFlags.Instance, 1);
+            var forceBlinkDisableProperty = importerType.GetProperty("ForceBlinkDisable", BindingFlags.Public | BindingFlags.Instance);
+            if (forceBlinkDisableProperty == null || !forceBlinkDisableProperty.CanWrite ||
+                forceBlinkDisableProperty.PropertyType != typeof(bool))
+                throw new InvalidOperationException("Face Emo 1.7.0 の ExpressionImporter.ForceBlinkDisable が見つかりません");
+            var importerConstructor = importerType.GetConstructors(BindingFlags.Public | BindingFlags.Instance)
+                .FirstOrDefault(c => {
+                    var parameters = c.GetParameters();
+                    return parameters.Length == 4 &&
+                           parameters[0].ParameterType == typeof(Suzuryg.FaceEmo.Domain.Menu) &&
+                           parameters[1].ParameterType == typeof(AV3Setting) &&
+                           parameters[2].ParameterType == typeof(string) &&
+                           parameters[3].ParameterType.IsAssignableFrom(localizationType);
+                });
+            if (importerConstructor == null)
+                throw new InvalidOperationException("Face Emo 1.7.0 の ExpressionImporter コンストラクター (Menu, AV3Setting, string, IReadOnlyLocalizationSetting) が見つかりません");
+
+            object faceShapeValues;
+            try {
+                faceShapeValues = getAllFaceShapesMethod.Invoke(null, new object[] { descriptor, av3Setting, false, true });
+            } catch (TargetInvocationException ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 の表情BlendShape取得に失敗しました: " +
+                    (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+            }
+            var faceShapes = new List<BlendShape>();
+            if (faceShapeValues is IDictionary faceDictionary)
+                foreach (var key in faceDictionary.Keys)
+                    if (key is BlendShape blendShape) faceShapes.Add(blendShape);
+            var sourceFxController = GetFaceEmoSourceFxController(descriptor);
+            var sourceTransitionCount = CountFaceEmoSourceFaceGestureTransitions(
+                sourceFxController, faceShapes, isFaceMotionMethod);
+
+            var importedDir = WaitForUniqueFaceEmoImportedSlot(getNewAssetDirMethod);
+            var importedParent = Path.GetDirectoryName(importedDir).Replace('\\', '/');
+            if (!string.IsNullOrEmpty(importedParent) &&
+                !AssetDatabase.IsValidFolder(importedParent) && !Directory.Exists(importedParent))
+                createdAssets.Add(importedParent);
+            createdAssets.Add(importedDir);
+
+            void PruneMissingImportedTracking() {
+                foreach (var tracked in new[] { importedDir, importedParent }) {
+                    if (string.IsNullOrEmpty(tracked)) continue;
+                    if (!AssetDatabase.IsValidFolder(tracked) && !Directory.Exists(tracked))
+                        createdAssets.Remove(tracked);
+                }
+            }
+            try {
+            object importer;
+            try {
+                importer = importerConstructor.Invoke(new object[] { menu, av3Setting, importedDir, localizationSetting });
+            } catch (TargetInvocationException ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 の ExpressionImporter を初期化できません: " +
+                    (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+            }
+            object optionalClips;
+            try {
+                optionalClips = importOptionalClipsMethod.Invoke(importer, new object[] { descriptor });
+            } catch (TargetInvocationException ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 の ImportOptionalClips に失敗しました: " +
+                    (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+            }
+            AnimationClip importedBlink = null;
+            if (optionalClips != null) {
+                var optionalType = optionalClips.GetType();
+                var blinkField = optionalType.GetField("Item1");
+                var mouthMorphCancelField = optionalType.GetField("Item2");
+                importedBlink = blinkField != null ? blinkField.GetValue(optionalClips) as AnimationClip : null;
+                if (mouthMorphCancelField != null) mouthMorphCancelField.GetValue(optionalClips);
+            }
+            forceBlinkDisableProperty.SetValue(importer, importedBlink != null, null);
+            object importedPatternsObject;
+            try {
+                importedPatternsObject = importExpressionPatternsMethod.Invoke(importer, new object[] { descriptor });
+            } catch (TargetInvocationException ex) {
+                throw new InvalidOperationException("Face Emo 1.7.0 の ImportExpressionPatterns に失敗しました: " +
+                    (ex.InnerException != null ? ex.InnerException.Message : ex.Message), ex.InnerException ?? ex);
+            }
+            var importedModes = new List<IMode>();
+            if (importedPatternsObject is IEnumerable patternItems)
+                foreach (var item in patternItems)
+                    if (item is IMode mode) importedModes.Add(mode);
+            var importedModeCount = importedModes.Count;
+            var importedBranchCount = 0;
+            var importedAnimatedBranchCount = 0;
+            foreach (var mode in importedModes) {
+                if (mode.Branches == null) continue;
+                importedBranchCount += mode.Branches.Count;
+                foreach (var branch in mode.Branches) {
+                    if (branch == null) continue;
+                    if (branch.BaseAnimation != null || branch.LeftHandAnimation != null ||
+                        branch.RightHandAnimation != null || branch.BothHandsAnimation != null)
+                        importedAnimatedBranchCount++;
+                }
+            }
+            if (sourceTransitionCount > 0 &&
+                (importedModeCount == 0 || importedBranchCount == 0 || importedAnimatedBranchCount == 0))
+                throw new InvalidOperationException(
+                    "Face Emo 1.7.0 の標準インポーター (ImportExpressionPatterns) は、元FXにある表情用ジェスチャートランジション " +
+                    sourceTransitionCount + " 件から有効な表情パターンを取り込めませんでした（取り込みモード " +
+                    importedModeCount + " 件、ブランチ " + importedBranchCount +
+                    " 件、アニメーション付きブランチ " + importedAnimatedBranchCount + " 件）。" +
+                    "DEFAULT FACE による元の表情上書きを防ぐため、Neutralのみの自動初期化にはフォールバックしません。" +
+                    "元FXの表情モーションとBlendShape名を確認してください。");
+
+            var outcome = new FaceEmoImportOutcome {
+                SourceGestureTransitionCount = sourceTransitionCount,
+                ImportedModeCount = importedModeCount,
+                ImportedBranchCount = importedBranchCount,
+            };
+            if (sourceTransitionCount > 0 && importedBranchCount < sourceTransitionCount) {
+                outcome.Warnings.Add(
+                    "Face Emo 1.7.0 の標準インポーターは元FXの表情用ジェスチャートランジション " +
+                    sourceTransitionCount + " 件から " + importedBranchCount + " 件の表情ブランチを取り込みました。");
+            }
+            return outcome;
+            } finally {
+                PruneMissingImportedTracking();
+            }
+        }
+
         // FaceEmo is part of the core contract. Install its launcher, menu repository,
         // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
         static FaceEmoSetupResult EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
@@ -1488,6 +1783,12 @@ namespace KaihenFactory {
             var menuComponent = launcherObject.GetComponent<MenuRepositoryComponent>();
             if (menuComponent == null)
                 throw new InvalidOperationException("FaceEmo menu repository initialization failed");
+            // Item 300: import existing FX face-expression gestures with Face Emo
+            // 1.7.0's canonical importer before registering the Neutral default-face
+            // mode, so imported ExpressionPattern modes remain the default selection
+            // and their clips play after DEFAULT FACE.
+            var importOutcome = ImportFaceEmoSourceFx(
+                installer, descriptor, launcher.AV3Setting, menu, createdAssets);
             // Item 235: leave a usable initial ExpressionsMenu. A registered
             // Neutral default-face mode uses Face Emo's normal ChangeDefaultFace
             // path (safe avatar face-blendshape reset via the DEFAULT FACE layer)
@@ -1579,7 +1880,15 @@ namespace KaihenFactory {
             EnsureFaceEmoGeneratedNeutralMenu(rootObject);
             EnsureFaceEmoGeneratedFxParameters(rootObject);
             AssetDatabase.SaveAssets();
-            return new FaceEmoSetupResult { Launcher = launcher, Project = project, Setting = launcher.AV3Setting };
+            return new FaceEmoSetupResult {
+                Launcher = launcher,
+                Project = project,
+                Setting = launcher.AV3Setting,
+                Warnings = importOutcome.Warnings ?? new List<string>(),
+                ImportedModeCount = importOutcome.ImportedModeCount,
+                ImportedBranchCount = importOutcome.ImportedBranchCount,
+                SourceGestureTransitionCount = importOutcome.SourceGestureTransitionCount,
+            };
         }
 
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
@@ -2935,6 +3244,63 @@ namespace KaihenFactory {
             return availability;
         }
 
+        static bool HasFaceEmoBranchAnimation(SerializableBranch branch) {
+            return branch != null && (branch.BaseAnimation != null || branch.LeftHandAnimation != null ||
+                                      branch.RightHandAnimation != null || branch.BothHandsAnimation != null);
+        }
+
+        static void AddFaceEmoBranchExpressionCandidates(
+            string modeId, string modeDisplay, SerializableMode mode, List<ExpressionPresetCandidate> candidates) {
+            if (mode == null || mode.Branches == null) return;
+            for (var branchIndex = 0; branchIndex < mode.Branches.Count; branchIndex++) {
+                var branch = mode.Branches[branchIndex];
+                if (!HasFaceEmoBranchAnimation(branch)) continue;
+                var animationRefs = new[] {
+                    branch.BaseAnimation, branch.LeftHandAnimation,
+                    branch.RightHandAnimation, branch.BothHandsAnimation,
+                };
+                var labels = new[] { "Base", "Left", "Right", "Both" };
+                var bindings = new List<ExpressionBinding>();
+                var resolvedClipNames = new List<string>();
+                var error = "";
+                for (var refIndex = 0; refIndex < animationRefs.Length; refIndex++) {
+                    var animationRef = animationRefs[refIndex];
+                    if (animationRef == null) continue;
+                    var clip = ResolveFaceEmoExpressionClip(animationRef, out var clipReason);
+                    if (clip == null) {
+                        if (string.IsNullOrWhiteSpace(error))
+                            error = labels[refIndex] + "アニメーションを読み込めません: " +
+                                (string.IsNullOrWhiteSpace(clipReason) ? "表情アニメーションの参照先が見つかりません" : clipReason);
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(clip.name)) resolvedClipNames.Add(clip.name.Trim());
+                    if (!string.IsNullOrWhiteSpace(error)) continue;
+                    if (!TryExtractFaceEmoClipBindings(clip, out var clipBindings, out var bindingReason)) {
+                        if (string.IsNullOrWhiteSpace(error))
+                            error = labels[refIndex] + "アニメーションの切り替えカーブを抽出できません: " +
+                                (string.IsNullOrWhiteSpace(bindingReason) ? "表情アニメーションに切り替えカーブがありません" : bindingReason);
+                        continue;
+                    }
+                    bindings.AddRange(clipBindings);
+                }
+                var display = resolvedClipNames.FirstOrDefault();
+                if (string.IsNullOrWhiteSpace(display))
+                    display = modeDisplay + " " + (branchIndex + 1);
+                var candidate = new ExpressionPresetCandidate {
+                    id = modeId + "_branch_" + (branchIndex + 1),
+                    display_name = display,
+                    change_default_face = false,
+                };
+                if (!string.IsNullOrWhiteSpace(error))
+                    candidate.source_error = error;
+                else if (bindings.Count == 0)
+                    candidate.source_error = "表情アニメーションの切り替えカーブを抽出できません";
+                else
+                    candidate.bindings = bindings;
+                candidates.Add(candidate);
+            }
+        }
+
         static List<ExpressionPresetCandidate> BuildFaceEmoExpressionCandidates(
             GameObject savedPrefab, FaceEmoSetupResult faceEmoSetup, out string unavailableReason) {
             unavailableReason = "";
@@ -2957,12 +3323,23 @@ namespace KaihenFactory {
             for (var i = 0; i < entries.Count; i++) {
                 var entry = entries[i];
                 var mode = entry.mode;
+                var modeId = string.IsNullOrWhiteSpace(entry.id) ? "mode_" + (i + 1) : entry.id;
+                var rawDisplay = (mode.DisplayName ?? "").Trim();
+                var hasBranchAnimationRefs = !mode.ChangeDefaultFace && mode.Branches != null &&
+                    mode.Branches.Any(b => b != null && HasFaceEmoBranchAnimation(b));
+                if (hasBranchAnimationRefs) {
+                    var branchModeDisplay = KaihenExpressionPreset.ResolveDisplayName(
+                        rawDisplay, "", mode.UseAnimationNameAsDisplayName, mode.ChangeDefaultFace);
+                    if (string.IsNullOrWhiteSpace(branchModeDisplay))
+                        branchModeDisplay = "名称未設定の表情";
+                    AddFaceEmoBranchExpressionCandidates(modeId, branchModeDisplay, mode, candidates);
+                    continue;
+                }
                 var clipReason = "";
                 var clip = mode.Animation != null
                     ? ResolveFaceEmoExpressionClip(mode.Animation, out clipReason)
                     : null;
                 if (mode.Animation == null) clipReason = "表情アニメーションが未設定です";
-                var rawDisplay = (mode.DisplayName ?? "").Trim();
                 var display = KaihenExpressionPreset.ResolveDisplayName(
                     rawDisplay, clip != null ? clip.name : "", mode.UseAnimationNameAsDisplayName, mode.ChangeDefaultFace);
                 if (string.IsNullOrWhiteSpace(display) && clip != null && !string.IsNullOrWhiteSpace(clip.name))
@@ -2970,7 +3347,7 @@ namespace KaihenFactory {
                 if (string.IsNullOrWhiteSpace(display))
                     display = mode.ChangeDefaultFace ? FaceEmoNeutralModeDisplayName : "名称未設定の表情";
                 var candidate = new ExpressionPresetCandidate {
-                    id = string.IsNullOrWhiteSpace(entry.id) ? "mode_" + (i + 1) : entry.id,
+                    id = modeId,
                     display_name = display,
                     change_default_face = mode.ChangeDefaultFace,
                 };
@@ -4170,6 +4547,8 @@ namespace KaihenFactory {
                 RepairMaterialsOnInstance(instance, job, cowMaterials, createdAssets, warnings);
                 ApplyStandardAdjustments(instance, job);
                 var faceEmoSetup = EnsureFaceEmoSetup(instance, job.selection_id, createdAssets);
+                if (faceEmoSetup != null && faceEmoSetup.Warnings != null)
+                    warnings.AddRange(faceEmoSetup.Warnings);
                 PrepareQuestAndIosSettings(instance, job, warnings);
                 ValidateRigAndGimmicks(instance, job, attachedOutfits.ToArray(), warnings, validationErrors,
                     out var maxPosDelta, out var maxRotDelta);
