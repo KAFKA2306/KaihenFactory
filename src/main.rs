@@ -1871,9 +1871,10 @@ fn render_main_outfit_card(
     row: &MainOutfitRow,
     pending: &mut MainPending,
     idle: bool,
+    selected: bool,
 ) {
     let is_owned = row.owner_product_key.is_some();
-    theme::card_frame(row.tier.is_some() && is_owned).show(ui, |ui| {
+    theme::card_frame(selected || (row.tier.is_some() && is_owned)).show(ui, |ui| {
         ui.set_width(248.0);
         if let Some(uri) = row.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
             ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(72.0, 72.0)));
@@ -1881,6 +1882,9 @@ fn render_main_outfit_card(
         ui.add(egui::Label::new(egui::RichText::new(&row.item_name).strong().small()).truncate())
             .on_hover_text(&row.item_name);
         ui.horizontal_wrapped(|ui| {
+            if selected {
+                theme::badge(ui, theme::Tone::Success, "選択中");
+            }
             if let Some(tier) = row.tier {
                 theme::badge(ui, theme::Tone::Accent, tier.label());
             } else if row.unowned_public_candidate {
@@ -1912,7 +1916,7 @@ fn render_main_outfit_card(
                             .small()
                             .color(theme::WARNING_FG),
                     );
-                } else if ui.add_enabled(idle, theme::primary_button("この服で着る")).clicked() {
+                } else if ui.add_enabled(idle && !selected, theme::primary_button(if selected { "選択中" } else { "この服を試す" })).clicked() {
                     pending.choose_outfit = Some(key.clone());
                 }
             }
@@ -2608,7 +2612,7 @@ impl UploadGuidanceCode {
             }
             Self::UploadConfirmed => "VRChatへのアップロードを確認済みです。".to_owned(),
             Self::ReviewReadyApprove => {
-                "4アングル画像を確認し、問題なければ「外観OK（CAU準備完了へ）」でアップロード準備完了へ進めます。".to_owned()
+                "4アングル画像を確認し、問題なければ「着せ替えを確認」でアップロード準備完了へ進めます。".to_owned()
             }
             Self::ReviewHistoricalUnity => {
                 "過去アップロード後に構成が変わっています。Unityで内容を確認してください。".to_owned()
@@ -2641,7 +2645,7 @@ impl UploadGuidanceCode {
                 "以前のアップロード後に構成や依存が変わっています。アップロード前にUnityで内容を確認してください。".to_owned()
             }
             Self::StoppedVisualQaReview => field("visual_qa_summary").unwrap_or_else(|| {
-                "外観チェック (追加費用なし) で要注意箇所を検出しました。4アングル画像を確認して「外観OK（CAU準備完了へ）」または「このコーデで再編集」で調整してください。".to_owned()
+                "外観チェック (追加費用なし) で要注意箇所を検出しました。4アングル画像を確認して「着せ替えを確認」または「このコーデで再編集」で調整してください。".to_owned()
             }),
             Self::StoppedVisualUnverified => {
                 "元服の自動除去または4アングル外観チェックが未検証のためアップロード対象から保留中です。「このコーデで再編集」で作り直すか、不要なら「Upload対象から外す」を押してください。".to_owned()
@@ -2764,7 +2768,7 @@ fn plain_visual_qa_severity(severity: &str) -> (&'static str, theme::Tone, &'sta
         "warning" | "warn" => (
             "注意",
             theme::Tone::Warning,
-            "プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。",
+            "プレビューを確認して問題なければ「着せ替えを確認」へ進んでください。",
         ),
         _ => ("問題なし", theme::Tone::Success, "確認できた項目です。"),
     }
@@ -2816,7 +2820,7 @@ fn plain_visual_qa_lines(row: &Value) -> Vec<(String, theme::Tone)> {
             ));
         } else if status == "review_required" && !approved {
             lines.push((
-                "注意: プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。".to_owned(),
+                "注意: プレビューを確認して問題なければ「着せ替えを確認」へ進んでください。".to_owned(),
                 theme::Tone::Warning,
             ));
         }
@@ -10738,6 +10742,13 @@ impl App {
                                     }
                                 }
                             });
+                            ui.label(
+                                egui::RichText::new(
+                                    "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。",
+                                )
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                            );
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("この区分内を検索");
                                 accessible_singleline_text_edit_named(
@@ -10757,16 +10768,52 @@ impl App {
                                             || r.item_name.to_lowercase().contains(&query))
                                 })
                                 .collect();
-                            if visible_tier_rows.is_empty() {
-                                ui.label(if query.is_empty() {
-                                    format!("{}に表示できる衣装はまだありません。", self.main_tier.label())
-                                } else {
-                                    "この区分に一致する衣装はありません。".to_owned()
+                            if let Some(running) = &self.child {
+                                theme::card_frame(false).show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width());
+                                    ui.label(egui::RichText::new("服の一覧を更新しています").strong());
+                                    let work = concise_status_line(&display_status);
+                                    if !work.is_empty() {
+                                        ui.label(work);
+                                    }
+                                    let elapsed = running.started_at.elapsed();
+                                    let estimate = estimate_task_duration_from_history(Path::new(
+                                        &self.project_root(),
+                                    ));
+                                    let timing = match estimate {
+                                        Some(estimate) => format!(
+                                            "経過 {} / 目安 {}",
+                                            format_duration_jp(elapsed),
+                                            format_duration_jp(estimate),
+                                        ),
+                                        None => format!("経過 {}", format_duration_jp(elapsed)),
+                                    };
+                                    ui.label(egui::RichText::new(timing).small());
+                                    ui.label(
+                                        egui::RichText::new("一覧が整うまで操作は不要です。終わると服を選べます。")
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                    );
                                 });
+                            }
+                            if visible_tier_rows.is_empty() {
+                                if self.child.is_none() {
+                                    ui.label(if query.is_empty() {
+                                        format!("{}に表示できる衣装はありません。", self.main_tier.label())
+                                    } else {
+                                        "この区分に一致する衣装はありません。".to_owned()
+                                    });
+                                }
                             } else {
                                 ui.horizontal_wrapped(|ui| {
                                     for row in visible_tier_rows {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                        render_main_outfit_card(
+                                            ui,
+                                            row,
+                                            &mut pending,
+                                            idle,
+                                            row.owner_product_key.as_ref().is_some_and(|key| self.items.contains(key)),
+                                        );
                                     }
                                 });
                             }
@@ -10781,7 +10828,7 @@ impl App {
                                 );
                                 ui.horizontal_wrapped(|ui| {
                                     for row in candidates {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                        render_main_outfit_card(ui, row, &mut pending, idle, false);
                                     }
                                 });
                             }
@@ -10801,7 +10848,7 @@ impl App {
                                 );
                                 ui.horizontal_wrapped(|ui| {
                                     for row in unconfirmed {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                                        render_main_outfit_card(ui, row, &mut pending, idle, false);
                                     }
                                 });
                             }
@@ -10821,6 +10868,20 @@ impl App {
                         if let Some(running) = &self.child {
                             theme::card_frame(false).show(ui, |ui| {
                                 ui.set_max_width(ui.available_width());
+                                if running.task == "create-avatar" {
+                                    let outfit_name = self
+                                        .items
+                                        .first()
+                                        .map(|key| self.item_display_name_for_main(key))
+                                        .unwrap_or_else(|| "選んだコーデ".to_owned());
+                                    ui.label(
+                                        egui::RichText::new("✦ お着替えの準備中")
+                                            .heading()
+                                            .strong()
+                                            .color(theme::ACCENT),
+                                    );
+                                    ui.label(format!("{} の「{}」を整えています", avatar_name, outfit_name));
+                                }
                                 if let Some((step, total, step_text)) =
                                     parse_progress_step(&display_status)
                                 {
@@ -10839,9 +10900,10 @@ impl App {
                                     } else {
                                         concise_status_line(&display_status)
                                     };
+                                    // Do not suggest measured progress until the worker emits a
+                                    // structured step; indeterminate feedback keeps the real log.
                                     ui.add(
-                                        egui::ProgressBar::new(0.45)
-                                            .animate(true)
+                                        egui::ProgressBar::new(0.0)
                                             .desired_height(12.0)
                                             .text(progress_text),
                                     );
@@ -11359,7 +11421,7 @@ impl App {
                                                     .add_enabled(
                                                         idle,
                                                         theme::primary_button(
-                                                            "外観OK（CAU準備完了へ）",
+                                                            "着せ替えを確認",
                                                         ),
                                                     )
                                                     .on_hover_text(
@@ -11385,7 +11447,7 @@ impl App {
                                                     .add_enabled(
                                                         idle,
                                                         theme::primary_button(
-                                                            "VRChat公式画面で送信開始",
+                                                            "VRChatに送る",
                                                         ),
                                                     )
                                                     .clicked()
@@ -11731,8 +11793,11 @@ impl App {
     }
 
     fn draw_ui(&mut self, ctx: &egui::Context) {
+        gui_startup_trace_once(1, "App::draw_ui entered");
         self.preview_loader.drain(ctx);
+        gui_startup_trace_once(2, "preview drain completed");
         self.poll_review_watch(ctx);
+        gui_startup_trace_once(4, "review watch poll completed");
 
         if let Some(running) = &self.child {
             match running.rx.try_recv() {
@@ -12053,7 +12118,9 @@ impl App {
         }
 
         if self.surface == AppSurface::Main {
+            gui_startup_trace_once(8, "main screen draw started");
             self.draw_main_screen(ctx);
+            gui_startup_trace_once(16, "main screen draw completed");
             self.show_review_confirmation(ctx);
             return;
         }
@@ -12222,9 +12289,10 @@ impl App {
                     } else {
                         concise_status_line(&display_status)
                     };
+                    // Keep unknown progress indeterminate; only parseable worker steps get a
+                    // numeric fill above.
                     ui.add(
-                        egui::ProgressBar::new(0.45)
-                            .animate(true)
+                        egui::ProgressBar::new(0.0)
                             .desired_height(12.0)
                             .text(progress_text),
                     );
@@ -14622,7 +14690,7 @@ impl App {
                                         ui.label("4アングル試着の確認とアップロード準備 (CAU) が完了しています。「Unity (CAU) を開く」からUnityでログインし、Uploadを押すだけでVRChatへ送信できます。");
                                     } else if self.cached_flags.tryon_rendered_count > 0 {
                                         theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                        ui.label("下の4アングル試着を確認し、問題なければ「外観OK（CAU準備完了へ）」を押すとアップロード準備へ進みます。");
+                                        ui.label("下の4アングル試着を確認し、問題なければ「着せ替えを確認」を押すとアップロード準備へ進みます。");
                                     }
                                     if self.cached_flags.upload_counts[2] > 0 {
                                         if ui
@@ -15138,7 +15206,7 @@ self.status_detail.clear();
                                     ui.add_space(theme::SPACE_1);
                                     ui.horizontal_wrapped(|ui| {
                                         if can_approve_visual {
-                                            if ui.add_enabled(idle, theme::primary_button("外観OK（CAU準備完了へ）"))
+                                            if ui.add_enabled(idle, theme::primary_button("着せ替えを確認"))
                                                 .on_hover_text("4アングル画像に問題がないことを確認し、CAU準備完了へ進めます。")
                                                 .on_disabled_hover_text("他の処理が終わってから承認できます。")
                                                 .clicked()
@@ -15406,7 +15474,7 @@ self.status_detail.clear();
                                             idle && has_catalog,
                                             theme::primary_button("これを採用"),
                                         )
-                                        .on_hover_text("選択中の1案だけを外観OK（CAU準備完了へ）の対象として採用します。他の案は送信対象に含めません。")
+                                        .on_hover_text("選択中の1案だけを着せ替えを確認の対象として採用します。他の案は送信対象に含めません。")
                                         .clicked()
                                     {
                                         comparison_adopt_requested = Some(local_focus.clone());
@@ -16533,6 +16601,84 @@ fn try_run_cli_subcommand() -> Option<i32> {
     }
 }
 
+struct StartupApp {
+    app_rx: mpsc::Receiver<App>,
+    app: Option<App>,
+    failed: bool,
+    trace_frame_logged: bool,
+    trace_dispatch_logged: bool,
+    trace_wait_logged: bool,
+    trace_repaint_logged: bool,
+}
+
+fn gui_startup_trace(message: &str) {
+    if std::env::var_os("KAIHEN_GUI_STARTUP_TRACE").is_some() {
+        eprintln!("KAIHEN_GUI_STARTUP_TRACE: {message}");
+    }
+}
+
+fn gui_startup_trace_once(bit: usize, message: &str) {
+    static STAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if std::env::var_os("KAIHEN_GUI_STARTUP_TRACE").is_some()
+        && STAGES.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
+    {
+        gui_startup_trace(message);
+    }
+}
+
+impl eframe::App for StartupApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.trace_frame_logged {
+            gui_startup_trace("first StartupApp::update reached");
+            self.trace_frame_logged = true;
+        }
+        if self.app.is_none() && !self.failed {
+            match self.app_rx.try_recv() {
+                Ok(app) => {
+                    gui_startup_trace("background App::new result received");
+                    self.app = Some(app);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if !self.trace_wait_logged {
+                        gui_startup_trace("background App::new still running");
+                        self.trace_wait_logged = true;
+                    }
+                }
+            }
+        }
+        if let Some(app) = &mut self.app {
+            if !self.trace_dispatch_logged {
+                gui_startup_trace("dispatching first real App::update");
+                self.trace_dispatch_logged = true;
+            }
+            app.update(ctx, frame);
+            gui_startup_trace_once(32, "first real App::update returned");
+            return;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.32);
+                ui.heading("ラムネの試着室");
+                ui.add_space(theme::SPACE_2);
+                if self.failed {
+                    ui.label("画面を準備できませんでした。アプリを閉じて、もう一度開いてください。");
+                } else {
+                    ui.label("保存先とカタログを確認しています…");
+                    ui.add(egui::ProgressBar::new(0.0).desired_width(280.0));
+                }
+            });
+        });
+        if !self.failed {
+            if !self.trace_repaint_logged {
+                gui_startup_trace("requesting startup repaint in 250ms");
+                self.trace_repaint_logged = true;
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
     if let Some(code) = try_run_cli_subcommand() {
         std::process::exit(code);
@@ -16601,14 +16747,32 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             let japanese = install_japanese_font(&cc.egui_ctx);
-            let mut app = App::new(root, cc.egui_ctx.clone());
-            if !japanese {
-                eprintln!("Japanese system font not found; install Meiryo or Noto Sans CJK.");
-                if app.status.is_empty() {
-                    app.status = "Japanese system font not found. Install Meiryo or Noto Sans CJK.".into();
-                }
-            }
-            Ok(Box::new(app))
+            let (app_tx, app_rx) = mpsc::channel();
+            let startup_ctx = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("kaihen-app-startup".into())
+                .spawn(move || {
+                    gui_startup_trace("background App::new started");
+                    let mut app = App::new(root, startup_ctx);
+                    gui_startup_trace("background App::new completed");
+                    if !japanese {
+                        eprintln!("Japanese system font not found; install Meiryo or Noto Sans CJK.");
+                        if app.status.is_empty() {
+                            app.status = "Japanese system font not found. Install Meiryo or Noto Sans CJK.".into();
+                        }
+                    }
+                    let _ = app_tx.send(app);
+                })
+                .expect("GUI startup worker could not be created");
+            Ok(Box::new(StartupApp {
+                app_rx,
+                app: None,
+                failed: false,
+                trace_frame_logged: false,
+                trace_dispatch_logged: false,
+                trace_wait_logged: false,
+                trace_repaint_logged: false,
+            }))
         }),
     )
 }
@@ -17102,7 +17266,9 @@ mod tests {
 
     #[test]
     fn format_check_setup_output_summarizes_json_and_unipeek() {
-        let raw = r#"KaihenFactory 0.1.0 | task: check-setup
+        let raw = r#"KAIHEN_PROGRESS: (1/5) 準備状況を確認中...
+KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...
+KaihenFactory 0.1.0 | task: check-setup
 {
   "unity_editor": "C:/Unity/Editor/Unity.exe",
   "platform_support": {"windows": true, "quest": true, "ios": false},
@@ -17117,6 +17283,10 @@ mod tests {
         assert!(formatted.contains("Windows=OK / Quest=OK / iOS=未導入"));
         assert!(formatted.contains("必要なUnityツール (VPM): OK"));
         assert!(formatted.contains("サムネイル高速化 (unipeek・任意): 利用可能 (PATH)"));
+        assert!(
+            !formatted.contains("KAIHEN_PROGRESS:"),
+            "progress lines must stay in the live task status, not the final summary: {formatted}"
+        );
     }
 
     #[test]
@@ -17650,7 +17820,7 @@ mod tests {
         assert!(legacy_msg.contains("Upload対象から外す"));
         assert!(!legacy_msg.contains("編集画面から再改変"));
         let review_msg = format_upload_guidance(&catalog.uploads[1], true).unwrap();
-        assert!(review_msg.contains("外観OK（CAU準備完了へ）"));
+        assert!(review_msg.contains("着せ替えを確認"));
     }
 
     #[test]
@@ -21240,9 +21410,9 @@ mod tests {
         assert_eq!(saved["items"][0]["product_key"], "local:item");
         assert_eq!(app.center_tab, CenterTab::Gallery);
 
-        // Click 外観OK（CAU準備完了へ） -> approve-avatar-visual only, no auto upload/review.
+        // Click 着せ替えを確認 -> approve-avatar-visual only, no auto upload/review.
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let approve_id = ux_find_clickable(&update, "外観OK（CAU準備完了へ）");
+        let approve_id = ux_find_clickable(&update, "着せ替えを確認");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, approve_id, None);
         assert_eq!(app.captured_tasks.len(), 2, "expected approve task: {:?}", app.captured_tasks);
         assert_eq!(app.captured_tasks[1].0, "approve-avatar-visual");
@@ -21482,7 +21652,7 @@ mod tests {
         assert!(labels.iter().any(|l| l == "VRChat SDKへ未ログインの場合の手順"), "missing SDK login steps header: {labels:?}");
         assert!(labels.iter().any(|l| l.contains("Show Control Panel")), "missing SDK login step: {labels:?}");
         assert!(labels.iter().any(|l| l.contains("Authentication")), "missing SDK auth step: {labels:?}");
-        assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"), "missing visual approval CTA: {labels:?}");
+        assert!(labels.iter().any(|l| l == "着せ替えを確認"), "missing visual approval CTA: {labels:?}");
 
         // CAU-ready compact banner also explains SDK login steps without opening Unity.
         app.catalog.uploads = vec![json!({
@@ -22267,7 +22437,7 @@ mod tests {
             !labels.iter().any(|l| l == "比較スタジオ"),
             "comparison studio must hide with fewer than two rendered candidates: {labels:?}"
         );
-        assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"));
+        assert!(labels.iter().any(|l| l == "着せ替えを確認"));
         assert_eq!(app.captured_tasks.len(), 1);
     }
 
@@ -22862,8 +23032,13 @@ mod tests {
         for tier in ["通常無料", "通常有料", "MochiFitter無料対応", "MochiFitter有料対応"] {
             assert!(labels.iter().any(|l| l == tier), "missing tier tab {tier}: {labels:?}");
         }
+        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
+        assert!(
+            labels.iter().any(|l| l == tier_help),
+            "tier tabs must always show the 1-line help: {labels:?}"
+        );
         assert!(labels.iter().any(|l| l == "無料ワンピース"));
-        assert!(ux_clickable_count(&update, "この服で着る") == 1, "owned confirmed card must expose one CTA: {labels:?}");
+        assert!(ux_clickable_count(&update, "この服を試す") == 1, "owned confirmed card must expose one CTA: {labels:?}");
         assert!(labels.iter().any(|l| l == "未所持の公開候補（対応は未確認）"));
         assert!(labels.iter().any(|l| l == "公開候補服"));
         assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
@@ -22881,6 +23056,10 @@ mod tests {
         let update = ux_accesskit_run(&mut app, Vec::new());
         let paid_labels = ux_tree_labels(&update);
         assert!(paid_labels.iter().any(|l| l == "有料ドレス"));
+        assert!(
+            paid_labels.iter().any(|l| l == tier_help),
+            "tier help must stay visible after switching tiers: {paid_labels:?}"
+        );
         assert!(paid_labels.iter().any(|l| l == "所持済み"));
         assert!(paid_labels.iter().any(|l| l == "有料・所持済み"));
         assert!(
@@ -22903,7 +23082,7 @@ mod tests {
         // Owned confirmed CTA chooses the outfit and starts delegated preparation.
         app.main_search.clear();
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let wear_id = ux_find_clickable(&update, "この服で着る");
+        let wear_id = ux_find_clickable(&update, "この服を試す");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wear_id, None);
         assert_eq!(app.avatar.as_deref(), Some("local:av"));
         assert_eq!(app.captured_tasks.len(), 1, "expected create-avatar task: {:?}", app.captured_tasks);
@@ -22960,7 +23139,7 @@ mod tests {
         let labels_fc = ux_tree_labels(&update_fc);
         assert!(labels_fc.iter().any(|l| l.contains("公開情報を取得できないため停止しています")));
         assert!(!labels_fc.iter().any(|l| l == "通常無料"), "fail-closed must not show tier tabs: {labels_fc:?}");
-        assert_eq!(ux_clickable_count(&update_fc, "この服で着る"), 0);
+        assert_eq!(ux_clickable_count(&update_fc, "この服を試す"), 0);
         assert!(fc.choose_main_outfit("local:item1").is_err());
         assert!(fc.items.is_empty());
         assert!(fc.captured_tasks.is_empty());
@@ -22999,7 +23178,7 @@ mod tests {
 
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
-        for expected in ["正面", "斜め", "背面", "足元", "表情", "視覚QAの要約", "外観OK（CAU準備完了へ）"] {
+        for expected in ["正面", "斜め", "背面", "足元", "表情", "視覚QAの要約", "着せ替えを確認"] {
             assert!(labels.iter().any(|l| l == expected), "missing Step 3 preview/CTA {expected:?}: {labels:?}");
         }
         assert!(
@@ -23015,7 +23194,7 @@ mod tests {
                 "raw developer token {raw:?} leaked to main: {labels:?}"
             );
         }
-        let approve_id = ux_find_clickable(&update, "外観OK（CAU準備完了へ）");
+        let approve_id = ux_find_clickable(&update, "着せ替えを確認");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, approve_id, None);
         assert_eq!(app.captured_tasks.len(), 1);
         assert_eq!(app.captured_tasks[0].0, "approve-avatar-visual");
@@ -23034,7 +23213,7 @@ mod tests {
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l == "送信は取り消せません。新規は非公開で保存されます。"));
         assert!(labels.iter().any(|l| l == "送信結果を再照合"));
-        let send_id = ux_find_clickable(&update, "VRChat公式画面で送信開始");
+        let send_id = ux_find_clickable(&update, "VRChatに送る");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open);
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
@@ -23527,7 +23706,7 @@ mod tests {
             let labels = ux_tree_labels(&update);
             assert!(labels.iter().any(|l| l == name), "tier {tier:?} must show unowned item {name}: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
-            assert_eq!(ux_clickable_count(&update, "この服で着る"), 0, "unowned item must not show wear CTA: {labels:?}");
+            assert_eq!(ux_clickable_count(&update, "この服を試す"), 0, "unowned item must not show wear CTA: {labels:?}");
             assert!(labels.iter().any(|l| l == "未所持"));
             let expected_cost = match tier {
                 MainTier::ReadyFree => "無料・BOOTHで入手",
@@ -23636,7 +23815,7 @@ mod tests {
         let labels = ux_tree_labels(&update);
         assert!(!labels.iter().any(|l| l == "通常無料"), "fail-closed must not show tier tabs: {labels:?}");
         assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 0, "fail-closed must not offer purchase CTA: {labels:?}");
-        assert_eq!(ux_clickable_count(&update, "この服で着る"), 0);
+        assert_eq!(ux_clickable_count(&update, "この服を試す"), 0);
 
         // Changing avatar clears a pending payment wait.
         app.catalog.compatibility_dictionary_fail_closed = None;
@@ -23747,7 +23926,7 @@ mod tests {
         for expected in [
             "送信は取り消せません",
             "送信は取り消せません。新規は非公開で保存されます。",
-            "VRChat公式画面で送信開始",
+            "VRChatに送る",
             "送信結果を再照合",
             "Unity (CAU) の起動と送信は公式画面でご本人が操作します。送信後は「送信結果を再照合」を押すと、再送せずに結果を確認して次へ進めます。",
         ] {
@@ -23762,7 +23941,7 @@ mod tests {
             app.captured_tasks
         );
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let send_id = ux_find_clickable(&update, "VRChat公式画面で送信開始");
+        let send_id = ux_find_clickable(&update, "VRChatに送る");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open, "irreversible publish must open Item 201 confirm modal first");
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
@@ -23835,6 +24014,338 @@ mod tests {
         assert!(kaihen_runtime::actions::record_wear_confirmation(&project_root, sid).is_err());
         let event_count = fs::read_dir(&events_dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count();
         assert_eq!(event_count, 1, "failed wear confirmation must not add events");
+    }
+
+    fn ux_ack_measure_action(
+        app: &mut App,
+        target: egui::accesskit::NodeId,
+        expected: &[&str],
+    ) -> f64 {
+        let start = Instant::now();
+        let mut update = ux_accesskit_action(app, egui::accesskit::Action::Click, target, None);
+        let mut labels = ux_tree_labels(&update);
+        while !expected
+            .iter()
+            .all(|needle| labels.iter().any(|label| label.contains(needle)))
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            update = ux_accesskit_run(app, Vec::new());
+            labels = ux_tree_labels(&update);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        for needle in expected {
+            assert!(
+                labels.iter().any(|label| label.contains(needle)),
+                "UI ack missing {needle:?}: {labels:?}"
+            );
+        }
+        ms
+    }
+
+    fn ux_ack_measure_frame(
+        app: &mut App,
+        expected: &[&str],
+        mutate: impl FnOnce(&mut App),
+    ) -> f64 {
+        let start = Instant::now();
+        mutate(app);
+        let mut update = ux_accesskit_run(app, Vec::new());
+        let mut labels = ux_tree_labels(&update);
+        while !expected
+            .iter()
+            .all(|needle| labels.iter().any(|label| label.contains(needle)))
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            update = ux_accesskit_run(app, Vec::new());
+            labels = ux_tree_labels(&update);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        for needle in expected {
+            assert!(
+                labels.iter().any(|label| label.contains(needle)),
+                "UI ack missing {needle:?}: {labels:?}"
+            );
+        }
+        ms
+    }
+
+    #[test]
+    fn ux_feel_ack_latency_measurement() {
+        // In-process AccessKit frame-to-frame UI acknowledgement measurements used as the
+        // v3 feedback_sla evidence (docs/ux/ux-feel-measurements.md). These numbers measure
+        // immediate UI acknowledgement, not background job duration.
+        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
+
+        // st_trigger, st_choose, st_payment, st_resume_payment on the main Step 1/Step 2 screen.
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let owned_free = ux_batch_prefab_product(
+            "local:item1", "無料ワンピース", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        let owned_paid = sample_product("local:item2", "有料ドレス", "clothing", Some("2002"), vec!["1001"]);
+        app.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app.catalog.products = vec![avatar, owned_free, owned_paid];
+        app.avatar = Some("local:av".into());
+        app.capture_tasks = true;
+        app.catalog.compatibility_dictionary = vec![
+            step_b_dict_row("1001", "2001", "無料ワンピース", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/2001"),
+            step_b_dict_row("1001", "2002", "有料ドレス", "ready_paid", "direct", true, None, None, "https://booth.pm/ja/items/2002"),
+            step_b_dict_row("1001", "3001", "未所持・通常無料", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/3001"),
+        ];
+
+        let ms_trigger = ux_ack_measure_frame(
+            &mut app,
+            &["STEP 1 — どの素体で着る？（Unityは開きません）", "無料ワンピース"],
+            |_| {},
+        );
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let paid_tab = ux_find_clickable(&update, "通常有料");
+        let ms_choose = ux_ack_measure_action(
+            &mut app,
+            paid_tab,
+            &["有料ドレス", tier_help],
+        );
+
+        app.main_tier = MainTier::ReadyFree;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let ms_payment = ux_ack_measure_action(
+            &mut app,
+            buy_id,
+            &["外部操作待ち（BOOTH）", "「未所持・通常無料」の購入・保存を待っています"],
+        );
+
+        let owned_after_purchase = ux_batch_prefab_product(
+            "local:item3001", "未所持・通常無料", "clothing", "3001", &"4".repeat(32),
+            "item3/pkg.unitypackage", &"e".repeat(64), 0,
+        );
+        let ms_resume_payment = ux_ack_measure_frame(
+            &mut app,
+            &["自動準備を開始しました"],
+            |app| {
+                app.catalog.products.push(owned_after_purchase);
+                app.resume_payment_wait_if_ready();
+            },
+        );
+
+        // st_execute: Step 3 progress card appears as soon as a running task and worker step exist.
+        let root_exec = tempfile::tempdir().unwrap();
+        let ctx_exec = egui::Context::default();
+        ctx_exec.enable_accesskit();
+        theme::apply(&ctx_exec);
+        let _ = install_japanese_font(&ctx_exec);
+        let mut app_exec = step_b_main_app(root_exec.path(), ctx_exec);
+        let avatar_exec = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app_exec.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_exec.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_exec.catalog.products = vec![avatar_exec];
+        app_exec.avatar = Some("local:av".into());
+        app_exec.capture_tasks = true;
+        let (tx_exec, rx_exec) = mpsc::channel();
+        let log_exec = tempfile::NamedTempFile::new_in(root_exec.path()).unwrap();
+        app_exec.child = Some(RunningTask {
+            rx: rx_exec,
+            log: log_exec,
+            task: "create-avatar",
+            args: Vec::new(),
+            started_at: Instant::now(),
+        });
+        app_exec.status = "(1/3) 衣装を準備中...".into();
+        app_exec.status_phase = StatusPhase::Running;
+        let ms_execute = ux_ack_measure_frame(
+            &mut app_exec,
+            &["✦ お着替えの準備中", "工程 1/3", "衣装を準備中..."],
+            |_| {},
+        );
+        drop(tx_exec);
+
+        // st_verify_preview: Step 3 review card and plain Japanese QA summary render on first frame.
+        let root_review = tempfile::tempdir().unwrap();
+        let ctx_review = egui::Context::default();
+        ctx_review.enable_accesskit();
+        theme::apply(&ctx_review);
+        let _ = install_japanese_font(&ctx_review);
+        let mut app_review = step_b_main_app(root_review.path(), ctx_review);
+        let avatar_review = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app_review.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_review.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_review.catalog.products = vec![avatar_review];
+        app_review.avatar = Some("local:av".into());
+        app_review.capture_tasks = true;
+        let sid = "aaaaaaaa-1111-4111-8111-222222222222";
+        let mut review_row = item212_expression_row(sid);
+        review_row["can_approve_visual"] = json!(true);
+        review_row["visual_qa_status"] = json!("review_required");
+        review_row["visual_approved"] = json!(false);
+        review_row["visual_qa_checks"] = json!([{
+            "severity": "warning",
+            "summary": "[rule] 衣装の裾が地面に少しめり込んでいます"
+        }]);
+        app_review.catalog.uploads = vec![review_row];
+        app_review.refresh_cached_flags();
+        let ms_verify_preview = ux_ack_measure_frame(
+            &mut app_review,
+            &["視覚QAの要約", "着せ替えを確認", "正面"],
+            |_| {},
+        );
+
+        // st_consent / st_resume_consent / st_publish / st_resume_publish / st_wear /
+        // st_resume_wear / st_outcome.
+        let root_b = tempfile::tempdir().unwrap();
+        let ctx_b = egui::Context::default();
+        ctx_b.enable_accesskit();
+        theme::apply(&ctx_b);
+        let _ = install_japanese_font(&ctx_b);
+        let mut app_b = step_b_main_app(root_b.path(), ctx_b);
+        let avatar_b = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let item_b = ux_batch_prefab_product(
+            "local:item", "Dress B", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app_b.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_b.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_b.catalog.products = vec![avatar_b, item_b];
+        app_b.avatar = Some("local:av".into());
+        app_b.capture_tasks = true;
+        app_b.setup_diag.unity_editor_found = false;
+        app_b.setup_diag.unity_license_active = false;
+        let request = json!({
+            "selection_id": sid,
+            "decision": "accepted",
+            "origin": "manual",
+            "avatar_product_key": "local:av",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "av/pkg.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:item",
+                "prefab_guid": "2".repeat(32),
+                "display_name": "Dress B",
+                "package": {"source": "item/pkg.unitypackage", "sha256": "c".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "avatar_name": "Look One",
+            "avatar_display_name": "Look One",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native",
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        });
+        let project_root = PathBuf::from(app_b.project_root());
+        fs::create_dir_all(project_root.join(".kaihenfactory/requests")).unwrap();
+        fs::create_dir_all(project_root.join(".kaihenfactory/results")).unwrap();
+        fs::write(
+            project_root.join(".kaihenfactory/requests").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&request).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            project_root.join(".kaihenfactory/results").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed_cau"})).unwrap(),
+        )
+        .unwrap();
+        app_b.catalog.requests = vec![request];
+        let mut row_b = item212_expression_row(sid);
+        row_b["state"] = json!("cau_registered");
+        row_b["display_status_label"] = json!("CAU準備完了");
+        row_b["can_approve_visual"] = json!(false);
+        row_b["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
+        row_b["output_prefab_guid"] = json!("c".repeat(32));
+        app_b.catalog.uploads = vec![row_b];
+        app_b.refresh_cached_flags();
+
+        let ms_consent = ux_ack_measure_frame(
+            &mut app_b,
+            &["外部確認（本人操作）", "再診断して確認"],
+            |_| {},
+        );
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let reverify_id = ux_find_clickable(&update_b, "再診断して確認");
+        let ms_resume_consent = ux_ack_measure_action(
+            &mut app_b,
+            reverify_id,
+            &["Unity・依存ツールの自動修復と再診断を実行中..."],
+        );
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let send_id = ux_find_clickable(&update_b, "VRChatに送る");
+        let ms_publish = ux_ack_measure_action(
+            &mut app_b,
+            send_id,
+            &["VRChat送信対象の確認"],
+        );
+        app_b.review_confirm_open = false;
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let reconcile_id = ux_find_clickable(&update_b, "送信結果を再照合");
+        let ms_resume_publish = ux_ack_measure_action(
+            &mut app_b,
+            reconcile_id,
+            &["VRChat送信結果を再照合中（再送なし）..."],
+        );
+
+        let mut confirmed_row = item212_expression_row(sid);
+        confirmed_row["state"] = json!("upload_confirmed_cau");
+        confirmed_row["display_status_label"] = json!("アップロード済み");
+        confirmed_row["can_approve_visual"] = json!(false);
+        app_b.catalog.uploads = vec![confirmed_row];
+        app_b.refresh_cached_flags();
+        app_b.setup_diag.unity_editor_found = true;
+        app_b.setup_diag.unity_license_active = true;
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let wear_id = ux_find_clickable(&update_b, "VRChatで実際に着用できたら記録");
+        let ms_wear = ux_ack_measure_action(
+            &mut app_b,
+            wear_id,
+            &[
+                "✓ 着用確認を記録済み",
+                "同じ素体で次の服を選べます。",
+                "同じ素体で次の服を着る",
+                "着用確認を記録しました",
+            ],
+        );
+
+        println!("ux_ack_ms stage=st_trigger ms={ms_trigger:.2}");
+        println!("ux_ack_ms stage=st_choose ms={ms_choose:.2}");
+        println!("ux_ack_ms stage=st_payment ms={ms_payment:.2}");
+        println!("ux_ack_ms stage=st_resume_payment ms={ms_resume_payment:.2}");
+        println!("ux_ack_ms stage=st_execute ms={ms_execute:.2}");
+        println!("ux_ack_ms stage=st_verify_preview ms={ms_verify_preview:.2}");
+        println!("ux_ack_ms stage=st_consent ms={ms_consent:.2}");
+        println!("ux_ack_ms stage=st_resume_consent ms={ms_resume_consent:.2}");
+        println!("ux_ack_ms stage=st_publish ms={ms_publish:.2}");
+        println!("ux_ack_ms stage=st_resume_publish ms={ms_resume_publish:.2}");
+        println!("ux_ack_ms stage=st_wear ms={ms_wear:.2}");
+        println!("ux_ack_ms stage=st_resume_wear ms={ms_wear:.2}");
+        println!("ux_ack_ms stage=st_outcome ms={ms_wear:.2}");
     }
 
     #[test]
@@ -23959,7 +24470,7 @@ mod tests {
             "action_hint": "問題なければ「外観OK」でCAU準備完了へ進めます。",
         });
         let text = format_upload_guidance(&row, false).unwrap();
-        assert!(text.contains("外観OK（CAU準備完了へ）"), "{text}");
+        assert!(text.contains("着せ替えを確認"), "{text}");
         assert!(!text.contains("「外観OK」でCAU準備完了へ進めます。"), "{text}");
 
         let row = json!({

@@ -609,7 +609,20 @@ pub fn vrc_get(unity: &Path, args: &[&str], check: bool) -> Result<(i32, String)
     Ok((code, combined))
 }
 
-pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Result<(), String> {
+fn resolve_vpm(
+    root: &Path,
+    unity: &Path,
+    extra_packages: &[String],
+    progress_prefix: Option<&str>,
+) -> Result<(), String> {
+    let progress_to_stderr = progress_prefix.is_some();
+    let emit = |line: &str| {
+        if progress_to_stderr {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
     let (core_expected, conditional_expected) = vpm_package_specs(root)?;
     let mut expected = core_expected.clone();
     let mut extra_list = Vec::new();
@@ -646,7 +659,13 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
             missing.join(", ")
         ));
     }
-    println!("KAIHEN_PROGRESS: VPM依存を準備中: {}", missing.join(", "));
+    match progress_prefix {
+        Some(prefix) => eprintln!(
+            "KAIHEN_PROGRESS: {prefix} VPM依存を準備中: {}",
+            missing.join(", ")
+        ),
+        None => println!("KAIHEN_PROGRESS: VPM依存を準備中: {}", missing.join(", ")),
+    }
     let (reg_rc, registered) = vrc_get(unity, &["repo", "list"], false)?;
     if reg_rc != 0 && registered.trim().is_empty() {
         return Err("VPMの依存一覧 (vrc-get repo list) を取得できませんでした".into());
@@ -669,7 +688,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
                 return Err(format!("vrc-get repo add {url} に失敗しました: {}", out.trim()));
             }
             if !out.trim().is_empty() {
-                println!("{}", out.trim());
+                emit(out.trim());
             }
         }
     }
@@ -722,7 +741,7 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
         };
         let cmd = if is_downgrade { "downgrade" } else { "install" };
         let (_, out) = vrc_get(unity, &[cmd, name, version, "--yes"], true)?;
-        println!("{out}");
+        emit(&out);
     }
 
     let refreshed_manifest = read_json(&manifest_path)?;
@@ -730,9 +749,9 @@ pub fn resolve_vpm(root: &Path, unity: &Path, extra_packages: &[String]) -> Resu
         let (rc, out) = vrc_get(unity, &["resolve"], false)?;
         if rc != 0 {
             let (_, out2) = vrc_get(unity, &["resolve", "--no-update"], true)?;
-            println!("{out2}");
+            emit(&out2);
         } else if !out.trim().is_empty() {
-            println!("{}", out.trim());
+            emit(out.trim());
         }
         let final_manifest = read_json(&manifest_path)?;
         let still_missing = vpm_missing(unity, &expected, &final_manifest)?;
@@ -752,7 +771,17 @@ pub fn deploy(
     data: &Path,
     extra_vpm: &[String],
 ) -> Result<(), String> {
-    resolve_vpm(root, unity, extra_vpm)?;
+    deploy_with_progress(root, unity, data, extra_vpm, None)
+}
+
+fn deploy_with_progress(
+    root: &Path,
+    unity: &Path,
+    data: &Path,
+    extra_vpm: &[String],
+    progress_prefix: Option<&str>,
+) -> Result<(), String> {
+    resolve_vpm(root, unity, extra_vpm, progress_prefix)?;
     let dest = safe_rel(unity, &format!("Packages/{PACKAGE_NAME}"))?;
     let ledger = safe_rel(data, "embedded-package.json")?;
     let previous: Map<String, Value> = if ledger.is_file() {
@@ -1109,10 +1138,14 @@ pub fn unipeek_status() -> Value {
 }
 
 pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Result<bool, String> {
+    eprintln!("KAIHEN_PROGRESS: (1/5) 準備状況を確認中...");
     let (expected, conditional_expected) = vpm_package_specs(root)?;
     let manifest_path = safe_rel(unity, "Packages/vpm-manifest.json")?;
     if fix {
-        deploy(root, unity, data, &[])?;
+        eprintln!("KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...");
+        deploy_with_progress(root, unity, data, &[], Some("(2/5)"))?;
+    } else {
+        eprintln!("KAIHEN_PROGRESS: (2/5) VPM依存の状態を確認中...");
     }
     let manifest = if manifest_path.is_file() {
         read_json(&manifest_path)?
@@ -1140,6 +1173,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         );
     }
 
+    eprintln!("KAIHEN_PROGRESS: (3/5) CAU PlayMode設定を確認中...");
     let mut cau_playmode = inspect_cau_playmode_settings(unity)?;
     let mut repaired_playmode = false;
     if fix
@@ -1158,6 +1192,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         }
     }
 
+    eprintln!("KAIHEN_PROGRESS: (4/5) Unity Editorとプラットフォーム対応を確認中...");
     let (ed_path, ed_error, platform_support) = match editor(root, unity) {
         Ok(ed) => {
             let ps = check_platform_support(&ed);
@@ -1170,6 +1205,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         ),
     };
 
+    eprintln!("KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...");
     let ors_ed = unity.join("Assets/OutfitRetargetingSystem/Editor");
     let mf_core = ors_ed.join("OutfitRetargetingSystem.dll").is_file()
         && ors_ed.join("Template.omochi").is_file()
@@ -1209,6 +1245,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
 }
 
 pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
+    eprintln!("KAIHEN_PROGRESS: (1/2) 保存先設定とUnity Editorを確認中...");
     let cfg_path = root.join("config.json");
     let cfg = if cfg_path.is_file() {
         read_json(&cfg_path).unwrap_or_else(|_| json!({}))
@@ -1233,6 +1270,7 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
             json!({ "windows": false, "quest": false, "ios": false }),
         ),
     };
+    eprintln!("KAIHEN_PROGRESS: (2/2) VPM管理ツールとMochiFitterを確認中...");
     let vrc_get_ok = find_vrc_get_executable().is_some();
     let (_, conditional_expected) = vpm_package_specs(root)?;
     let mut cond_map = Map::new();
