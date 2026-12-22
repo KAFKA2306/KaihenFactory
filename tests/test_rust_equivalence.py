@@ -259,6 +259,9 @@ class RustEquivalenceTests(unittest.TestCase):
                 timeout=30,
             )
             self.assertEqual(rs_proc.returncode, 0 if py_ok else 2, rs_proc.stderr)
+            self.assertNotIn("KAIHEN_PROGRESS:", rs_proc.stdout)
+            self.assertIn("KAIHEN_PROGRESS: (1/2)", rs_proc.stderr)
+            self.assertIn("KAIHEN_PROGRESS: (2/2)", rs_proc.stderr)
             rs_pre = json.loads(rs_proc.stdout)
             for key in (
                 "unity_project",
@@ -295,6 +298,9 @@ class RustEquivalenceTests(unittest.TestCase):
             self.assertEqual(
                 rs_init_proc.returncode, 0 if py_init_ok else 2, rs_init_proc.stderr
             )
+            self.assertNotIn("KAIHEN_PROGRESS:", rs_init_proc.stdout)
+            for step in range(1, 6):
+                self.assertIn(f"KAIHEN_PROGRESS: ({step}/5)", rs_init_proc.stderr)
             rs_init = json.loads(rs_init_proc.stdout)
             for key in (
                 "platform_support",

@@ -3507,7 +3507,12 @@ def vrc_get(unity, *args, check=True):
     return result.stdout if check else (result.returncode, result.stdout)
 
 
-def resolve_vpm(unity, extra_packages=None):
+def resolve_vpm(unity, extra_packages=None, *, progress_prefix=None):
+    progress_to_stderr = progress_prefix is not None
+
+    def emit(line):
+        print(line, file=sys.stderr if progress_to_stderr else sys.stdout, flush=True)
+
     core_expected, conditional_expected = vpm_package_specs()
     expected = dict(core_expected)
     extra_list = []
@@ -3528,7 +3533,8 @@ def resolve_vpm(unity, extra_packages=None):
     marker = safe(unity, ".kaihenfactory/project.json")
     if not marker.is_file() or not read_json(marker).get("template"):
         raise ValueError("管理外のプロジェクトはVPMで依存を準備してください: " + ", ".join(missing))
-    print("KAIHEN_PROGRESS: VPM依存を準備中: " + ", ".join(missing), flush=True)
+    prefix = f"{progress_prefix} " if progress_prefix else ""
+    emit(f"KAIHEN_PROGRESS: {prefix}VPM依存を準備中: " + ", ".join(missing))
     registered_rc, registered = vrc_get(unity, "repo", "list", check=False)
     if registered_rc and not registered.strip():
         raise RuntimeError("VPM依存の一覧 (vrc-get repo list) を取得できませんでした。")
@@ -3544,7 +3550,7 @@ def resolve_vpm(unity, extra_packages=None):
             if rc and "already repository added" not in out:
                 raise RuntimeError(f"vrc-get repo add {url} 失敗: {out.strip()}")
             if out.strip():
-                print(out.strip(), flush=True)
+                emit(out.strip())
 
     # A bare VPM project dependency version means >=, not exact.
     locked = manifest.get("locked", {})
@@ -3562,19 +3568,19 @@ def resolve_vpm(unity, extra_packages=None):
         if actual == version:
             continue
         command = "downgrade" if actual and Version.parse(actual) >= Version.parse(version) else "install"
-        print(vrc_get(unity, command, name, version, "--yes"), flush=True)
+        emit(vrc_get(unity, command, name, version, "--yes"))
     if vpm_missing(unity, expected, read_json(manifest_path)):
         rc, out = vrc_get(unity, "resolve", check=False)
         if rc:
             # Dead third-party repos can break remote metadata refresh; retry using local repo cache if present.
-            print(vrc_get(unity, "resolve", "--no-update"), flush=True)
+            emit(vrc_get(unity, "resolve", "--no-update"))
         elif out.strip():
-            print(out.strip(), flush=True)
+            emit(out.strip())
         if missing := vpm_missing(unity, expected, read_json(manifest_path)):
             raise ValueError("必要なVPMパッケージが揃っていません: " + ", ".join(missing))
 
-def deploy(unity, data, *, extra_vpm=None):
-    resolve_vpm(unity, extra_packages=extra_vpm)
+def deploy(unity, data, *, extra_vpm=None, progress_prefix=None):
+    resolve_vpm(unity, extra_packages=extra_vpm, progress_prefix=progress_prefix)
     source = ROOT / "unity"
     dest = safe(unity, "Packages/" + PACKAGE)
     ledger = safe(data, "embedded-package.json")
@@ -5446,12 +5452,16 @@ def repair_cau_playmode_settings(unity):
 
 def run_check_setup(unity, data, *, fix=False):
     """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, CAU PlayMode, and MochiFitter readiness."""
+    print("KAIHEN_PROGRESS: (1/5) 準備状況を確認中...", file=sys.stderr, flush=True)
     expected, conditional_expected = vpm_package_specs()
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     if fix:
-        deploy(unity, data)
+        print("KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...", file=sys.stderr, flush=True)
+        deploy(unity, data, progress_prefix="(2/5)")
         manifest = read_json(manifest_path) if manifest_path.is_file() else {}
+    else:
+        print("KAIHEN_PROGRESS: (2/5) VPM依存の状態を確認中...", file=sys.stderr, flush=True)
     missing = vpm_missing(unity, expected, manifest)
     conditional_status = {
         pkg_id: {
@@ -5461,6 +5471,7 @@ def run_check_setup(unity, data, *, fix=False):
         }
         for pkg_id, ver in conditional_expected.items()
     }
+    print("KAIHEN_PROGRESS: (3/5) CAU PlayMode設定を確認中...", file=sys.stderr, flush=True)
     cau_playmode = inspect_cau_playmode_settings(unity)
     repaired_playmode = False
     if fix and cau_playmode["editor_settings_found"] and not cau_playmode["reload_domain_disabled"]:
@@ -5470,6 +5481,7 @@ def run_check_setup(unity, data, *, fix=False):
     warnings = []
     if not cau_playmode["reload_domain_disabled"] and cau_playmode.get("warning"):
         warnings.append(cau_playmode["warning"])
+    print("KAIHEN_PROGRESS: (4/5) Unity Editorとプラットフォーム対応を確認中...", file=sys.stderr, flush=True)
     try:
         ed = editor(unity)
         ed_path = str(ed)
@@ -5479,6 +5491,7 @@ def run_check_setup(unity, data, *, fix=False):
         ed_path = None
         ed_error = str(exc)
         platform_support = {"windows": False, "quest": False, "ios": False}
+    print("KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...", file=sys.stderr, flush=True)
     ors_ed = unity / "Assets/OutfitRetargetingSystem/Editor"
     mf_core = (
         (ors_ed / "OutfitRetargetingSystem.dll").is_file()
@@ -5514,6 +5527,7 @@ def run_check_setup(unity, data, *, fix=False):
 
 def run_check_setup_preinit():
     """Read-only environment diagnostics before BOOTH_ROOT or Unity workspace is initialized."""
+    print("KAIHEN_PROGRESS: (1/2) 保存先設定とUnity Editorを確認中...", file=sys.stderr, flush=True)
     cfg_path = ROOT / "config.json"
     cfg = read_json(cfg_path) if cfg_path.is_file() else {}
     booth_raw = (cfg.get("paths") or {}).get("BOOTH_ROOT")
@@ -5527,6 +5541,7 @@ def run_check_setup_preinit():
         ed_path = None
         ed_error = f"Unity {DEFAULT_UNITY_VERSION} が見つかりません"
         platform_support = {"windows": False, "quest": False, "ios": False}
+    print("KAIHEN_PROGRESS: (2/2) VPM管理ツールとMochiFitterを確認中...", file=sys.stderr, flush=True)
     vrc_get_ok = shutil.which("vrc-get") is not None
     _, conditional_expected = vpm_package_specs()
     mf_downloaded = mochifitter_package_downloaded(None)

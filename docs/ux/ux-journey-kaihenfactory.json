@@ -1,5 +1,5 @@
 {
-  "schema": "kafstyler-ux-journey/v2",
+  "schema": "kafstyler-ux-journey/v3",
   "domain": "KaihenFactory — BOOTH購入衣装からVRChatアバター改変・着用まで（Unityを裏の実行エンジンにした委任体験）",
   "persona": {
     "who": "VRChatでBOOTH購入衣装を着たいが、UnityのHierarchy/Inspector/赤いエラー画面やVCC・MochiFitterの内部手順を学びたくない本人。アバター改変の結果とVRChatでの着用を楽しみたい。",
@@ -79,6 +79,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_first_run_onboarding_is_one_card_with_inline_folder_picker_and_no_advanced_detour, step_b_main_first_run_has_single_primary_cta_and_no_developer_chrome; Step D measure_happy_phase1 + measure_happy_full (isolated synthetic fixture; 6 clicks + 2 typed paths, config persisted); screenshots/first-run.png, screenshots/step-1-avatar.png. Limitation: real BOOTH folder assets and new-avatar Unity import were not executed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "STEP 1 の見出しと登録済み素体カードが起動直後に表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.008,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_trigger ms=8.00"
+        }
       }
     },
     {
@@ -90,8 +100,8 @@
       ],
       "user_intent": "選んだ素体に合う衣装を4区分から選ぶ。再編集時は置換かキャンセルかを決める",
       "user_question": "この素体に合う服はどれ？無料か有料か、今すぐ着られるか、買う必要があるか？",
-      "action_placed_here": "4区分タブ＋区分内検索の衣装ギャラリー。カードごとに区分・適合状態・費用ラベル・所持状態を事前表示し、所持済みは「この服で着る」、未所持は「BOOTHで購入」、未所持候補・対応未確認停止は区分タブ外の共通一覧に「BOOTHで購入」「理由を見る」を表示。再編集時は上部バナーに「置換保存」と「キャンセル」",
-      "clarity_signal": "通常無料／通常有料／MochiFitter無料対応／MochiFitter有料対応の4区分が並び、所持済みは「無料・今すぐ」「有料・所持済み」等の費用ラベルと「この服で着る」、未所持は「無料・BOOTHで入手」「有料・BOOTHで購入」等と「BOOTHで購入」、未確認・非対応は区分外の停止一覧と「理由を見る」で示される",
+      "action_placed_here": "4区分タブ＋区分内検索の衣装ギャラリー。カードごとに区分・適合状態・費用ラベル・所持状態を事前表示し、所持済みは「この服を試す」、未所持は「BOOTHで購入」、未所持候補・対応未確認停止は区分タブ外の共通一覧に「BOOTHで購入」「理由を見る」を表示。再編集時は上部バナーに「置換保存」と「キャンセル」",
+      "clarity_signal": "通常無料／通常有料／MochiFitter無料対応／MochiFitter有料対応の4区分が並び、所持済みは「無料・今すぐ」「有料・所持済み」等の費用ラベルと「この服を試す」、未所持は「無料・BOOTHで入手」「有料・BOOTHで購入」等と「BOOTHで購入」、未確認・非対応は区分外の停止一覧と「理由を見る」で示される",
       "delegation_guarantee": "対応判定は公開メタデータのみの配信dbt辞書を0トークンで決定的に参照し、未確認・取得失敗は明示停止して無料や非対応に偽装しない",
       "actor": "shared",
       "hassle_eliminated": "VRCatalogue・BOOTH説明・MochiFitter一覧を横断する対応調査と、所持・未所持の判定をなくす",
@@ -120,6 +130,25 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta, step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering, filter_and_search_cache_behaves_deterministically; Step D measure_happy_full + measure_search (4 tiers switched; owned/unowned labels; query サマー); screenshots/step-2-*.png. Limitation: synthetic compatibility dictionary and previews only; real BOOTH inventory not used.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "4区分タブ切替で対象衣装一覧と常時1行ヘルプが即時更新される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.00225,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_choose ms=2.25"
+        }
+      },
+      "selection_feel": {
+        "inline_help_present": true,
+        "primary_emphasis": true,
+        "default_path_ready": true,
+        "source_evidence": {
+          "file": "src/main.rs",
+          "contains": "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。"
+        }
       }
     },
     {
@@ -141,12 +170,24 @@
       "eliminable_hassle": [],
       "failure_recovery": {
         "plain_message": "購入または保存がまだ確認できていないため、自動処理は開始していません。",
-        "safe_next_step": "BOOTH公式画面での購入・保存を済ませてから、表示された再確認ボタンを押してください。"
+        "safe_next_step": "BOOTH公式画面での購入・保存を済ませてから、表示された再確認ボタンを押してください。",
+        "retry_action": "BOOTH公式画面で購入・保存を済ませた後に「再同期して確認」を押す",
+        "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering, step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full (synthetic unowned BOOTH CTA and boundary labels); screenshots/step-2-ready-free.png, screenshots/step-2-unconfirmed-reason.png, screenshots/step-3-boundary.png. Limitation: actual BOOTH purchase/download and save-detection resume were not executed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「BOOTHで購入」押下で外部操作待ちカードと再開条件が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.00549,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_payment ms=5.49"
+        }
       }
     },
     {
@@ -167,12 +208,24 @@
       "eliminable_hassle": [],
       "failure_recovery": {
         "plain_message": "購入・保存は確認できましたが、衣装の読み込みで問題が見つかりました。",
-        "safe_next_step": "詳細・実験タブの取得状況を確認するか、別の衣装を選んでください。"
+        "safe_next_step": "詳細・実験タブの取得状況を確認するか、別の衣装を選んでください。",
+        "retry_action": "詳細・実験タブで取得状況を確認してから、同じ衣装をもう一度選んで再実行する",
+        "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering (payment-wait projection/resume contract), step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full synthetic boundary/STEP 3 labels; docs/ux/ux-blueprint.md §4. Limitation: actual BOOTH Library Manager save detection and automatic resume were not executed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "購入保存の検知後に「自動準備を開始しました」と選択保持が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01481,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_resume_payment ms=14.81"
+        }
       }
     },
     {
@@ -194,6 +247,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, step_b_advanced_isolation_face_emo_optional_deletions_and_main_text_inputs, step_c_upload_guidance_is_code_driven_without_replace_chain; Step D measure_happy_full review fixture (synthetic preview PNGs; progress/QA labels); screenshots/step-3-review.png. Limitation: real Unity Batchmode, MochiFitter conversion, dependency closure and GUID collision execution were not run on real assets.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "準備開始で STEP 3 の進捗カードと工程バーが即時表示され、KAIHEN_PROGRESS で更新される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.00735,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_execute ms=7.35"
+        }
       }
     },
     {
@@ -205,7 +268,7 @@
       ],
       "user_intent": "出来上がった改変アバターを4アングル・顔・表情で確認し、CAU準備完了まで進める",
       "user_question": "見た目や表情に問題はない？もう送信へ進める？",
-      "action_placed_here": "STEP 3 の確認エリア。4アングル・顔・表情のプレビュー表示枠、日本語の視覚QA要約（警告は初期開、生コード非露出）、CAU準備状況、表情プレビューが無い場合の理由表示、および「外観OK（CAU準備完了へ）」の単一CTA（実描画・CAU生成の実行は実験的）",
+      "action_placed_here": "STEP 3 の確認エリア。4アングル・顔・表情のプレビュー表示枠、日本語の視覚QA要約（警告は初期開、生コード非露出）、CAU準備状況、表情プレビューが無い場合の理由表示、および「着せ替えを確認」の単一CTA（実描画・CAU生成の実行は実験的）",
       "clarity_signal": "警告は日本語に翻訳して要点だけを常時表示し、生のチェックコードや英語ラベルを主画面に出さない",
       "delegation_guarantee": "4アングル＋顔＋表情の自動プレビューとCAU準備を自動生成し、未達時は該当箇所だけをその場で示す。Face Emoの自動初期設定の成否を前提にせず、既存アバターのFace Emo資産は変更・削除せず保全する",
       "actor": "system",
@@ -213,8 +276,18 @@
       "eliminable_hassle": [],
       "proof_ref": {
         "kind": "command_test",
-        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, gallery_upload_labels_use_rule_based_display_name_and_confirmation_state, item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows; Step D measure_happy_full Step 3 review (外観要確認, 視覚QAの要約, 表情プレビューなし理由, 外観OK（CAU準備完了へ）); screenshots/step-3-review.png. Limitation: preview images were synthetic PNGs; real 4-angle rendering, visual QA generation and CAU setup generation were not executed.",
+        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, gallery_upload_labels_use_rule_based_display_name_and_confirmation_state, item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows; Step D measure_happy_full Step 3 review (外観要確認, 視覚QAの要約, 表情プレビューなし理由, 着せ替えを確認); screenshots/step-3-review.png. Limitation: preview images were synthetic PNGs; real 4-angle rendering, visual QA generation and CAU setup generation were not executed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "Step 3 確認カード・日本語視覚QA要約・「着せ替えを確認」が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01148,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_verify_preview ms=11.48"
+        }
       }
     },
     {
@@ -239,6 +312,18 @@
         "kind": "command_test",
         "ref": "Step D measure_failure: launch-to-orphan-.meta error 9.21s, repair while orphan persists 5.53s still blocked, repair after removal 8.49s recovered; screenshots/failure-orphan-meta.png, screenshots/failure-orphan-recovered.png; cargo test --locked --release: step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path. Limitation: isolated synthetic orphan .meta fixture only.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「再診断して修復」押下直後に実行中表示と進捗バーが現れ、完了またはブロック結果で状態が更新される",
+        "max_wait_sec": 10.0,
+        "measured_wait_sec": 8.49,
+        "wait_scope": "job_elapsed",
+        "progress_visible": true,
+        "progress_signal": "KAIHEN_PROGRESS: (1/5)〜(5/5) を stderr に逐次出力し、GUI は最新行を工程バー（工程 n/5）に反映する",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_job_elapsed stage=st_recovery measured_wait_sec=8.49 wait_scope=job_elapsed"
+        }
       }
     },
     {
@@ -259,12 +344,24 @@
       "eliminable_hassle": [],
       "failure_recovery": {
         "plain_message": "公式画面での認証またはログインがまだ完了していません。",
-        "safe_next_step": "開いた公式画面で認証・ログインを済ませてから、表示された再確認ボタンを押してください。"
+        "safe_next_step": "開いた公式画面で認証・ログインを済ませてから、表示された再確認ボタンを押してください。",
+        "retry_action": "公式画面で認証・ログインを済ませた後に「再診断して確認」を押す",
+        "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary + publish-confirm fixture (外部確認（本人操作）, Unityライセンス: 未認証, VRChatログイン: 公式画面で確認, 新規は非公開); screenshots/step-3-boundary.png, screenshots/step-3-publish-confirm.png. Limitation: real Unity license authentication and VRChat login were not performed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「外部確認（本人操作）」カードと「再診断して確認」が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01236,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_consent ms=12.36"
+        }
       }
     },
     {
@@ -277,7 +374,7 @@
       "user_intent": "認証完了を受けてCAU送信準備を再開する",
       "user_question": "認証は反映された？次は何を押す？",
       "action_placed_here": "CAU対象と送信設定の再照合と、Unity（CAU）起動準備の再開。送信はまだ行わない旨の表示",
-      "clarity_signal": "「認証を確認しました。次はVRChat公式画面で送信開始です」と明確に示される",
+      "clarity_signal": "外部確認カードで「再診断して確認」を押すと状態が更新され、送信境界では「VRChatに送る」から公式画面へ進むことが明確に示される",
       "delegation_guarantee": "認証完了を検知して送信設定の検証を再開し、必要な確認だけを次の境界として提示する",
       "actor": "system",
       "hassle_eliminated": "認証後の再設定・再検証を手動でやり直す手間をなくす",
@@ -286,6 +383,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary fixture (再診断して確認, 再開条件, 送信結果を再照合); docs/ux/ux-blueprint.md §4; first-timer AI proxy clicked 再診断して確認 and observed updated status. Limitation: actual Unity license/VRChat login state changes were not performed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「再診断して確認」押下で実行中表示が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.0096,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_resume_consent ms=9.60"
+        }
       }
     },
     {
@@ -296,7 +403,7 @@
       ],
       "user_intent": "VRChat公式画面（Unity CAU）で最終Upload開始ボタンを押す",
       "user_question": "今押すと何が起きる？取り消せる？",
-      "action_placed_here": "STEP 3 の送信境界カード。「VRChat公式画面で送信開始」の単一CTAと、送信は取り消せないこと・新規は非公開で保存されることの事前表示、および「VRChat送信対象の確認」モーダル（送信対象から外す／この1件を確認して Unity (CAU) を開く／キャンセル）",
+      "action_placed_here": "STEP 3 の送信境界カード。「VRChatに送る」の単一CTAと、送信は取り消せないこと・新規は非公開で保存されることの事前表示、および「VRChat送信対象の確認」モーダル（送信対象から外す／この1件を確認して Unity (CAU) を開く／キャンセル）",
       "clarity_signal": "送信はVRChat公式画面で本人が開始し、アップロードは取り消せないこと、新規は非公開で更新は既存設定を維持することが示される",
       "delegation_guarantee": "送信は代行せず、押した後に結果を再送なしで照合記録し、完了を検知して続きへ自動で進む",
       "actor": "human_boundary",
@@ -306,12 +413,24 @@
       "eliminable_hassle": [],
       "failure_recovery": {
         "plain_message": "VRChat公式画面での送信開始がまだ確認できません。",
-        "safe_next_step": "公式画面でUpload開始を押したか確認し、完了後に表示された再確認ボタンを押してください。"
+        "safe_next_step": "公式画面でUpload開始を押したか確認し、完了後に表示された再確認ボタンを押してください。",
+        "retry_action": "公式画面でUpload開始を押した後に「送信結果を再照合」を押す（再送しない）",
+        "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full opened VRChat送信対象の確認 modal (送信対象から外す, この1件を確認して Unity (CAU) を開く, キャンセル) and verified 送信は取り消せません。新規は非公開で保存されます。; screenshots/step-3-publish-confirm.png. Limitation: Unity (CAU) launch and actual VRChat Upload were not clicked.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「VRChatに送る」押下で「VRChat送信対象の確認」モーダルが即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.00612,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_publish ms=6.12"
+        }
       }
     },
     {
@@ -333,6 +452,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full wear fixture showed 送信確認済み, VRChatへのアップロードを確認済みです。 and 送信結果を再照合; screenshots/step-3-wear-confirmed.png. Limitation: actual VRChat upload result reconciliation was not executed; row was synthetic.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「送信結果を再照合」押下で再照合中表示が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.00971,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_resume_publish ms=9.71"
+        }
       }
     },
     {
@@ -354,12 +483,24 @@
       "eliminable_hassle": [],
       "failure_recovery": {
         "plain_message": "VRChat内での着用確認がまだ記録されていません。",
-        "safe_next_step": "VRChat内で着用を確認してから「着用を確認しました」を押すか、詳細・実験タブで送信結果を確認してください。"
+        "safe_next_step": "VRChat内で着用を確認してから「VRChatで実際に着用できたら記録」を押すか、詳細・実験タブで送信結果を確認してください。",
+        "retry_action": "VRChat内で着用を確認してから「VRChatで実際に着用できたら記録」を押す",
+        "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, record_wear_confirmation_logs_event_idempotently_and_fails_closed; Step D measure_happy_full wear fixture showed VRChatで実際に着用できたら記録; screenshots/step-3-wear-confirmed.png. Limitation: actual VRChat in-game wear was not performed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "「VRChatで実際に着用できたら記録」押下で記録済みバッジが即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01528,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_wear ms=15.28"
+        }
       }
     },
     {
@@ -382,6 +523,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, record_wear_confirmation_logs_event_idempotently_and_fails_closed; Step D measure_happy_full wear fixture showed 同じ素体で次の服を着る; screenshots/step-3-wear-confirmed.png. Limitation: real wear recording by the user and real VRChat session were not performed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "着用記録後に次回下書き状態と次イベントの案内が即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01528,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_resume_wear ms=15.28"
+        }
       }
     },
     {
@@ -404,6 +555,16 @@
         "kind": "command_test",
         "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify, step_b_main_step3_progress_plain_qa_official_upload_and_error_card; Step D measure_happy_full wear fixture (送信確認済み, 同じ素体で次の服を着る); screenshots/step-3-wear-confirmed.png. Limitation: full real BOOTH purchase -> Unity -> VRChat wear end-to-end path was not executed.",
         "proven": true
+      },
+      "feedback_sla": {
+        "ack_signal": "完了サマリと「同じ素体で次の服を着る」次回CTAが即時表示される",
+        "max_wait_sec": 1.0,
+        "measured_wait_sec": 0.01528,
+        "wait_scope": "ui_ack",
+        "source_evidence": {
+          "file": "docs/ux/ux-feel-measurements.md",
+          "contains": "ux_ack_ms stage=st_outcome ms=15.28"
+        }
       }
     }
   ],
@@ -448,7 +609,7 @@
     },
     {
       "id": "f_owned_cta",
-      "name": "所持済み衣装の単一CTA「この服で着る」と自動準備開始",
+      "name": "所持済み衣装の単一CTA「この服を試す」と自動準備開始",
       "story_ids": [
         "s2"
       ],
@@ -550,7 +711,7 @@
     },
     {
       "id": "f_cau_prep_cta",
-      "name": "CAU準備状況の表示と「外観OK（CAU準備完了へ）」単一CTA",
+      "name": "CAU準備状況の表示と「着せ替えを確認」単一CTA",
       "story_ids": [
         "s3",
         "s4"
@@ -814,7 +975,7 @@
     {
       "id": "happy_path",
       "status": "verified",
-      "evidence": "Step D 実測（隔離した合成 fixture で実アプリを操作）: measure_happy_phase1 は初回保存先選択を6クリック＋パス入力2回で完遂し設定保存を確認（起動〜初回画面5.88秒、BOOTHフォルダ選択41.32秒、作業フォルダ選択〜同期完了5.93秒、合計90.87秒。UIオートメーション待ちを含む）。measure_happy_full は素体選択1クリック→4区分全切替→未確認理由展開→Step 3確認（外観要確認/QA要約/表情なし理由/外観OK CTA）→送信対象確認モーダル→着用確認表示を確認。証跡: docs/ux/ux-blueprint.md §4 と screenshots/first-run.png, step-1-avatar.png, step-2-*.png, step-3-review.png, step-3-boundary.png, step-3-publish-confirm.png, step-3-wear-confirmed.png。回帰: cargo test --locked --release の step_b/step_c テスト群。限界: 実BOOTH購入・実アセットのUnity Batchmode変換・実VRChat送信/着用は実行していない。"
+      "evidence": "Step D 実測（隔離した合成 fixture で実アプリを操作）: measure_happy_phase1 は初回保存先選択を6クリック＋パス入力2回で完遂し設定保存を確認（起動〜初回画面5.88秒、BOOTHフォルダ選択41.32秒、作業フォルダ選択〜同期完了5.93秒、合計90.87秒。UIオートメーション待ちを含む）。measure_happy_full は素体選択1クリック→4区分全切替→未確認理由展開→Step 3確認（外観要確認/QA要約/表情なし理由/着せ替えを確認 CTA）→送信対象確認モーダル→着用確認表示を確認。証跡: docs/ux/ux-blueprint.md §4 と screenshots/first-run.png, step-1-avatar.png, step-2-*.png, step-3-review.png, step-3-boundary.png, step-3-publish-confirm.png, step-3-wear-confirmed.png。回帰: cargo test --locked --release の step_b/step_c テスト群。限界: 実BOOTH購入・実アセットのUnity Batchmode変換・実VRChat送信/着用は実行していない。"
     },
     {
       "id": "first_timer_clarity",
@@ -824,12 +985,12 @@
     {
       "id": "failure_recovery",
       "status": "verified",
-      "evidence": "Step D measure_failure（隔離した合成孤立 .meta fixture）: 起動からエラーカード検出まで9.21秒（検出待ち3.03秒）、孤立ファイルが残る状態での「再診断して修復」は5.53秒でブロック維持、孤立ファイル削除後の「再診断して修復」は8.49秒で通常画面へ回復し「変更なし：商品 2件・Vault 12ファイル（dbt再構築なし）」とエラーカード消滅を確認。エラーカードは原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示した。証跡: docs/ux/ux-blueprint.md §4、screenshots/failure-orphan-meta.png、failure-orphan-recovered.png。回帰: cargo test --locked --release の step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path, marked_ownership_is_recovered_and_unmanaged_content_is_preserved。限界: 実アセットの孤立 .meta や Unity 側復旧は未実行。"
+      "evidence": "Step D measure_failure（隔離した合成孤立 .meta fixture）: 起動からエラーカード検出まで9.21秒（検出待ち3.03秒）、孤立ファイルが残る状態での「再診断して修復」は5.53秒でブロック維持、孤立ファイル削除後の「再診断して修復」は8.49秒で通常画面へ回復し「変更なし：商品 2件・Vault 12ファイル（dbt再構築なし）」とエラーカード消滅を確認。エラーカードは原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示した。証跡: docs/ux/ux-blueprint.md §4、screenshots/failure-orphan-meta.png、failure-orphan-recovered.png。回帰: cargo test --locked --release の step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path, marked_ownership_is_recovered_and_unmanaged_content_is_preserved。限界: 実アセットの孤立 .meta や Unity 側復旧は未実行。 修正: check-setup / check-setup --fix（「再診断して修復」）は stderr に KAIHEN_PROGRESS: (1/5)〜(5/5) を逐次出力して GUI の工程バーを更新し、stdout は JSON のまま維持する。回帰: tests/test_cli.py の test_check_setup_emits_progress_to_stderr_and_keeps_stdout_json と tests/test_rust_equivalence.py の test_check_setup_equivalence_preinit_and_initialized。"
     },
     {
       "id": "cost_and_tier_clarity",
       "status": "verified",
-      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-four-tiers.png, step-2-search.png, step-2-unconfirmed-reason.png（step-2-four-tiers.png は Step C の旧撮影から Step D 修正後ビルド＋同一隔離 fixture の再撮影に差し替え）。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。"
+      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-four-tiers.png, step-2-search.png, step-2-unconfirmed-reason.png（step-2-four-tiers.png は Step C の旧撮影から Step D 修正後ビルド＋同一隔離 fixture の再撮影に差し替え）。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。 また4区分タブ直下に常時表示の1行ヘルプ「通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。」を追加し、初期表示とタブ切替後の回帰 assertion を step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta に追加した。"
     },
     {
       "id": "item_300_item304_trust_foundation",

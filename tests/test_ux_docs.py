@@ -118,7 +118,7 @@ class UxDocsRegressionTests(unittest.TestCase):
 
     def test_ux_manifest_and_blueprint_evidence_are_complete(self):
         manifest = json.loads((UX / "ux-journey-kaihenfactory.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["schema"], "kafstyler-ux-journey/v2")
+        self.assertEqual(manifest["schema"], "kafstyler-ux-journey/v3")
         self.assertEqual(len(manifest["user_stories"]), 7)
         self.assertEqual(len(manifest["journey_stages"]), 14)
         self.assertEqual(len(manifest["features"]), 45)
@@ -131,6 +131,43 @@ class UxDocsRegressionTests(unittest.TestCase):
             self.assertTrue(proof["proven"], stage["id"])
             self.assertTrue(proof["ref"].strip(), stage["id"])
             self.assertIn("Limitation:", proof["ref"], stage["id"])
+
+            sla = stage.get("feedback_sla")
+            self.assertIsNotNone(sla, stage["id"])
+            self.assertIn(sla.get("wait_scope"), ("ui_ack", "job_elapsed"), stage["id"])
+            self.assertIsInstance(sla.get("measured_wait_sec"), (int, float), stage["id"])
+            self.assertIsInstance(sla.get("max_wait_sec"), (int, float), stage["id"])
+            self.assertGreater(sla["max_wait_sec"], 0, stage["id"])
+            evidence = sla.get("source_evidence", {})
+            evidence_path = ROOT / evidence.get("file", "")
+            self.assertTrue(evidence_path.is_file(), f"{stage['id']}: missing {evidence_path}")
+            self.assertIn(
+                evidence.get("contains", ""),
+                evidence_path.read_text(encoding="utf-8"),
+                f"{stage['id']}: source_evidence marker not found",
+            )
+            if sla["wait_scope"] == "ui_ack":
+                self.assertLessEqual(sla["measured_wait_sec"], sla["max_wait_sec"], stage["id"])
+            else:
+                self.assertTrue(sla.get("progress_visible"), stage["id"])
+                self.assertTrue(sla.get("progress_signal", "").strip(), stage["id"])
+
+        choose = next(s for s in manifest["journey_stages"] if s["id"] == "st_choose")
+        selection_feel = choose.get("selection_feel", {})
+        self.assertTrue(selection_feel.get("inline_help_present"))
+        self.assertTrue(selection_feel.get("primary_emphasis"))
+        self.assertTrue(selection_feel.get("default_path_ready"))
+        help_evidence = selection_feel.get("source_evidence", {})
+        self.assertIn(help_evidence.get("file"), ("src/main.rs",))
+        self.assertIn(
+            help_evidence.get("contains", ""),
+            read(help_evidence["file"]),
+        )
+
+        measurements = read("docs/ux/ux-feel-measurements.md")
+        self.assertIn("ux_ack_ms stage=st_choose", measurements)
+        self.assertIn("ux_job_elapsed stage=st_recovery measured_wait_sec=8.49", measurements)
+        self.assertIn("KAIHEN_PROGRESS: (1/5)", measurements)
 
         checks = {c["id"]: c for c in manifest["validation_checks"]}
         for check in checks.values():
@@ -196,6 +233,7 @@ class UxDocsRegressionTests(unittest.TestCase):
         for rel in (
             "docs/feature-guarantee.md",
             "docs/ux/ux-blueprint.md",
+            "docs/ux/ux-feel-measurements.md",
             "docs/ux/ux-journey-kaihenfactory.json",
             "README.md",
             "docs/booth-listing.md",
