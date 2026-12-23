@@ -112,9 +112,9 @@ fn main() {
     let tokens: Value =
         serde_json::from_str(&tokens_raw).expect("design/foundation.tokens.json must be valid JSON");
 
-    let paper = tokens
-        .pointer("/color/paper")
-        .expect("foundation.tokens.json must define color.paper");
+    let theme = tokens
+        .pointer("/color/ramune")
+        .expect("foundation.tokens.json must define color.ramune");
     let colors = [
         ("CANVAS", "canvas"),
         ("SURFACE", "surface"),
@@ -123,19 +123,20 @@ fn main() {
         ("BORDER", "border"),
         ("PRIMARY", "primary"),
         ("ACCENT", "accent"),
+        ("FOCUS", "focus"),
         ("SUCCESS_TOKEN", "success"),
         ("WARNING_TOKEN", "warning"),
         ("DANGER_TOKEN", "danger"),
     ];
 
     let mut out = String::new();
-    out.push_str("// Generated from design/foundation.tokens.json (KAFKA2306/design `paper` theme).\n");
+    out.push_str("// Generated from design/foundation.tokens.json (KAFKA2306/design `ramune` theme).\n");
     out.push_str(&format!("#[allow(dead_code)]\npub const DESIGN_SHA: &str = {design_sha:?};\n"));
     for (const_name, key) in colors {
         let [r, g, b] = parse_hex_rgb(
-            paper
+            theme
                 .get(key)
-                .unwrap_or_else(|| panic!("Missing color.paper.{key}")),
+                .unwrap_or_else(|| panic!("Missing color.ramune.{key}")),
             key,
         );
         out.push_str(&format!(
