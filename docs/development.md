@@ -7,7 +7,7 @@
 ## 1. 開発前提とディレクトリ責務
 
 - **単一ブランチ運用**: `main` ブランチのみを使用します（force-push 禁止）。Orca セッションからの書き込み前は `mise run orca-preflight --repo <path>` を実行し、ローカルの Unity / DuckDB / Vault 書き込みは `Library/KaihenFactory/writer.lock` で直列化します。
-- **デザイン契約**: [design.config.json](../design.config.json) に固定した `KAFKA2306/design` から `mise run sync-design-tokens` で [design/foundation.tokens.json](../design/foundation.tokens.json) を同期し、[build.rs](../build.rs) がコンパイル時に Rust `paper` テーマ定数を生成します。
+- **デザイン契約**: [design.config.json](../design.config.json) に固定した `KAFKA2306/design` から `mise run sync-design-tokens` で [design/foundation.tokens.json](../design/foundation.tokens.json) を同期し、[build.rs](../build.rs) がコンパイル時に Rust `ramune` テーマ定数(ラムネ水色×白)を生成します。
 - **実行時 Python ゼロ**: 販売バイナリ `kaihenfactory.exe` は全 13 実行時タスク（同期・取込・提案・診断・VPM管理・復旧・Vault生成）を純 Rust + 組込 DuckDB で実行します。[src/kaihenfactory/compile_dbt.py](../src/kaihenfactory/compile_dbt.py) と [src/kaihenfactory/kaihen.py](../src/kaihenfactory/kaihen.py) は開発時の dbt SQL コンパイルと等価性テスト参照用です。
 
 | 領域 | 正本パス | 役割 |

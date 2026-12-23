@@ -24,7 +24,7 @@ const MAX_PENDING_PREVIEWS: usize = 16;
 const PREVIEW_THUMBNAIL_SIZE: (u32, u32) = (360, 360);
 const MAX_LOCK_RETRIES: u8 = 5;
 
-/// Tokens generated at build time from `design/foundation.tokens.json` (`KAFKA2306/design` `paper` theme).
+/// Tokens generated at build time from `design/foundation.tokens.json` (`KAFKA2306/design` `ramune` theme).
 mod theme {
     use super::egui;
 
@@ -45,6 +45,9 @@ mod theme {
     pub const WARNING_BG: egui::Color32 = blend_srgb(SURFACE, WARNING_TOKEN, 7);
     pub const DANGER_FG: egui::Color32 = DANGER_TOKEN;
     pub const DANGER_BG: egui::Color32 = blend_srgb(SURFACE, DANGER_TOKEN, 7);
+
+    /// Pale wash of the ramune water blue for selected and pressed surfaces.
+    pub const SELECTED_BG: egui::Color32 = blend_srgb(SURFACE, PRIMARY, 35);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Tone {
@@ -86,9 +89,9 @@ mod theme {
         visuals.extreme_bg_color = SURFACE;
         visuals.code_bg_color = SURFACE_ALT;
         visuals.override_text_color = Some(FOREGROUND);
-        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.bg_fill = SELECTED_BG;
         // Item 211: 2px primary focus stroke keeps keyboard/AccessKit focus clearly visible.
-        visuals.selection.stroke = egui::Stroke::new(2.0_f32, PRIMARY);
+        visuals.selection.stroke = egui::Stroke::new(2.0_f32, FOCUS);
         visuals.window_corner_radius = egui::CornerRadius::same(RADIUS);
         visuals.menu_corner_radius = egui::CornerRadius::same(RADIUS);
         visuals.window_shadow = egui::epaint::Shadow::NONE;
@@ -109,13 +112,13 @@ mod theme {
 
         visuals.widgets.hovered.bg_fill = SURFACE_ALT;
         visuals.widgets.hovered.weak_bg_fill = SURFACE_ALT;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, PRIMARY);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, FOCUS);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, FOREGROUND);
         visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS);
 
-        visuals.widgets.active.bg_fill = ACCENT;
-        visuals.widgets.active.weak_bg_fill = ACCENT;
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0_f32, PRIMARY);
+        visuals.widgets.active.bg_fill = SELECTED_BG;
+        visuals.widgets.active.weak_bg_fill = SELECTED_BG;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0_f32, FOCUS);
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, FOREGROUND);
         visuals.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS);
 
@@ -132,10 +135,10 @@ mod theme {
 
     pub fn card_frame(selected: bool) -> egui::Frame {
         egui::Frame::NONE
-            .fill(if selected { ACCENT } else { SURFACE })
+            .fill(if selected { SELECTED_BG } else { SURFACE })
             .stroke(egui::Stroke::new(
                 if selected { 1.5_f32 } else { 1.0_f32 },
-                if selected { PRIMARY } else { BORDER },
+                if selected { FOCUS } else { BORDER },
             ))
             .corner_radius(egui::CornerRadius::same(RADIUS))
             .inner_margin(egui::Margin::same(SPACE_2 as i8))
@@ -144,7 +147,7 @@ mod theme {
     pub fn badge(ui: &mut egui::Ui, tone: Tone, text: &str) {
         let (bg, fg, border) = match tone {
             Tone::Neutral => (SURFACE_ALT, MUTED_FOREGROUND, BORDER),
-            Tone::Accent => (ACCENT, FOREGROUND, PRIMARY),
+            Tone::Accent => (ACCENT, FOREGROUND, FOCUS),
             Tone::Success => (SUCCESS_BG, SUCCESS_FG, SUCCESS_FG),
             Tone::Warning => (WARNING_BG, WARNING_FG, WARNING_FG),
             Tone::Danger => (DANGER_BG, DANGER_FG, DANGER_FG),
@@ -168,7 +171,7 @@ mod theme {
     }
 
     pub fn primary_button(label: &str) -> egui::Button<'_> {
-        egui::Button::new(egui::RichText::new(label).color(SURFACE))
+        egui::Button::new(egui::RichText::new(label).color(FOREGROUND))
             .fill(PRIMARY)
             .stroke(egui::Stroke::new(1.0_f32, PRIMARY))
             .corner_radius(egui::CornerRadius::same(RADIUS))
@@ -10424,7 +10427,7 @@ impl App {
                 }
             }
         };
-        ui.painter().rect_stroke(response.rect.expand(4.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(response.rect.expand(4.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(3.0_f32, theme::PRIMARY), egui::StrokeKind::Outside);
         ui.add_space(theme::SPACE_1);
 
         if completed {
@@ -11236,7 +11239,7 @@ impl App {
                                         egui::RichText::new("✦ お着替えの準備中")
                                             .heading()
                                             .strong()
-                                            .color(theme::ACCENT),
+                                            .color(theme::FOCUS),
                                     );
                                     ui.label(format!("{} の「{}」を整えています", avatar_name, outfit_name));
                                 }
@@ -17631,7 +17634,8 @@ mod tests {
         for (name, fg, bg) in [
             ("foreground/canvas", theme::FOREGROUND, theme::CANVAS),
             ("muted/canvas", theme::MUTED_FOREGROUND, theme::CANVAS),
-            ("surface/primary", theme::SURFACE, theme::PRIMARY),
+            ("foreground/primary", theme::FOREGROUND, theme::PRIMARY),
+            ("focus/surface", theme::FOCUS, theme::SURFACE),
             ("success", theme::SUCCESS_FG, theme::SUCCESS_BG),
             ("warning", theme::WARNING_FG, theme::WARNING_BG),
             ("danger", theme::DANGER_FG, theme::DANGER_BG),
@@ -17890,7 +17894,7 @@ KaihenFactory 0.1.0 | task: check-setup
     }
 
     #[test]
-    fn paper_theme_forces_light_fills_and_left_panel_never_overflows() {
+    fn ramune_theme_forces_light_fills_and_left_panel_never_overflows() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::apply(&ctx);
@@ -21687,9 +21691,9 @@ KaihenFactory 0.1.0 | task: check-setup
         // Theme: visible 2px primary focus stroke on focused widgets/selection, no contrast regression.
         let style = ctx.style_of(egui::Theme::Light);
         assert_eq!(style.visuals.selection.stroke.width, 2.0);
-        assert_eq!(style.visuals.selection.stroke.color, theme::PRIMARY);
+        assert_eq!(style.visuals.selection.stroke.color, theme::FOCUS);
         assert_eq!(style.visuals.widgets.active.bg_stroke.width, 2.0);
-        assert_eq!(style.visuals.widgets.active.bg_stroke.color, theme::PRIMARY);
+        assert_eq!(style.visuals.widgets.active.bg_stroke.color, theme::FOCUS);
 
         let mut app = ux_batch_app_with_ctx(root.path(), ctx.clone());
         app.show_env_drawer = true;
@@ -21775,7 +21779,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(ctx.memory(|m| m.focused().is_some()), "AccessKit focus must focus the search input");
         assert_eq!(update.focus, search_id, "AccessKit tree must report the focused search input");
         assert_eq!(ctx.style().visuals.selection.stroke.width, 2.0);
-        assert_eq!(ctx.style().visuals.selection.stroke.color, theme::PRIMARY);
+        assert_eq!(ctx.style().visuals.selection.stroke.color, theme::FOCUS);
 
         let update = ux_accesskit_action(
             &mut app,

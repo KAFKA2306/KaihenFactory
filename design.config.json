@@ -1,7 +1,7 @@
 {
   "$schema": "https://github.com/KAFKA2306/design/schemas/design.config.schema.json",
   "schemaVersion": 1,
-  "designSha": "9abe83d0aabd57aa522b0308f1b487deb12ac31f",
+  "designSha": "653dde48660554f4eb911e3110a55c7383a7dcb0",
   "preset": "base",
   "cssEntry": "design/tokens.css",
   "managedDir": "design"
