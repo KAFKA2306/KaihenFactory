@@ -1146,7 +1146,8 @@ namespace KaihenFactory {
 
             var hasSkinnedMesh = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0;
             var outfitAnimator = outfit.GetComponent<Animator>();
-            if (!hasSkinnedMesh && outfitAnimator == null) return;
+            // Rigid props (e.g. an FBX parasol with a generic Animator) have no bones to merge.
+            if (!hasSkinnedMesh && (outfitAnimator == null || !outfitAnimator.isHuman)) return;
 
             if (outfitAnimator != null && outfitAnimator.isHuman) {
                 var hips = outfitAnimator.GetBoneTransform(HumanBodyBones.Hips);
@@ -1561,6 +1562,72 @@ namespace KaihenFactory {
             return count;
         }
 
+        // VRChat leaves one of the eight controls on a Face Emo page for its
+        // settings entry. Split imported expression branches into additional
+        // Face Emo modes before serialization so every generated page stays
+        // within the real menu capacity while preserving each branch.
+        static int SplitFaceEmoExpressionModesForMenuLimit(
+            Suzuryg.FaceEmo.Domain.Menu menu, List<IMode> importedModes) {
+            var pageCapacity = DomainConstants.MenuItemNums - 1;
+            if (pageCapacity < 1)
+                throw new InvalidOperationException("Face Emo menu capacity is invalid");
+
+            var addedPages = new List<string>();
+            foreach (var mode in importedModes.ToArray()) {
+                if (mode == null || mode.Branches == null) continue;
+                var totalBranches = mode.Branches.Count;
+                if (totalBranches <= pageCapacity) continue;
+
+                var modeId = mode.GetId();
+                var pageCount = (totalBranches + pageCapacity - 1) / pageCapacity;
+                var originalOrder = menu.Registered.Order.ToList();
+                var originalIndex = originalOrder.IndexOf(modeId);
+                if (originalIndex < 0)
+                    throw new InvalidOperationException("Face Emo imported mode is missing from the Registered menu");
+
+                var continuationIds = new List<string>();
+                for (var page = 1; page < pageCount; page++) {
+                    if (!menu.CanAddMenuItemTo(Suzuryg.FaceEmo.Domain.Menu.RegisteredId))
+                        throw new InvalidOperationException(
+                            "Face Emo expression mode '" + mode.DisplayName + "' needs " + pageCount +
+                            " pages for " + totalBranches + " expressions, but the Registered menu has no free page slots");
+
+                    var start = page * pageCapacity;
+                    var end = Math.Min(totalBranches, start + pageCapacity);
+                    var continuationId = menu.CopyMode(modeId, Suzuryg.FaceEmo.Domain.Menu.RegisteredId);
+                    for (var branch = menu.GetMode(continuationId).Branches.Count - 1; branch >= 0; branch--) {
+                        if (branch < start || branch >= end)
+                            menu.RemoveBranch(continuationId, branch);
+                    }
+                    menu.ModifyModeProperties(
+                        continuationId,
+                        displayName: mode.DisplayName + " " + (page + 1) + "/" + pageCount);
+                    continuationIds.Add(continuationId);
+                    importedModes.Add(menu.GetMode(continuationId));
+                }
+
+                for (var branch = totalBranches - 1; branch >= pageCapacity; branch--)
+                    menu.RemoveBranch(modeId, branch);
+                menu.ModifyModeProperties(modeId, displayName: mode.DisplayName + " 1/" + pageCount);
+                menu.MoveMenuItem(
+                    continuationIds,
+                    Suzuryg.FaceEmo.Domain.Menu.RegisteredId,
+                    originalIndex + 1);
+
+                var preservedBranches = menu.GetMode(modeId).Branches.Count +
+                    continuationIds.Sum(id => menu.GetMode(id).Branches.Count);
+                if (preservedBranches != totalBranches)
+                    throw new InvalidOperationException(
+                        "Face Emo expression paging preserved " + preservedBranches + " of " + totalBranches + " expressions");
+
+                addedPages.AddRange(continuationIds);
+                Debug.Log(
+                    "KaihenFactory: Face Emo expression menu paged '" + mode.DisplayName + "' into " +
+                    pageCount + " pages with " + pageCapacity + " controls maximum; preserved " + totalBranches + " expressions.");
+            }
+            return addedPages.Count;
+        }
+
         static MethodInfo RequireFaceEmoMethod(
             Type type, string name, string role, BindingFlags flags, int parameterCount) {
             if (type == null)
@@ -1711,6 +1778,7 @@ namespace KaihenFactory {
             if (importedPatternsObject is IEnumerable patternItems)
                 foreach (var item in patternItems)
                     if (item is IMode mode) importedModes.Add(mode);
+            var addedExpressionPages = SplitFaceEmoExpressionModesForMenuLimit(menu, importedModes);
             var importedModeCount = importedModes.Count;
             var importedBranchCount = 0;
             var importedAnimatedBranchCount = 0;
@@ -1739,6 +1807,8 @@ namespace KaihenFactory {
                 ImportedModeCount = importedModeCount,
                 ImportedBranchCount = importedBranchCount,
             };
+            if (addedExpressionPages > 0)
+                Debug.Log("KaihenFactory: Face Emo added " + addedExpressionPages + " expression pages; all imported branches were retained.");
             if (sourceTransitionCount > 0 && importedBranchCount < sourceTransitionCount) {
                 outcome.Warnings.Add(
                     "Face Emo 1.7.0 の標準インポーターは元FXの表情用ジェスチャートランジション " +

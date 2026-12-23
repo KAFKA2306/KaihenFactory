@@ -1413,7 +1413,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             ):
                 # Read-only check warns when EnterPlayModeOptions / ReloadDomain is not disabled.
                 buf = StringIO()
-                with mock.patch.object(sys, "stdout", buf):
+                err = StringIO()
+                with mock.patch.object(sys, "stdout", buf), mock.patch.object(sys, "stderr", err):
                     ok = kaihen.run_check_setup(unity, data, fix=False)
                 self.assertTrue(ok)
                 payload = json.loads(buf.getvalue())
@@ -1428,7 +1429,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
 
                 # check-setup --fix enables EnterPlayModeOptions and sets DisableDomainReload bit (preserving bit 1 -> 3).
                 buf_fix = StringIO()
-                with mock.patch.object(sys, "stdout", buf_fix):
+                err_fix = StringIO()
+                with mock.patch.object(sys, "stdout", buf_fix), mock.patch.object(sys, "stderr", err_fix):
                     ok_fix = kaihen.run_check_setup(unity, data, fix=True)
                 self.assertTrue(ok_fix)
                 mock_deploy.assert_called_once()
@@ -2215,6 +2217,49 @@ class StandaloneRuntimeTests(unittest.TestCase):
             # Silence unused StringIO warning if not needed.
             _ = StringIO
 
+    def test_check_setup_emits_progress_to_stderr_and_keeps_stdout_json(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unity = root / "unity"
+            data = unity / "Library" / "KaihenFactory"
+            (unity / "Packages").mkdir(parents=True)
+            (unity / "ProjectSettings").mkdir(parents=True)
+            data.mkdir(parents=True)
+            fake_editor = root / "Unity.exe"
+            fake_editor.write_text("stub", encoding="utf-8")
+            with (
+                mock.patch.object(kaihen, "vpm_missing", return_value=[]),
+                mock.patch.object(kaihen, "editor", return_value=fake_editor),
+                mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True, "quest": False, "ios": False}),
+                mock.patch.object(kaihen, "deploy") as mock_deploy,
+            ):
+                buf = StringIO()
+                err = StringIO()
+                with mock.patch.object(sys, "stdout", buf), mock.patch.object(sys, "stderr", err):
+                    ok = kaihen.run_check_setup(unity, data, fix=False)
+                self.assertTrue(ok)
+                payload = json.loads(buf.getvalue())
+                self.assertTrue(payload["ok"])
+                self.assertNotIn("KAIHEN_PROGRESS:", buf.getvalue())
+                for step in range(1, 6):
+                    self.assertIn(f"KAIHEN_PROGRESS: ({step}/5)", err.getvalue())
+                mock_deploy.assert_not_called()
+
+                buf_fix = StringIO()
+                err_fix = StringIO()
+                with mock.patch.object(sys, "stdout", buf_fix), mock.patch.object(sys, "stderr", err_fix):
+                    ok_fix = kaihen.run_check_setup(unity, data, fix=True)
+                self.assertTrue(ok_fix)
+                json.loads(buf_fix.getvalue())
+                self.assertNotIn("KAIHEN_PROGRESS:", buf_fix.getvalue())
+                self.assertIn(
+                    "KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...",
+                    err_fix.getvalue(),
+                )
+                mock_deploy.assert_called_once_with(unity, data, progress_prefix="(2/5)")
+
     def test_run_check_setup_preinit_when_booth_root_unset(self):
         from io import StringIO
 
@@ -2229,7 +2274,8 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 mock.patch.object(kaihen.shutil, "which", return_value="C:/Tools/vrc-get.exe"),
             ):
                 buf = StringIO()
-                with mock.patch.object(sys, "stdout", buf):
+                err = StringIO()
+                with mock.patch.object(sys, "stdout", buf), mock.patch.object(sys, "stderr", err):
                     ok = kaihen.run_check_setup_preinit()
                 self.assertFalse(ok)
                 payload = json.loads(buf.getvalue())
@@ -2238,6 +2284,9 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 self.assertTrue(payload["vrc_get_available"])
                 self.assertEqual(payload["unity_editor"], str(fake_ed))
                 self.assertTrue(payload["platform_support"]["windows"])
+                self.assertNotIn("KAIHEN_PROGRESS:", buf.getvalue())
+                self.assertIn("KAIHEN_PROGRESS: (1/2)", err.getvalue())
+                self.assertIn("KAIHEN_PROGRESS: (2/2)", err.getvalue())
 
     def test_vpm_core_vs_conditional_and_gesture_manager_excluded(self):
         pkg_json = json.loads((Path(__file__).resolve().parents[1] / "unity" / "package.json").read_text(encoding="utf-8"))
