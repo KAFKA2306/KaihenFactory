@@ -1944,42 +1944,12 @@ fn render_main_outfit_card(
         }
         ui.add(egui::Label::new(egui::RichText::new(&row.item_name).strong().small()).truncate())
             .on_hover_text(&row.item_name);
-        ui.horizontal_wrapped(|ui| {
-            if selected {
-                theme::badge(ui, theme::Tone::Success, "選択中");
-            }
-            if let Some(tier) = row.tier {
-                theme::badge(ui, theme::Tone::Accent, tier.label());
-            } else if row.unowned_public_candidate {
-                theme::badge(ui, theme::Tone::Warning, "未所持・未確認");
-            } else {
-                theme::badge(ui, theme::Tone::Warning, "対応未確認");
-            }
-            theme::badge(ui, theme::Tone::Neutral, row.route_label);
-            theme::badge(
-                ui,
-                if is_owned { theme::Tone::Success } else { theme::Tone::Neutral },
-                if is_owned { "所持済み" } else { "未所持" },
-            );
-        });
-        if let Some(tier) = row.tier {
-            ui.label(egui::RichText::new(tier.cost_label(is_owned)).small().color(theme::MUTED_FOREGROUND));
-        }
-        if !row.profile_note.is_empty() {
-            ui.label(egui::RichText::new(&row.profile_note).small().color(theme::MUTED_FOREGROUND));
-        }
         if let Some(reason) = &row.owner_unavailable_reason {
             ui.label(egui::RichText::new(reason).small().color(theme::WARNING_FG));
         }
         if let Some(key) = &row.owner_product_key {
             if row.owner_unavailable_reason.is_none() {
-                if row.tier.is_none() {
-                    ui.label(
-                        egui::RichText::new("対応が確認できないため、この衣装では進めません。理由を確認してください。")
-                            .small()
-                            .color(theme::WARNING_FG),
-                    );
-                } else if ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
+                if row.tier.is_some() && ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
                     pending.select_outfit_preview = Some(key.clone());
                 }
             }
@@ -1991,15 +1961,13 @@ fn render_main_outfit_card(
                         .color(theme::WARNING_FG),
                 );
             } else {
-                if ui.add_enabled(idle, theme::primary_button("BOOTHで購入")).clicked() {
+                if ui.add_enabled(idle, theme::primary_button("BOOTHで購入"))
+                    .on_hover_text("BOOTH公式画面で購入・保存すると自動で続きます。")
+                    .clicked()
+                {
                     pending.open_url = Some(row.booth_url.clone());
                     pending.payment_wait = Some(row.clone());
                 }
-                ui.label(
-                    egui::RichText::new("BOOTH公式画面で購入・保存すると自動で続きます。")
-                        .small()
-                        .color(theme::MUTED_FOREGROUND),
-                );
             }
         } else if row.unowned_public_candidate && !row.booth_url.is_empty() {
             if ui.add_enabled(idle, egui::Button::new("BOOTHで購入")).clicked() {
@@ -10429,10 +10397,10 @@ impl App {
         ui.add_space(theme::SPACE_1);
 
         if completed {
-            theme::badge(ui, theme::Tone::Success, "試着結果（実際に着せた姿）");
+            theme::badge(ui, theme::Tone::Success, "試着結果");
             self.draw_tryon_sparkle(ui, response.rect);
         } else if uri.is_some() {
-            theme::badge(ui, theme::Tone::Neutral, "商品画像（試着結果ではありません）");
+            theme::badge(ui, theme::Tone::Neutral, "商品画像");
         }
 
         if let Some(started_at) = running {
@@ -10466,23 +10434,12 @@ impl App {
                     pending.choose_outfit = Some(outfit.product_key.clone());
                 }
             }
-        } else {
-            ui.label("左の服棚で服を選んでください。");
         }
 
-        ui.add_space(theme::SPACE_2);
         if let Some(outfit) = &outfit {
-            ui.label(egui::RichText::new("服").small().color(theme::MUTED_FOREGROUND));
+            ui.add_space(theme::SPACE_2);
             ui.add(egui::Label::new(egui::RichText::new(sanitize_user_message(&outfit.name)).strong()).wrap());
-            if let Some(tier) = main_rows.iter().find(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str())).and_then(|row| row.tier) {
-                ui.label(egui::RichText::new(tier.cost_label(true)).small());
-            }
         }
-        if let Some(avatar) = &avatar {
-            ui.label(egui::RichText::new("アバター").small().color(theme::MUTED_FOREGROUND));
-            ui.add(egui::Label::new(sanitize_user_message(&avatar.name)).wrap());
-        }
-        ui.checkbox(&mut self.tryon_sparkle_enabled, "着せ替え時の星");
     }
 
     fn draw_tryon_sparkle(&mut self, ui: &egui::Ui, rect: egui::Rect) {
@@ -10527,7 +10484,6 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(egui::RichText::new("KaihenFactory").strong().color(theme::FOREGROUND));
                 ui.add_space(theme::SPACE_2);
-                ui.label(egui::RichText::new("素体 › 衣装 › 確認・送信").strong());
                 ui.add_space(theme::SPACE_3);
                 if ui.button("詳細・実験").clicked() {
                     pending.open_advanced = true;
@@ -10551,7 +10507,9 @@ impl App {
                 MainHeaderTone::Warning => theme::WARNING_FG,
                 MainHeaderTone::Muted => theme::MUTED_FOREGROUND,
             };
-            ui.label(egui::RichText::new(line).small().color(summary_color));
+            if !matches!(tone, MainHeaderTone::Success) {
+                ui.label(egui::RichText::new(line).small().color(summary_color));
+            }
             ui.add_space(theme::SPACE_1);
         });
 
@@ -10929,7 +10887,9 @@ impl App {
                     if focus_for_frame == Some(MainFocus::Step1) {
                         step1_anchor.scroll_to_me(Some(egui::Align::TOP));
                     }
-                    ui.heading("STEP 1 — どの素体で着る？（Unityは開きません）");
+                    if self.main_show_avatar_picker || avatar_key.is_none() {
+                        ui.heading("素体");
+                    }
                     if avatars.is_empty() {
                         theme::card_frame(false).show(ui, |ui| {
                             ui.set_max_width(ui.available_width());
@@ -10949,10 +10909,9 @@ impl App {
                         });
                     } else if avatar_key.is_some() && !self.main_show_avatar_picker {
                         ui.horizontal_wrapped(|ui| {
-                            theme::badge(ui, theme::Tone::Success, "● 選択中");
                             ui.add(egui::Label::new(egui::RichText::new(&avatar_name).strong()).truncate())
                                 .on_hover_text(&avatar_name);
-                            if ui.add_enabled(idle, egui::Button::new("素体を変える")).clicked() {
+                            if ui.add_enabled(idle, egui::Button::new("変更")).clicked() {
                                 self.main_show_avatar_picker = true;
                             }
                         });
@@ -11023,7 +10982,6 @@ impl App {
                         if focus_for_frame == Some(MainFocus::Step2) {
                             step2_anchor.scroll_to_me(Some(egui::Align::TOP));
                         }
-                        ui.heading(format!("STEP 2 — どの服を着る？（素体: {avatar_name}）"));
                         if let Some(wait) = &payment_wait {
                             theme::card_frame(true).show(ui, |ui| {
                                 ui.set_max_width(ui.available_width());
@@ -11110,6 +11068,7 @@ impl App {
                                 for tier in MainTier::ALL {
                                     if ui
                                         .selectable_label(self.main_tier == tier, tier.label())
+                                        .on_hover_text("通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。")
                                         .clicked()
                                     {
                                         self.main_tier = tier;
@@ -11117,20 +11076,12 @@ impl App {
                                     }
                                 }
                             });
-                            ui.label(
-                                egui::RichText::new(
-                                    "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。",
-                                )
-                                .small()
-                                .color(theme::MUTED_FOREGROUND),
-                            );
                             ui.horizontal_wrapped(|ui| {
-                                ui.label("この区分内を検索");
                                 accessible_singleline_text_edit_named(
                                     ui,
                                     &mut self.main_search,
                                     "この区分内を検索",
-                                    "衣装名で検索",
+                                    "検索",
                                     240.0,
                                 );
                             });
@@ -11190,10 +11141,9 @@ impl App {
                                 .collect();
                             if !candidates.is_empty() {
                                 ui.add_space(theme::SPACE_2);
-                                ui.label(
-                                    egui::RichText::new("未所持の公開候補（対応は未確認）").strong(),
-                                );
-                                render_main_outfit_grid(ui, &candidates, &mut pending, idle, None);
+                                egui::CollapsingHeader::new(format!("未所持の候補（{}）", candidates.len()))
+                                    .id_salt("main-candidates")
+                                    .show(ui, |ui| render_main_outfit_grid(ui, &candidates, &mut pending, idle, None));
                             }
                             let unconfirmed: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -11201,15 +11151,9 @@ impl App {
                                 .collect();
                             if !unconfirmed.is_empty() {
                                 ui.add_space(theme::SPACE_2);
-                                ui.label(egui::RichText::new("対応未確認・停止中").strong());
-                                ui.label(
-                                    egui::RichText::new(
-                                        "対応や費用が未確認の衣装は自動では進めません。理由を確認してから選び直してください。",
-                                    )
-                                    .small()
-                                    .color(theme::MUTED_FOREGROUND),
-                                );
-                                render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None);
+                                egui::CollapsingHeader::new(format!("対応未確認（{}）", unconfirmed.len()))
+                                    .id_salt("main-unconfirmed")
+                                    .show(ui, |ui| render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None));
                             }
                         }
                     }
@@ -11222,7 +11166,7 @@ impl App {
                         if focus_for_frame == Some(MainFocus::Step3) {
                             step3_anchor.scroll_to_me(Some(egui::Align::TOP));
                         }
-                        ui.heading("STEP 3 — 自動で準備して確認します（Unity編集画面は表示しません）");
+                        ui.heading("確認");
 
                         if let Some(running) = &self.child {
                             theme::card_frame(false).show(ui, |ui| {
@@ -23301,7 +23245,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.avatar = None;
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
-        assert!(labels.iter().any(|l| l == "素体 › 衣装 › 確認・送信"));
+        assert!(!labels.iter().any(|l| l.contains("素体 › 衣装")), "no breadcrumb: {labels:?}");
         assert!(labels.iter().any(|l| l == "詳細・実験"));
         assert!(labels.iter().any(|l| l == "再同期"));
         assert_eq!(ux_clickable_count(&update, "再同期"), 1, "main header must have one 再同期: {labels:?}");
@@ -23439,19 +23383,10 @@ KaihenFactory 0.1.0 | task: check-setup
         for tier in ["通常無料", "通常有料", "MochiFitter無料対応", "MochiFitter有料対応"] {
             assert!(labels.iter().any(|l| l == tier), "missing tier tab {tier}: {labels:?}");
         }
-        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
-        assert!(
-            labels.iter().any(|l| l == tier_help),
-            "tier tabs must always show the 1-line help: {labels:?}"
-        );
         assert!(labels.iter().any(|l| l == "無料ワンピース"));
         assert!(ux_clickable_count(&update, "服を選ぶ") == 1, "owned confirmed card must expose one CTA: {labels:?}");
-        assert!(labels.iter().any(|l| l == "未所持の公開候補（対応は未確認）"));
-        assert!(labels.iter().any(|l| l == "公開候補服"));
-        assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
-        assert!(labels.iter().any(|l| l == "非対応服"));
-        assert!(labels.iter().any(|l| l == "未確認服"));
-        assert!(labels.iter().any(|l| l == "理由を見る"));
+        assert!(labels.iter().any(|l| l == "未所持の候補（1）"));
+        assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
         assert!(
             labels.iter().any(|l| l.contains("購入ページのURLを確認できないため停止しています。")),
             "unsafe unowned URL must fail closed: {labels:?}"
@@ -23463,25 +23398,10 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let paid_labels = ux_tree_labels(&update);
         assert!(paid_labels.iter().any(|l| l == "有料ドレス"));
-        assert!(
-            paid_labels.iter().any(|l| l == tier_help),
-            "tier help must stay visible after switching tiers: {paid_labels:?}"
-        );
-        assert!(paid_labels.iter().any(|l| l == "所持済み"));
-        assert!(paid_labels.iter().any(|l| l == "有料・所持済み"));
-        assert!(
-            !paid_labels.iter().any(|l| l == "有料・BOOTHで購入"),
-            "owned paid card must not ask the user to buy it again: {paid_labels:?}"
-        );
         assert!(!paid_labels.iter().any(|l| l == "無料ワンピース"));
         app.main_tier = MainTier::ReadyFree;
         let update = ux_accesskit_run(&mut app, Vec::new());
         let free_labels = ux_tree_labels(&update);
-        assert!(free_labels.iter().any(|l| l == "無料・今すぐ"));
-        assert!(
-            free_labels.iter().any(|l| l == "無料・BOOTHで入手"),
-            "unowned free card must say BOOTH is needed: {free_labels:?}"
-        );
         app.main_search = "存在しない".into();
         let update = ux_accesskit_run(&mut app, Vec::new());
         assert!(ux_tree_labels(&update).iter().any(|l| l == "この区分に一致する衣装はありません。"));
@@ -24117,18 +24037,6 @@ KaihenFactory 0.1.0 | task: check-setup
             assert!(labels.iter().any(|l| l == name), "tier {tier:?} must show unowned item {name}: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "この服を試す"), 0, "unowned item must not show wear CTA: {labels:?}");
-            assert!(labels.iter().any(|l| l == "未所持"));
-            let expected_cost = match tier {
-                MainTier::ReadyFree => "無料・BOOTHで入手",
-                MainTier::ReadyPaid => "有料・BOOTHで購入",
-                MainTier::AdaptFree => "MochiFitter変換（無料プロファイル）",
-                MainTier::AdaptPaid => "MochiFitter変換（有料プロファイル）",
-            };
-            assert!(labels.iter().any(|l| l == expected_cost), "tier {tier:?} must show unowned cost label {expected_cost:?}: {labels:?}");
-            assert!(
-                !labels.iter().any(|l| l == "有料・所持済み" || l == "無料・今すぐ"),
-                "unowned tier card must not claim it is already owned/ready: {labels:?}"
-            );
         }
         // Unconfirmed / unsupported rows stay outside the 4 tier tabs and offer no purchase CTA.
         for name in ["非対応と確認済み", "未確認の衣装", "費用未確認の衣装"] {
@@ -24137,9 +24045,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.main_tier = MainTier::ReadyFree;
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
-        assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
-        assert!(labels.iter().any(|l| l == "非対応と確認済み"));
-        assert!(labels.iter().any(|l| l == "未確認の衣装"));
+        assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
         assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "only the confirmed tier row may have BOOTHで購入: {labels:?}");
 
         // Clicking BOOTHで購入 records a payment wait bound to the current avatar and outfit.
@@ -24484,7 +24390,6 @@ KaihenFactory 0.1.0 | task: check-setup
         // In-process AccessKit frame-to-frame UI acknowledgement measurements used as the
         // v3 feedback_sla evidence (docs/ux/ux-feel-measurements.md). These numbers measure
         // immediate UI acknowledgement, not background job duration.
-        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
 
         // st_trigger, st_choose, st_payment, st_resume_payment on the main Step 1/Step 2 screen.
         let root = tempfile::tempdir().unwrap();
@@ -24517,7 +24422,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         let ms_trigger = ux_ack_measure_frame(
             &mut app,
-            &["STEP 1 — どの素体で着る？（Unityは開きません）", "無料ワンピース"],
+            &["変更", "無料ワンピース"],
             |_| {},
         );
 
@@ -24526,7 +24431,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let ms_choose = ux_ack_measure_action(
             &mut app,
             paid_tab,
-            &["有料ドレス", tier_help],
+            &["有料ドレス"],
         );
 
         app.main_tier = MainTier::ReadyFree;
