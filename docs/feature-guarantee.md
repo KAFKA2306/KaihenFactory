@@ -14,7 +14,7 @@
 
 > **実機検証の範囲（重要）**: Step D の実機検証は、実アプリを隔離した合成 fixture（偽 `APPDATA` / `LOCALAPPDATA` / `USERPROFILE`、合成カタログ、合成プレビュー PNG、テスト用の `.meta` ファイル）で操作したものです。実際の BOOTH 購入・ダウンロード、実アセットでの Unity Batchmode 変換、Unity ライセンス認証、VRChat ログイン・アップロード・実機着用は行っていません。これらは外部境界または実機ゲートであり、保証範囲に含めません。
 >
-> Step D の実測記録とスクリーンショットは [docs/ux/ux-blueprint.md](ux/ux-blueprint.md) と [docs/ux/screenshots/](ux/screenshots/) にあります。CI の実行内容は [.github/workflows/verify.yml](../.github/workflows/verify.yml) を参照してください。
+> Step D の実測記録とスクリーンショットは [docs/ux/ux-evidence.md](ux/ux-evidence.md) と [docs/ux/screenshots/](ux/screenshots/) にあります。CI の実行内容は [.github/workflows/verify.yml](../.github/workflows/verify.yml) を参照してください。
 
 ## 1. 保証する（確実にできる: 実機検証＋回帰テスト＋CI あり）
 
@@ -59,9 +59,9 @@
 
 ## 4. Step D 実測の来歴・限界と初見観察
 
-- **実行した実測**: 実アプリを隔離した合成 fixture（偽 `APPDATA` / `LOCALAPPDATA` / `USERPROFILE`、合成カタログ、合成プレビュー PNG、孤立 `.meta`）で操作し、初回保存先選択、主画面 Step 1〜3、4 区分切替、区分内検索、境界カード、送信対象確認モーダル、着用確認表示、孤立 `.meta` エラーからの回復を確認しました。計測値・画面証跡・制約は [docs/ux/ux-blueprint.md](ux/ux-blueprint.md) §4 と [docs/ux/screenshots/](ux/screenshots/) に固定しています。
+- **実行した実測**: 実アプリを隔離した合成 fixture（偽 `APPDATA` / `LOCALAPPDATA` / `USERPROFILE`、合成カタログ、合成プレビュー PNG、孤立 `.meta`）で操作し、初回保存先選択、主画面 Step 1〜3、4 区分切替、区分内検索、境界カード、送信対象確認モーダル、着用確認表示、孤立 `.meta` エラーからの回復を確認しました。計測値・画面証跡・制約は [docs/ux/ux-evidence.md](ux/ux-evidence.md) §4 と [docs/ux/screenshots/](ux/screenshots/) に固定しています。
 - **実測で見つけて直した不具合**: 未所持の通常無料カードが所持済みと同じ「無料・今すぐ」と表示され、未所持の通常有料カードの費用ラベルが所有状態を反映していなかったため、`MainTier::cost_label(is_owned)` を所有状態対応に修正し、回帰 assertion を追加しました。修正後に Step D の 4 区分実測を再実行して画面証跡を更新しています。
-- **初見観察（AI 代理）**: ソース・設定・テストを読まない新規コンテキストの AI に中立プロンプト「買った服をVRChatで着たい」だけを与え、実アプリを約 12 回の安全な UI 操作で観察しました（購入・ログイン・Unity 起動・送信など外部境界は操作せず）。明確さは 10 点中約 5 点。大きな発見は、未所持無料の費用ラベル矛盾（上記で修正）、Step 3 に前回結果が残り現在の Step 2 選択と一致して見えないこと、環境診断の「準備完了」と「Unityライセンス: 未認証」の併存、「VRChatログイン: 公式画面で確認」の曖昧さ、MochiFitter の無料／有料が衣装価格かプロファイル種別か不明、「対応未確認」と「非対応」「費用未確認」の混在、未確認共通セクションが区分タブ外にある理由の不明さ、購入済み衣装が表示されない場合の案内不足、専門用語（Vault / dbt / CAU / MochiFitter / Prefab）と「素体」「アバター」の混在です。修正済みの費用ラベル以外は未解消の改善候補として [docs/ux/ux-blueprint.md](ux/ux-blueprint.md) に残し、できていないことを成功と扱いません。
+- **初見観察（AI 代理）**: ソース・設定・テストを読まない新規コンテキストの AI に中立プロンプト「買った服をVRChatで着たい」だけを与え、実アプリを約 12 回の安全な UI 操作で観察しました（購入・ログイン・Unity 起動・送信など外部境界は操作せず）。明確さは 10 点中約 5 点。大きな発見は、未所持無料の費用ラベル矛盾（上記で修正）、Step 3 に前回結果が残り現在の Step 2 選択と一致して見えないこと、環境診断の「準備完了」と「Unityライセンス: 未認証」の併存、「VRChatログイン: 公式画面で確認」の曖昧さ、MochiFitter の無料／有料が衣装価格かプロファイル種別か不明、「対応未確認」と「非対応」「費用未確認」の混在、未確認共通セクションが区分タブ外にある理由の不明さ、購入済み衣装が表示されない場合の案内不足、専門用語（Vault / dbt / CAU / MochiFitter / Prefab）と「素体」「アバター」の混在です。修正済みの費用ラベル以外は未解消の改善候補として [docs/ux/ux-evidence.md](ux/ux-evidence.md) に残し、できていないことを成功と扱いません。
 - **未実施の人間ゲート**: AI 代理観察は実施済みですが、初見の人間による口頭説明なしの実地観察は未実施です。これは販売前の外部ゲートとして残します。
 
 ## 5. 外部の未検証ゲート（機能保証とは別）
