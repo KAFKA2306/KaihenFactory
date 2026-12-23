@@ -12,7 +12,7 @@ KaihenFactory本体はまだ販売していません。上のリンクは検証�
 
 - 紹介プレビューを見る: [紹介動画 (MP4)](docs/media/kaihenfactory-intro.mp4)
 - 機能保証の正本: [docs/feature-guarantee.md](docs/feature-guarantee.md)（何を保証するか／実験的か／非対応・未完成か）
-- UX 実測と画面証跡: [docs/ux/ux-blueprint.md](docs/ux/ux-blueprint.md) / [docs/ux/screenshots/](docs/ux/screenshots/)
+- 体験設計: [docs/ux/ux-blueprint.md](docs/ux/ux-blueprint.md)。実測と画面証跡: [docs/ux/ux-evidence.md](docs/ux/ux-evidence.md) / [docs/ux/screenshots/](docs/ux/screenshots/)
 - 購入者サポート: [SUPPORT.md](SUPPORT.md) / 利用許諾: [TERMS.md](TERMS.md)・[EULA-ja.txt](installer/EULA-ja.txt)
 - 開発・ビルド・保守を行う方向け: [開発手順](docs/development.md) / [配布履歴](https://github.com/KAFKA2306/KaihenFactory/releases)
 
@@ -146,7 +146,7 @@ KaihenFactory は、実測・回帰テスト・CI の有無に応じて機能を
 ## 現在の対応範囲と外部ゲート
 
 - **保証する範囲・実験的範囲・非対応範囲の正本**: [docs/feature-guarantee.md](docs/feature-guarantee.md)
-- **Step D の実測と画面証跡**: [docs/ux/ux-blueprint.md](docs/ux/ux-blueprint.md)
+- **Step D の実測と画面証跡**: [docs/ux/ux-evidence.md](docs/ux/ux-evidence.md)
 - **本人操作が必須な工程**: BOOTH の購入・認証・ダウンロード（BOOTH Library Manager）、Unity ライセンス認証（Unity Hub）、VRChat へのログイン・試着・Upload 実行・公開設定変更（VRChat SDK 公式画面）。
 - **外部公開前の最終確認**: 実アセットでの通し実測、VRChat 実機着用テスト（Windows / Quest / iOS）、初見の人間による実地観察、`[要確定]` の商業・法務項目の確定は [販売可否・最終合格判定 (docs/release-readiness.md)](docs/release-readiness.md) にまとめています。
 
@@ -158,7 +158,7 @@ KaihenFactory は、実測・回帰テスト・CI の有無に応じて機能を
 - 同梱ガイド（ポータブル版・インストーラー版収録）: [installer/README-ja.txt](installer/README-ja.txt)
 - 購入者サポート方針: [SUPPORT.md](SUPPORT.md)
 - 機能保証一覧（正本）: [docs/feature-guarantee.md](docs/feature-guarantee.md)
-- UX ブループリント・実測: [docs/ux/ux-blueprint.md](docs/ux/ux-blueprint.md)
+- 体験設計: [docs/ux/ux-blueprint.md](docs/ux/ux-blueprint.md)
 - BOOTH 商品ページ完成稿: [docs/booth-listing.md](docs/booth-listing.md)
 - 販売可否・最終合格判定書: [docs/release-readiness.md](docs/release-readiness.md)
 - 開発・ビルド・保守手順（開発者向け）: [docs/development.md](docs/development.md) / [設計方針 (MISSION.md)](MISSION.md)

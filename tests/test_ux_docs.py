@@ -180,7 +180,7 @@ class UxDocsRegressionTests(unittest.TestCase):
         self.assertIn("合成", checks["happy_path"]["evidence"])
         self.assertIn("実", checks["failure_recovery"]["evidence"])
 
-        blueprint = read("docs/ux/ux-blueprint.md")
+        blueprint = read("docs/ux/ux-evidence.md")
         for measurement in ("5.88", "41.32", "5.93", "90.87", "9.21", "5.53", "8.49"):
             self.assertIn(measurement, blueprint)
         for required in ("約 5 点", "AI 代理", "人間", "未実施", "隔離", "合成 fixture"):
@@ -210,7 +210,7 @@ class UxDocsRegressionTests(unittest.TestCase):
             self.assertGreater((screenshot_dir / name).stat().st_size, 10_000, name)
 
     def test_four_tiers_screenshot_is_current_stepd_evidence(self):
-        blueprint = read("docs/ux/ux-blueprint.md")
+        blueprint = read("docs/ux/ux-evidence.md")
         guarantee = read("docs/feature-guarantee.md")
         manifest = json.loads((UX / "ux-journey-kaihenfactory.json").read_text(encoding="utf-8"))
 
@@ -232,7 +232,7 @@ class UxDocsRegressionTests(unittest.TestCase):
     def test_new_evidence_has_no_private_local_paths(self):
         for rel in (
             "docs/feature-guarantee.md",
-            "docs/ux/ux-blueprint.md",
+            "docs/ux/ux-evidence.md",
             "docs/ux/ux-feel-measurements.md",
             "docs/ux/ux-journey-kaihenfactory.json",
             "README.md",
