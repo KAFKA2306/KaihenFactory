@@ -214,7 +214,7 @@
       },
       "proof_ref": {
         "kind": "command_test",
-        "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering (payment-wait projection/resume contract), step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full synthetic boundary/STEP 3 labels; docs/ux/ux-blueprint.md §4. Limitation: actual BOOTH Library Manager save detection and automatic resume were not executed.",
+        "ref": "cargo test --locked --release: step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering (payment-wait projection/resume contract), step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full synthetic boundary/STEP 3 labels; docs/ux/ux-evidence.md §4. Limitation: actual BOOTH Library Manager save detection and automatic resume were not executed.",
         "proven": true
       },
       "feedback_sla": {
@@ -381,7 +381,7 @@
       "eliminable_hassle": [],
       "proof_ref": {
         "kind": "command_test",
-        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary fixture (再診断して確認, 再開条件, 送信結果を再照合); docs/ux/ux-blueprint.md §4; first-timer AI proxy clicked 再診断して確認 and observed updated status. Limitation: actual Unity license/VRChat login state changes were not performed.",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full boundary fixture (再診断して確認, 再開条件, 送信結果を再照合); docs/ux/ux-evidence.md §4; first-timer AI proxy clicked 再診断して確認 and observed updated status. Limitation: actual Unity license/VRChat login state changes were not performed.",
         "proven": true
       },
       "feedback_sla": {
@@ -975,27 +975,27 @@
     {
       "id": "happy_path",
       "status": "verified",
-      "evidence": "Step D 実測（隔離した合成 fixture で実アプリを操作）: measure_happy_phase1 は初回保存先選択を6クリック＋パス入力2回で完遂し設定保存を確認（起動〜初回画面5.88秒、BOOTHフォルダ選択41.32秒、作業フォルダ選択〜同期完了5.93秒、合計90.87秒。UIオートメーション待ちを含む）。measure_happy_full は素体選択1クリック→4区分全切替→未確認理由展開→Step 3確認（外観要確認/QA要約/表情なし理由/着せ替えを確認 CTA）→送信対象確認モーダル→着用確認表示を確認。証跡: docs/ux/ux-blueprint.md §4 と screenshots/first-run.png, step-1-avatar.png, step-2-*.png, step-3-review.png, step-3-boundary.png, step-3-publish-confirm.png, step-3-wear-confirmed.png。回帰: cargo test --locked --release の step_b/step_c テスト群。限界: 実BOOTH購入・実アセットのUnity Batchmode変換・実VRChat送信/着用は実行していない。"
+      "evidence": "Step D 実測（隔離した合成 fixture で実アプリを操作）: measure_happy_phase1 は初回保存先選択を6クリック＋パス入力2回で完遂し設定保存を確認（起動〜初回画面5.88秒、BOOTHフォルダ選択41.32秒、作業フォルダ選択〜同期完了5.93秒、合計90.87秒。UIオートメーション待ちを含む）。measure_happy_full は素体選択1クリック→4区分全切替→未確認理由展開→Step 3確認（外観要確認/QA要約/表情なし理由/着せ替えを確認 CTA）→送信対象確認モーダル→着用確認表示を確認。証跡: docs/ux/ux-evidence.md §4 と screenshots/first-run.png, step-1-avatar.png, step-2-*.png, step-3-review.png, step-3-boundary.png, step-3-publish-confirm.png, step-3-wear-confirmed.png。回帰: cargo test --locked --release の step_b/step_c テスト群。限界: 実BOOTH購入・実アセットのUnity Batchmode変換・実VRChat送信/着用は実行していない。"
     },
     {
       "id": "first_timer_clarity",
       "status": "verified",
-      "evidence": "新規コンテキストのAI代理がソース・設定・テストを読まず、中立プロンプト「買った服をVRChatで着たい」のみで実アプリを約12回の安全なUI操作により観察した（BOOTH購入・ログイン・Unity起動・VRChat送信は操作せず）。明確さは10点中約5点で、所持済み/未所持バッジと送信注意は理解できた一方、未所持無料の「無料・今すぐ」矛盾を発見したため所有状態対応ラベルに修正してStep D再実測し、回帰 assertion を追加した。残る曖昧点（Step 3の前回結果表示、環境診断: 準備完了とUnityライセンス未認証の併存、VRChatログイン状態表現、MochiFitter無料/有料の意味、対応未確認/非対応/費用未確認の混在、区分外共通一覧の理由、再同期の案内不足、専門用語）は docs/ux/ux-blueprint.md §5 に未解消の改善候補として明記した。証跡: docs/ux/ux-blueprint.md §4・§5、screenshots/step-2-*.png。人間の初見実地観察は未実施の外部ゲートとして残し、完了と主張しない。"
+      "evidence": "新規コンテキストのAI代理がソース・設定・テストを読まず、中立プロンプト「買った服をVRChatで着たい」のみで実アプリを約12回の安全なUI操作により観察した（BOOTH購入・ログイン・Unity起動・VRChat送信は操作せず）。明確さは10点中約5点で、所持済み/未所持バッジと送信注意は理解できた一方、未所持無料の「無料・今すぐ」矛盾を発見したため所有状態対応ラベルに修正してStep D再実測し、回帰 assertion を追加した。残る曖昧点（Step 3の前回結果表示、環境診断: 準備完了とUnityライセンス未認証の併存、VRChatログイン状態表現、MochiFitter無料/有料の意味、対応未確認/非対応/費用未確認の混在、区分外共通一覧の理由、再同期の案内不足、専門用語）は docs/ux/ux-evidence.md §5 に未解消の改善候補として明記した。証跡: docs/ux/ux-evidence.md §4・§5、screenshots/step-2-*.png。人間の初見実地観察は未実施の外部ゲートとして残し、完了と主張しない。"
     },
     {
       "id": "failure_recovery",
       "status": "verified",
-      "evidence": "Step D measure_failure（隔離した合成孤立 .meta fixture）: 起動からエラーカード検出まで9.21秒（検出待ち3.03秒）、孤立ファイルが残る状態での「再診断して修復」は5.53秒でブロック維持、孤立ファイル削除後の「再診断して修復」は8.49秒で通常画面へ回復し「変更なし：商品 2件・Vault 12ファイル（dbt再構築なし）」とエラーカード消滅を確認。エラーカードは原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示した。証跡: docs/ux/ux-blueprint.md §4、screenshots/failure-orphan-meta.png、failure-orphan-recovered.png。回帰: cargo test --locked --release の step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path, marked_ownership_is_recovered_and_unmanaged_content_is_preserved。限界: 実アセットの孤立 .meta や Unity 側復旧は未実行。 修正: check-setup / check-setup --fix（「再診断して修復」）は stderr に KAIHEN_PROGRESS: (1/5)〜(5/5) を逐次出力して GUI の工程バーを更新し、stdout は JSON のまま維持する。回帰: tests/test_cli.py の test_check_setup_emits_progress_to_stderr_and_keeps_stdout_json と tests/test_rust_equivalence.py の test_check_setup_equivalence_preinit_and_initialized。"
+      "evidence": "Step D measure_failure（隔離した合成孤立 .meta fixture）: 起動からエラーカード検出まで9.21秒（検出待ち3.03秒）、孤立ファイルが残る状態での「再診断して修復」は5.53秒でブロック維持、孤立ファイル削除後の「再診断して修復」は8.49秒で通常画面へ回復し「変更なし：商品 2件・Vault 12ファイル（dbt再構築なし）」とエラーカード消滅を確認。エラーカードは原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示した。証跡: docs/ux/ux-evidence.md §4、screenshots/failure-orphan-meta.png、failure-orphan-recovered.png。回帰: cargo test --locked --release の step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action, orphan_meta_error_carries_structured_blocker_marker_with_meta_path, marked_ownership_is_recovered_and_unmanaged_content_is_preserved。限界: 実アセットの孤立 .meta や Unity 側復旧は未実行。 修正: check-setup / check-setup --fix（「再診断して修復」）は stderr に KAIHEN_PROGRESS: (1/5)〜(5/5) を逐次出力して GUI の工程バーを更新し、stdout は JSON のまま維持する。回帰: tests/test_cli.py の test_check_setup_emits_progress_to_stderr_and_keeps_stdout_json と tests/test_rust_equivalence.py の test_check_setup_equivalence_preinit_and_initialized。"
     },
     {
       "id": "cost_and_tier_clarity",
       "status": "verified",
-      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-blueprint.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-four-tiers.png, step-2-search.png, step-2-unconfirmed-reason.png（step-2-four-tiers.png は Step C の旧撮影から Step D 修正後ビルド＋同一隔離 fixture の再撮影に差し替え）。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。 また4区分タブ直下に常時表示の1行ヘルプ「通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。」を追加し、初期表示とタブ切替後の回帰 assertion を step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta に追加した。"
+      "evidence": "Step D measure_happy_full で4区分（通常無料/通常有料/MochiFitter無料対応/MochiFitter有料対応）を実操作で切り替え、所持済み通常無料「無料・今すぐ」、未所持通常無料「無料・BOOTHで入手」、未所持通常有料「有料・BOOTHで購入」、MochiFitter無料「MochiFitter変換（無料プロファイル）」、MochiFitter有料「MochiFitter変換（有料プロファイル）」を確認した。measure_search で通常無料タブに「サマー」を入力し一致カードのみ表示されることを確認（空結果は未実測）。修正: 未所持カードが所持済み表示になる費用ラベルの不具合を修正し、step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta と step_c_unowned_4tier_projection_payment_wait_resume_and_fail_closed_tiering に所持/未所持ラベルの回帰 assertion を追加。証跡: docs/ux/ux-evidence.md §4、screenshots/step-2-ready-free.png, step-2-ready-paid.png, step-2-adapt-free.png, step-2-adapt-paid.png, step-2-four-tiers.png, step-2-search.png, step-2-unconfirmed-reason.png（step-2-four-tiers.png は Step C の旧撮影から Step D 修正後ビルド＋同一隔離 fixture の再撮影に差し替え）。限界: 合成辞書のみ。MochiFitterの無料/有料がプロファイル種別であることの説明不足と区分外共通一覧は未解消の改善候補として記録。 また4区分タブ直下に常時表示の1行ヘルプ「通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。」を追加し、初期表示とタブ切替後の回帰 assertion を step_b_main_four_tiers_search_unconfirmed_fail_closed_and_owned_cta に追加した。"
     },
     {
       "id": "item_300_item304_trust_foundation",
       "status": "verified",
-      "evidence": "Item 304 の GUI 監査10件は Step B/C の実装・回帰テスト・Step D 画面証跡で10/10を解消または再設計で吸収した（内訳は docs/ux/ux-blueprint.md §3）。P0-1/P1-4 再編集バナーと置換保存/キャンセル、P0-2 未達チェックリスト、P1-1 日本語QA要約、P1-2 孤立 .meta エラーカード、P1-3 無効ボタン削除、P2-1 主画面の生コード/内部語非露出、P2-2 replace連鎖からの脱却、P2-3 常時エラーカード、P2-4 スクリーンショット証跡と docs 回帰テストを確認した。Face Emo は自動初期設定を実験的・任意の詳細・実験タブ機能に隔離し、販売必須・主画面前提にしない一方、既存設定済み資産の保全契約は維持する。証跡: screenshots/step-3-review.png, step-3-reedit-warnings.png, failure-orphan-meta.png, advanced-1280x720.png、cargo test --locked --release の step_b/step_c/item212 テスト群、tests/test_faceemo_precheck.py, tests/test_faceemo_rollback_order.py。限界: 実 Face Emo 資産/実 Unity での自動設定・生成物検証は未実施の実験範囲。"
+      "evidence": "Item 304 の GUI 監査10件は Step B/C の実装・回帰テスト・Step D 画面証跡で10/10を解消または再設計で吸収した（内訳は docs/ux/ux-evidence.md §3）。P0-1/P1-4 再編集バナーと置換保存/キャンセル、P0-2 未達チェックリスト、P1-1 日本語QA要約、P1-2 孤立 .meta エラーカード、P1-3 無効ボタン削除、P2-1 主画面の生コード/内部語非露出、P2-2 replace連鎖からの脱却、P2-3 常時エラーカード、P2-4 スクリーンショット証跡と docs 回帰テストを確認した。Face Emo は自動初期設定を実験的・任意の詳細・実験タブ機能に隔離し、販売必須・主画面前提にしない一方、既存設定済み資産の保全契約は維持する。証跡: screenshots/step-3-review.png, step-3-reedit-warnings.png, failure-orphan-meta.png, advanced-1280x720.png、cargo test --locked --release の step_b/step_c/item212 テスト群、tests/test_faceemo_precheck.py, tests/test_faceemo_rollback_order.py。限界: 実 Face Emo 資産/実 Unity での自動設定・生成物検証は未実施の実験範囲。"
     }
   ]
 }
