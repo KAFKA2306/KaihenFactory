@@ -4,7 +4,7 @@
 > 本書は BOOTH 商品ページへそのまま転記して使用できる完成稿です。
 > 公開前に `[要確定: ...]` のプレースホルダーをオーナーが確定・記入してください（`TERMS.md`・`installer/EULA-ja.txt` と同一の確定値に揃えます）。
 >
-> 機能の保証範囲は [docs/feature-guarantee.md](feature-guarantee.md) を正本とし、Step D の実測・画面証跡は [docs/ux/ux-blueprint.md](ux/ux-blueprint.md) を参照してください。本書は正本より強い保証をしません。
+> 機能の保証範囲は [docs/feature-guarantee.md](feature-guarantee.md) を正本とし、Step D の実測・画面証跡は [docs/ux/ux-evidence.md](ux/ux-evidence.md) を参照してください。本書は正本より強い保証をしません。
 
 ---
 
