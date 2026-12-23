@@ -1839,6 +1839,7 @@ struct MainPending {
     register_avatar: bool,
     resync: bool,
     select_avatar: Option<String>,
+    select_outfit_preview: Option<String>,
     choose_outfit: Option<String>,
     open_url: Option<String>,
     pick_path: Option<usize>,
@@ -1874,7 +1875,7 @@ fn render_main_outfit_card(
     selected: bool,
 ) {
     let is_owned = row.owner_product_key.is_some();
-    theme::card_frame(selected || (row.tier.is_some() && is_owned)).show(ui, |ui| {
+    theme::card_frame(selected).show(ui, |ui| {
         ui.set_width(248.0);
         if let Some(uri) = row.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
             ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(72.0, 72.0)));
@@ -1916,8 +1917,8 @@ fn render_main_outfit_card(
                             .small()
                             .color(theme::WARNING_FG),
                     );
-                } else if ui.add_enabled(idle && !selected, theme::primary_button(if selected { "選択中" } else { "この服を試す" })).clicked() {
-                    pending.choose_outfit = Some(key.clone());
+                } else if ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
+                    pending.select_outfit_preview = Some(key.clone());
                 }
             }
         } else if row.tier.is_some() {
@@ -3790,9 +3791,48 @@ fn create_avatar_unity_only_task_args(selection_id: &str) -> Vec<String> {
     ]
 }
 
+struct TaskLog {
+    _file: fs::File,
+    path: PathBuf,
+    _temp: Option<tempfile::NamedTempFile>,
+}
+
+impl TaskLog {
+    fn create(log_dir: &Path, task: &str) -> std::io::Result<Self> {
+        use std::fs::OpenOptions;
+        loop {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = log_dir.join(format!("task-{task}-{}-{nonce}.log", std::process::id()));
+            match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(Self { _file: file, path, _temp: None }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn from_tempfile(temp: tempfile::NamedTempFile) -> std::io::Result<Self> {
+        let path = temp.path().to_path_buf();
+        let file = temp.reopen()?;
+        Ok(Self { _file: file, path, _temp: Some(temp) })
+    }
+
+    fn reopen(&self) -> std::io::Result<fs::File> {
+        fs::OpenOptions::new().read(true).write(true).open(&self.path)
+    }
+
+    fn persist(&self, target: &Path) -> std::io::Result<u64> {
+        fs::copy(&self.path, target)
+    }
+}
+
 struct RunningTask {
     rx: mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
-    log: tempfile::NamedTempFile,
+    log: TaskLog,
     task: &'static str,
     args: Vec<String>,
     started_at: Instant,
@@ -3801,12 +3841,13 @@ struct RunningTask {
 impl RunningTask {
     fn spawn(
         mut child: Child,
-        log: tempfile::NamedTempFile,
+        log: TaskLog,
         task: &'static str,
         args: Vec<String>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let started_at = Instant::now();
+        let mut completion_log = log.reopen().ok();
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name(format!("kaihen-task-waiter-{task}"))
@@ -3821,6 +3862,18 @@ impl RunningTask {
                         Err(err) => break Err(err),
                     }
                 };
+                if let Some(file) = completion_log.as_mut() {
+                    let _ = file.seek(SeekFrom::End(0));
+                    match &result {
+                        Ok(status) => {
+                            let _ = writeln!(file, "\nKAIHEN_CHILD_EXIT: code={:?} success={}", status.code(), status.success());
+                        }
+                        Err(error) => {
+                            let _ = writeln!(file, "\nKAIHEN_CHILD_WAIT_ERROR: {error}");
+                        }
+                    }
+                    let _ = file.flush();
+                }
                 drop(child);
                 let _ = tx.send(result);
                 ctx.request_repaint();
@@ -5890,6 +5943,7 @@ struct App {
     avatar: Option<String>,
     restore_avatar: bool,
     items: Vec<String>,
+    preview_outfit_key: Option<String>,
     name: String,
     compatible: bool,
     platforms: [bool; 3],
@@ -5901,6 +5955,13 @@ struct App {
     active_proposal_origin: Option<String>,
     active_proposal_key: Option<String>,
     superseding_selection_id: Option<String>,
+    last_trial_selection_id: Option<String>,
+    completed_trial_selection_id: Option<String>,
+    last_sparkle_selection_id: Option<String>,
+    tryon_sparkle_enabled: bool,
+    tryon_flash_started_at: Option<Instant>,
+    frame_capture_dir: Option<PathBuf>,
+    next_frame_capture_index: u32,
     mod_base_strip_clothing: bool,
     mod_base_strip_manual: bool,
     mod_base_strip_paths: HashSet<String>,
@@ -6031,6 +6092,7 @@ impl App {
             avatar: None,
             restore_avatar: true,
             items: vec![],
+            preview_outfit_key: None,
             name: String::new(),
             compatible: false,
             platforms: [true, false, false],
@@ -6042,6 +6104,15 @@ impl App {
             active_proposal_origin: None,
             active_proposal_key: None,
             superseding_selection_id: None,
+            last_trial_selection_id: None,
+            completed_trial_selection_id: None,
+            last_sparkle_selection_id: None,
+            tryon_sparkle_enabled: true,
+            tryon_flash_started_at: None,
+            frame_capture_dir: std::env::var_os("KAIHEN_GUI_CAPTURE_FRAME_DIR")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute()),
+            next_frame_capture_index: 1,
             mod_base_strip_clothing: false,
             mod_base_strip_manual: false,
             mod_base_strip_paths: HashSet::new(),
@@ -6342,13 +6413,16 @@ impl App {
         }
         let log_dir = self.root.join("logs");
         fs::create_dir_all(&log_dir).map_err(|e| format!("ログ保存先を作成できません: {e}"))?;
-        let mut log = tempfile::NamedTempFile::new_in(&log_dir).map_err(|e| e.to_string())?;
-        writeln!(log, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
-        log.as_file_mut().flush().map_err(|e| e.to_string())?;
+        let log = TaskLog::create(&log_dir, task).map_err(|e| e.to_string())?;
+        let mut header = log.reopen().map_err(|e| e.to_string())?;
+        writeln!(header, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+        header.flush().map_err(|e| e.to_string())?;
         let mut stderr = log.reopen().map_err(|e| e.to_string())?;
         stderr.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = spawn_task_command(&self.root, task, args, Stdio::from(stdout), Stdio::from(stderr))?;
+        writeln!(header, "KAIHEN_TASK_START: pid={} task={task} args={:?}", child.id(), args).map_err(|e| e.to_string())?;
+        header.flush().map_err(|e| e.to_string())?;
         let running = RunningTask::spawn(
             child,
             log,
@@ -6368,7 +6442,7 @@ impl App {
         Ok(())
     }
 
-    fn task_output(log: &tempfile::NamedTempFile) -> String {
+    fn task_output(log: &TaskLog) -> String {
         let mut file = match log.reopen() {
             Ok(file) => file,
             Err(_) => return String::new(),
@@ -9403,6 +9477,34 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let events = ctx.input(|input| input.events.clone());
+        for event in events {
+            match event {
+                egui::Event::Key { key: egui::Key::F12, pressed: true, repeat: false, .. } => {
+                    if let Some(dir) = self.frame_capture_dir.as_ref() {
+                        let path = dir.join(format!("kaihenfactory-frame-{:04}.png", self.next_frame_capture_index));
+                        self.next_frame_capture_index = self.next_frame_capture_index.saturating_add(1);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(path.to_string_lossy().into_owned())));
+                    }
+                }
+                egui::Event::Screenshot { user_data, image, .. } => {
+                    if let Some(path) = user_data.data.as_deref().and_then(|value| value.downcast_ref::<String>()) {
+                        if let Some(dir) = self.frame_capture_dir.as_ref() {
+                            let target = Path::new(path);
+                            if target.is_absolute() && target.starts_with(dir) {
+                                let rgba: Vec<u8> = image.pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+                                if let Err(error) = image::save_buffer(target, &rgba, image.size[0] as u32, image.size[1] as u32, image::ColorType::Rgba8) {
+                                    eprintln!("KAIHEN_GUI_FRAME_CAPTURE: save failed: {error}");
+                                } else {
+                                    eprintln!("KAIHEN_GUI_FRAME_CAPTURE: saved real eframe frame");
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         self.draw_ui(ctx);
     }
 }
@@ -9798,6 +9900,11 @@ impl App {
         };
         if self.avatar.as_ref() != Some(&product.product_key) {
             self.clear_draft_selection(false);
+            self.preview_outfit_key = None;
+            self.last_trial_selection_id = None;
+            self.completed_trial_selection_id = None;
+            self.last_sparkle_selection_id = None;
+            self.tryon_flash_started_at = None;
             self.avatar = Some(product.product_key.clone());
             if let Some(default_pf) = product
                 .default_avatar_prefab
@@ -9891,6 +9998,13 @@ impl App {
         self.sync_mod_base_for_current_avatar(false);
         self.sync_combination_rules_for_current_selection(false);
         self.main_focus = Some(MainFocus::Step3);
+        if let Some(selected_key) = self.preview_outfit_key.clone() {
+            if let Some(current_key) = self.items.first_mut() {
+                *current_key = selected_key;
+            } else {
+                self.items.push(selected_key);
+            }
+        }
         let unmet = self.unmet_conditions();
         if unmet.is_empty() {
             self.start_main_preparation()
@@ -9913,6 +10027,16 @@ impl App {
                 kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA.to_owned(),
             );
         }
+        // The mirror's current outfit is the user's latest choice. Persist it
+        // before deriving prerequisites and launching Unity, so the task cannot
+        // silently trial the previously selected item.
+        if let Some(selected_key) = self.preview_outfit_key.clone() {
+            if let Some(current_key) = self.items.first_mut() {
+                *current_key = selected_key;
+            } else {
+                self.items.push(selected_key);
+            }
+        }
         let unmet = self.unmet_conditions();
         if !unmet.is_empty() {
             self.main_focus = Some(MainFocus::Step3);
@@ -9922,6 +10046,10 @@ impl App {
         self.center_tab = CenterTab::Gallery;
         let args = create_avatar_task_args(Some(saved_id.as_str()));
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.preview_outfit_key = self.items.first().cloned();
+        self.last_trial_selection_id = Some(saved_id.clone());
+        self.completed_trial_selection_id = None;
+        self.tryon_flash_started_at = None;
         match self.start_task("create-avatar", &args_ref) {
             Ok(()) => {
                 self.set_status_running(format!("{saved}。自動準備を開始しました"));
@@ -10381,6 +10509,125 @@ impl App {
         let superseding_id = self.superseding_selection_id.clone();
         let payment_wait = self.main_payment_wait.clone();
 
+        if ctx.screen_rect().width() >= 1000.0 {
+            egui::SidePanel::right("tryon-arch-mirror")
+                .resizable(false)
+                .exact_width(338.0)
+                .show(ctx, |ui| {
+                    ui.add_space(theme::SPACE_2);
+                    ui.heading("アーチ鏡");
+                    ui.label(egui::RichText::new("選んだアバターと服をここで見られます").small().color(theme::MUTED_FOREGROUND));
+                    ui.add_space(theme::SPACE_2);
+
+                    let avatar = avatar_key.as_deref().and_then(|key| self.catalog.products.iter().find(|product| product.product_key == key)).cloned();
+                    let outfit = self.preview_outfit_key.as_deref().and_then(|key| self.catalog.products.iter().find(|product| product.product_key == key && product.can_add_item)).cloned();
+                    let actual_preview = self.last_trial_selection_id.as_deref().map(|id| self.preview_loader.get_or_request_variant_angle(id, "front", true));
+                    let completed = self.last_trial_selection_id.is_some()
+                        && self.completed_trial_selection_id == self.last_trial_selection_id
+                        && actual_preview.as_ref().is_some_and(|state| matches!(state, PreviewLookup::Ready(_)));
+                    let image_size = egui::vec2(ui.available_width().min(300.0), 360.0);
+                    let image_response = if completed {
+                        if let Some(PreviewLookup::Ready(texture)) = actual_preview {
+                            Some(ui.add(egui::Image::new((texture, image_size)).fit_to_exact_size(image_size)))
+                        } else { None }
+                    } else if let Some(uri) = outfit.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri))
+                        .or_else(|| avatar.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri)))
+                    {
+                        match ctx.try_load_texture(
+                            uri,
+                            egui::TextureOptions::LINEAR,
+                            egui::load::SizeHint::Size(image_size.x as u32, image_size.y as u32),
+                        ) {
+                            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                                Some(ui.add(egui::Image::new(texture).fit_to_exact_size(image_size)))
+                            }
+                            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                                let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
+                                ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
+                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "商品画像を準備中", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
+                                ctx.request_repaint_after(Duration::from_millis(150));
+                                Some(response)
+                            }
+                            Err(_) => {
+                                let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
+                                ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
+                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "商品画像を表示できません", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
+                                Some(response)
+                            }
+                        }
+                    } else {
+                        let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
+                        ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "アバター画像を確認できません", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
+                        Some(response)
+                    };
+
+                        if let Some(response) = image_response {
+                        ui.painter().rect_stroke(response.rect.expand(7.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
+                        if completed {
+                            ui.label(egui::RichText::new("着替えた姿").strong());
+                            if self.tryon_sparkle_enabled {
+                                if self.last_sparkle_selection_id != self.last_trial_selection_id {
+                                    self.last_sparkle_selection_id = self.last_trial_selection_id.clone();
+                                    self.tryon_flash_started_at = Some(Instant::now());
+                                }
+                                if let Some(started_at) = self.tryon_flash_started_at {
+                                    let elapsed = started_at.elapsed();
+                                    if elapsed < Duration::from_millis(650) {
+                                        let progress = elapsed.as_secs_f32() / 0.650;
+                                        for offset in 0..3 {
+                                            let angle = std::f32::consts::TAU * (progress + offset as f32 / 3.0) - std::f32::consts::FRAC_PI_2;
+                                            let center = response.rect.center() + egui::vec2(angle.cos() * response.rect.width() * 0.52, angle.sin() * response.rect.height() * 0.52);
+                                            ui.painter().text(center, egui::Align2::CENTER_CENTER, "☆", egui::FontId::proportional(16.0), theme::WARNING_TOKEN);
+                                        }
+                                        ctx.request_repaint_after(Duration::from_millis(16));
+                                    } else { self.tryon_flash_started_at = None; }
+                                }
+                            }
+                        } else if self.child.as_ref().is_some_and(|task| task.task == "create-avatar") {
+                            ui.label("商品画像・試着を準備中");
+                        }
+                    }
+
+                    ui.add_space(theme::SPACE_1);
+                    if let Some(avatar) = avatar {
+                        ui.label(egui::RichText::new("アバター").small().color(theme::MUTED_FOREGROUND));
+                        ui.label(egui::RichText::new(avatar.name).strong());
+                    }
+                    if let Some(outfit) = outfit {
+                        ui.label(egui::RichText::new("服").small().color(theme::MUTED_FOREGROUND));
+                        ui.label(egui::RichText::new(&outfit.name).strong());
+                        if let Some(row) = main_rows.iter().find(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str())) {
+                            if let Some(tier) = row.tier {
+                                let (price, conversion) = match tier {
+                                    MainTier::ReadyFree => ("無料", "不要"),
+                                    MainTier::ReadyPaid => ("有料", "不要"),
+                                    MainTier::AdaptFree => ("無料", "無料"),
+                                    MainTier::AdaptPaid => ("有料", "有料"),
+                                };
+                                ui.label(format!("服：{price}"));
+                                ui.label(format!("変換：{conversion}"));
+                            }
+                        }
+                        if idle {
+                            let selected = self.items.iter().any(|key| key == &outfit.product_key);
+                            let label = if selected { "着せ替えをもう一度確認" } else { "この服を試す" };
+                            let enabled = self.preview_outfit_key.as_deref() == Some(outfit.product_key.as_str())
+                                && main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tier.is_some() && row.owner_unavailable_reason.is_none());
+                            if ui.add_enabled(enabled, theme::primary_button(label)).clicked() {
+                                pending.choose_outfit = Some(outfit.product_key.clone());
+                            }
+                        } else {
+                            ui.label("準備中です。完了すると鏡に結果が表示されます。");
+                        }
+                        ui.label(egui::RichText::new("服棚から別の服を選ぶと候補が切り替わります。").small().color(theme::MUTED_FOREGROUND));
+                    } else {
+                        ui.label("服棚から服を選ぶと商品画像と名前がここに表示されます。");
+                    }
+                    ui.checkbox(&mut self.tryon_sparkle_enabled, "着せ替え時の星");
+                });
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("main-screen-scroll")
@@ -10812,7 +11059,7 @@ impl App {
                                             row,
                                             &mut pending,
                                             idle,
-                                            row.owner_product_key.as_ref().is_some_and(|key| self.items.contains(key)),
+                                            row.owner_product_key.as_ref().is_some_and(|key| self.preview_outfit_key.as_ref() == Some(key)),
                                         );
                                     }
                                 });
@@ -11628,6 +11875,13 @@ impl App {
         if let Some(key) = pending.select_avatar.take() {
             self.select_main_avatar(&key);
         }
+        if let Some(key) = pending.select_outfit_preview.take() {
+            self.preview_outfit_key = Some(key);
+            self.last_trial_selection_id = None;
+            self.completed_trial_selection_id = None;
+            self.last_sparkle_selection_id = None;
+            self.tryon_flash_started_at = None;
+        }
         if let Some(key) = pending.choose_outfit.take() {
             if let Err(e) = self.choose_main_outfit(&key) {
                 self.set_status_error(e);
@@ -11949,6 +12203,11 @@ impl App {
                                     // A successful exit always wins over raw log words such as
                                     // "error" or public-catalog warnings.
                                     self.set_task_success(final_status, output.clone());
+                                    if task == "create-avatar" {
+                                        self.completed_trial_selection_id = self.last_trial_selection_id.clone();
+                                        self.last_sparkle_selection_id = None;
+                                        self.tryon_flash_started_at = None;
+                                    }
                                     self.resume_payment_wait_if_ready();
                                 } else {
                                     let phase = classify_task_failure_phase(&output);
@@ -12058,12 +12317,15 @@ impl App {
                     }
                 }
                 Ok(Err(e)) => {
-                    let RunningTask { task, .. } = self.child.take().expect("errored child");
+                    let RunningTask { task, args, log, started_at, .. } = self.child.take().expect("errored child");
                     if should_clear_input_watch_after_task(task) {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.set_status_error(e.to_string());
+                    let output = Self::task_output(&log);
+                    let _ = log.persist(&self.root.join("logs/last-failed-task.log"));
+                    self.set_status_error("作業の終了を確認できませんでした。ログを開いて確認してください。");
+                    self.status_detail = format!("task={task} args={args:?} elapsed={:?} log={} wait_error={e}\n{output}", started_at.elapsed(), log.path.display());
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     if self.last_log_poll.elapsed() >= Duration::from_millis(250) {
@@ -12079,12 +12341,15 @@ impl App {
                     ctx.request_repaint_after(Duration::from_millis(300));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let RunningTask { task, .. } = self.child.take().expect("disconnected child");
+                    let RunningTask { task, args, log, started_at, .. } = self.child.take().expect("disconnected child");
                     if should_clear_input_watch_after_task(task) {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.set_status_error("タスク監視スレッドが予期せず終了しました。");
+                    let output = Self::task_output(&log);
+                    let _ = log.persist(&self.root.join("logs/last-failed-task.log"));
+                    self.set_status_error("作業結果を受け取れませんでした。ログを確認してから再試行してください。");
+                    self.status_detail = format!("task={task} args={args:?} elapsed={:?} log={} result_channel=disconnected\n{output}", started_at.elapsed(), log.path.display());
                 }
             }
         }
@@ -17989,7 +18254,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
 
         app.child = Some(
-            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
         );
         app.ready = false;
 
@@ -18085,7 +18350,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.child = Some(
             RunningTask::spawn(
                 child,
-                log,
+                TaskLog::from_tempfile(log).unwrap(),
                 "create-avatar",
                 create_avatar_task_args(Some("aaaaaaaa-0000-4000-8000-000000000001")),
                 ctx.clone(),
@@ -18449,7 +18714,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         app.pre_task_ready = true;
         app.ready = false;
-        app.child = Some(RunningTask::spawn(child, log, "open-review", Vec::new(), ctx.clone()).unwrap());
+        app.child = Some(RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "open-review", Vec::new(), ctx.clone()).unwrap());
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19336,7 +19601,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.pre_task_ready = true;
         app.ready = false;
         app.child = Some(
-            RunningTask::spawn(child, log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19368,7 +19633,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.pre_task_ready = true;
         app.ready = false;
         app.child = Some(
-            RunningTask::spawn(fail_child, fail_log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(fail_child, TaskLog::from_tempfile(fail_log).unwrap(), "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19834,7 +20099,7 @@ KaihenFactory 0.1.0 | task: check-setup
         #[cfg(not(target_os = "windows"))]
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         app.child = Some(
-            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
         );
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -19918,7 +20183,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let (_tx, rx) = mpsc::channel();
         app.child = Some(RunningTask {
             rx,
-            log,
+            log: TaskLog::from_tempfile(log).unwrap(),
             task: "create-avatar",
             args: Vec::new(),
             started_at: Instant::now() - Duration::from_secs(65),
@@ -21797,7 +22062,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app2.child = Some(
             RunningTask::spawn(
                 child,
-                log,
+                TaskLog::from_tempfile(log).unwrap(),
                 "open-review",
                 vec!["--".into(), "--selection-id".into(), sel_id.clone()],
                 ctx2.clone(),
@@ -24163,7 +24428,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let log_exec = tempfile::NamedTempFile::new_in(root_exec.path()).unwrap();
         app_exec.child = Some(RunningTask {
             rx: rx_exec,
-            log: log_exec,
+            log: TaskLog::from_tempfile(log_exec).unwrap(),
             task: "create-avatar",
             args: Vec::new(),
             started_at: Instant::now(),
