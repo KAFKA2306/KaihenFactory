@@ -7921,16 +7921,19 @@ impl App {
         {
             self.selections.insert(p.product_key.clone(), SelectedPrefab::from(default_pf));
         }
+        self.compatible = false;
+        self.apply_route_for_item(&p.product_key);
+        // A recorded combination can point at another avatar's variant. A native
+        // fit must use this avatar's own prefab; conversion keeps its source.
         let fitted = self
             .avatar
             .as_ref()
+            .filter(|_| self.effective_item_fit(&p.product_key).fit_mode != FitMode::MochiFitter)
             .and_then(|key| self.catalog.products.iter().find(|a| &a.product_key == key))
             .and_then(|avatar| avatar_fitted_prefab(avatar, &p));
         if let Some(fitted) = fitted {
             self.selections.insert(p.product_key.clone(), fitted);
         }
-        self.compatible = false;
-        self.apply_route_for_item(&p.product_key);
         if reuse_known {
             self.reuse_known_combination();
         }
