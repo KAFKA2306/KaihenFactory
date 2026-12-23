@@ -24,7 +24,7 @@ const MAX_PENDING_PREVIEWS: usize = 16;
 const PREVIEW_THUMBNAIL_SIZE: (u32, u32) = (360, 360);
 const MAX_LOCK_RETRIES: u8 = 5;
 
-/// Tokens generated at build time from `design/foundation.tokens.json` (`KAFKA2306/design` `paper` theme).
+/// Tokens generated at build time from `design/foundation.tokens.json` (`KAFKA2306/design` `ramune` theme).
 mod theme {
     use super::egui;
 
@@ -45,6 +45,9 @@ mod theme {
     pub const WARNING_BG: egui::Color32 = blend_srgb(SURFACE, WARNING_TOKEN, 7);
     pub const DANGER_FG: egui::Color32 = DANGER_TOKEN;
     pub const DANGER_BG: egui::Color32 = blend_srgb(SURFACE, DANGER_TOKEN, 7);
+
+    /// Pale wash of the ramune water blue for selected and pressed surfaces.
+    pub const SELECTED_BG: egui::Color32 = blend_srgb(SURFACE, PRIMARY, 35);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Tone {
@@ -86,9 +89,9 @@ mod theme {
         visuals.extreme_bg_color = SURFACE;
         visuals.code_bg_color = SURFACE_ALT;
         visuals.override_text_color = Some(FOREGROUND);
-        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.bg_fill = SELECTED_BG;
         // Item 211: 2px primary focus stroke keeps keyboard/AccessKit focus clearly visible.
-        visuals.selection.stroke = egui::Stroke::new(2.0_f32, PRIMARY);
+        visuals.selection.stroke = egui::Stroke::new(2.0_f32, FOCUS);
         visuals.window_corner_radius = egui::CornerRadius::same(RADIUS);
         visuals.menu_corner_radius = egui::CornerRadius::same(RADIUS);
         visuals.window_shadow = egui::epaint::Shadow::NONE;
@@ -109,13 +112,13 @@ mod theme {
 
         visuals.widgets.hovered.bg_fill = SURFACE_ALT;
         visuals.widgets.hovered.weak_bg_fill = SURFACE_ALT;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, PRIMARY);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, FOCUS);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, FOREGROUND);
         visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS);
 
-        visuals.widgets.active.bg_fill = ACCENT;
-        visuals.widgets.active.weak_bg_fill = ACCENT;
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0_f32, PRIMARY);
+        visuals.widgets.active.bg_fill = SELECTED_BG;
+        visuals.widgets.active.weak_bg_fill = SELECTED_BG;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0_f32, FOCUS);
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, FOREGROUND);
         visuals.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS);
 
@@ -132,10 +135,10 @@ mod theme {
 
     pub fn card_frame(selected: bool) -> egui::Frame {
         egui::Frame::NONE
-            .fill(if selected { ACCENT } else { SURFACE })
+            .fill(if selected { SELECTED_BG } else { SURFACE })
             .stroke(egui::Stroke::new(
                 if selected { 1.5_f32 } else { 1.0_f32 },
-                if selected { PRIMARY } else { BORDER },
+                if selected { FOCUS } else { BORDER },
             ))
             .corner_radius(egui::CornerRadius::same(RADIUS))
             .inner_margin(egui::Margin::same(SPACE_2 as i8))
@@ -144,7 +147,7 @@ mod theme {
     pub fn badge(ui: &mut egui::Ui, tone: Tone, text: &str) {
         let (bg, fg, border) = match tone {
             Tone::Neutral => (SURFACE_ALT, MUTED_FOREGROUND, BORDER),
-            Tone::Accent => (ACCENT, FOREGROUND, PRIMARY),
+            Tone::Accent => (ACCENT, FOREGROUND, FOCUS),
             Tone::Success => (SUCCESS_BG, SUCCESS_FG, SUCCESS_FG),
             Tone::Warning => (WARNING_BG, WARNING_FG, WARNING_FG),
             Tone::Danger => (DANGER_BG, DANGER_FG, DANGER_FG),
@@ -168,7 +171,7 @@ mod theme {
     }
 
     pub fn primary_button(label: &str) -> egui::Button<'_> {
-        egui::Button::new(egui::RichText::new(label).color(SURFACE))
+        egui::Button::new(egui::RichText::new(label).color(FOREGROUND))
             .fill(PRIMARY)
             .stroke(egui::Stroke::new(1.0_f32, PRIMARY))
             .corner_radius(egui::CornerRadius::same(RADIUS))
@@ -754,6 +757,43 @@ struct PackageCandidate {
     #[serde(default)]
     prefabs: Vec<PrefabCandidate>,
     inspection_error: Option<String>,
+}
+
+/// Lowercased letters and digits with doubled letters collapsed, so that the
+/// spellings "Milltina" and "MILTINA" compare equal.
+fn loose_name(raw: &str) -> String {
+    let mut out: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let mut previous = None;
+    out.retain(|c| {
+        let keep = previous != Some(c);
+        previous = Some(c);
+        keep
+    });
+    out
+}
+
+/// Outfits often ship one prefab per avatar. Pick the one named after the
+/// chosen avatar instead of whichever prefab happens to be listed first.
+fn avatar_fitted_prefab(avatar: &Product, outfit: &Product) -> Option<SelectedPrefab> {
+    let default_guid = &avatar.default_avatar_prefab.as_ref()?.guid;
+    let avatar_path = &avatar
+        .packages
+        .iter()
+        .flat_map(|package| package.prefabs.iter())
+        .find(|prefab| &prefab.guid == default_guid)?
+        .path;
+    let stem = Path::new(avatar_path).file_stem()?.to_str()?;
+    let token = loose_name(stem.split(['_', ' ', '-']).find(|part| part.len() >= 4 && part.is_ascii())?);
+    outfit
+        .packages
+        .iter()
+        .flat_map(|package| package.prefabs.iter().map(move |prefab| (package, prefab)))
+        .filter(|(_, prefab)| loose_name(&prefab.path).contains(&token))
+        .min_by_key(|(_, prefab)| prefab.path.len())
+        .map(|(package, prefab)| SelectedPrefab {
+            guid: prefab.guid.clone(),
+            package: Some(json!({"source": package.source, "sha256": package.sha256})),
+        })
 }
 
 #[derive(Clone, Deserialize)]
@@ -1839,6 +1879,7 @@ struct MainPending {
     register_avatar: bool,
     resync: bool,
     select_avatar: Option<String>,
+    select_outfit_preview: Option<String>,
     choose_outfit: Option<String>,
     open_url: Option<String>,
     pick_path: Option<usize>,
@@ -1866,14 +1907,37 @@ struct MainPending {
     scroll_to: Option<MainFocus>,
 }
 
+/// Lays cards out in as many fixed-width columns as fit, so no card is clipped.
+fn render_main_outfit_grid(
+    ui: &mut egui::Ui,
+    rows: &[&MainOutfitRow],
+    pending: &mut MainPending,
+    idle: bool,
+    selected_key: Option<&str>,
+) {
+    let columns = ((ui.available_width() / 270.0) as usize).max(1);
+    for chunk in rows.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            for row in chunk {
+                ui.vertical(|ui| {
+                    ui.set_width(264.0);
+                    let selected = selected_key.is_some() && row.owner_product_key.as_deref() == selected_key;
+                    render_main_outfit_card(ui, row, pending, idle, selected);
+                });
+            }
+        });
+    }
+}
+
 fn render_main_outfit_card(
     ui: &mut egui::Ui,
     row: &MainOutfitRow,
     pending: &mut MainPending,
     idle: bool,
+    selected: bool,
 ) {
     let is_owned = row.owner_product_key.is_some();
-    theme::card_frame(row.tier.is_some() && is_owned).show(ui, |ui| {
+    theme::card_frame(selected).show(ui, |ui| {
         ui.set_width(248.0);
         if let Some(uri) = row.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
             ui.add(egui::Image::new(uri.to_owned()).fit_to_exact_size(egui::vec2(72.0, 72.0)));
@@ -1881,6 +1945,9 @@ fn render_main_outfit_card(
         ui.add(egui::Label::new(egui::RichText::new(&row.item_name).strong().small()).truncate())
             .on_hover_text(&row.item_name);
         ui.horizontal_wrapped(|ui| {
+            if selected {
+                theme::badge(ui, theme::Tone::Success, "選択中");
+            }
             if let Some(tier) = row.tier {
                 theme::badge(ui, theme::Tone::Accent, tier.label());
             } else if row.unowned_public_candidate {
@@ -1912,8 +1979,8 @@ fn render_main_outfit_card(
                             .small()
                             .color(theme::WARNING_FG),
                     );
-                } else if ui.add_enabled(idle, theme::primary_button("この服で着る")).clicked() {
-                    pending.choose_outfit = Some(key.clone());
+                } else if ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
+                    pending.select_outfit_preview = Some(key.clone());
                 }
             }
         } else if row.tier.is_some() {
@@ -2608,7 +2675,7 @@ impl UploadGuidanceCode {
             }
             Self::UploadConfirmed => "VRChatへのアップロードを確認済みです。".to_owned(),
             Self::ReviewReadyApprove => {
-                "4アングル画像を確認し、問題なければ「外観OK（CAU準備完了へ）」でアップロード準備完了へ進めます。".to_owned()
+                "4アングル画像を確認し、問題なければ「着せ替えを確認」でアップロード準備完了へ進めます。".to_owned()
             }
             Self::ReviewHistoricalUnity => {
                 "過去アップロード後に構成が変わっています。Unityで内容を確認してください。".to_owned()
@@ -2641,7 +2708,7 @@ impl UploadGuidanceCode {
                 "以前のアップロード後に構成や依存が変わっています。アップロード前にUnityで内容を確認してください。".to_owned()
             }
             Self::StoppedVisualQaReview => field("visual_qa_summary").unwrap_or_else(|| {
-                "外観チェック (追加費用なし) で要注意箇所を検出しました。4アングル画像を確認して「外観OK（CAU準備完了へ）」または「このコーデで再編集」で調整してください。".to_owned()
+                "外観チェック (追加費用なし) で要注意箇所を検出しました。4アングル画像を確認して「着せ替えを確認」または「このコーデで再編集」で調整してください。".to_owned()
             }),
             Self::StoppedVisualUnverified => {
                 "元服の自動除去または4アングル外観チェックが未検証のためアップロード対象から保留中です。「このコーデで再編集」で作り直すか、不要なら「Upload対象から外す」を押してください。".to_owned()
@@ -2764,7 +2831,7 @@ fn plain_visual_qa_severity(severity: &str) -> (&'static str, theme::Tone, &'sta
         "warning" | "warn" => (
             "注意",
             theme::Tone::Warning,
-            "プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。",
+            "プレビューを確認して問題なければ「着せ替えを確認」へ進んでください。",
         ),
         _ => ("問題なし", theme::Tone::Success, "確認できた項目です。"),
     }
@@ -2816,7 +2883,7 @@ fn plain_visual_qa_lines(row: &Value) -> Vec<(String, theme::Tone)> {
             ));
         } else if status == "review_required" && !approved {
             lines.push((
-                "注意: プレビューを確認して問題なければ「外観OK（CAU準備完了へ）」へ進んでください。".to_owned(),
+                "注意: プレビューを確認して問題なければ「着せ替えを確認」へ進んでください。".to_owned(),
                 theme::Tone::Warning,
             ));
         }
@@ -3104,7 +3171,7 @@ fn format_background_sync_install_output(output: &str) -> String {
         .lines()
         .rev()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("KaihenFactory "))
+        .find(|l| !l.is_empty() && !l.starts_with("KaihenFactory ") && !l.starts_with("KAIHEN_"))
     {
         line.to_owned()
     } else {
@@ -3786,9 +3853,48 @@ fn create_avatar_unity_only_task_args(selection_id: &str) -> Vec<String> {
     ]
 }
 
+struct TaskLog {
+    _file: fs::File,
+    path: PathBuf,
+    _temp: Option<tempfile::NamedTempFile>,
+}
+
+impl TaskLog {
+    fn create(log_dir: &Path, task: &str) -> std::io::Result<Self> {
+        use std::fs::OpenOptions;
+        loop {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = log_dir.join(format!("task-{task}-{}-{nonce}.log", std::process::id()));
+            match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(Self { _file: file, path, _temp: None }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn from_tempfile(temp: tempfile::NamedTempFile) -> std::io::Result<Self> {
+        let path = temp.path().to_path_buf();
+        let file = temp.reopen()?;
+        Ok(Self { _file: file, path, _temp: Some(temp) })
+    }
+
+    fn reopen(&self) -> std::io::Result<fs::File> {
+        fs::OpenOptions::new().read(true).write(true).open(&self.path)
+    }
+
+    fn persist(&self, target: &Path) -> std::io::Result<u64> {
+        fs::copy(&self.path, target)
+    }
+}
+
 struct RunningTask {
     rx: mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
-    log: tempfile::NamedTempFile,
+    log: TaskLog,
     task: &'static str,
     args: Vec<String>,
     started_at: Instant,
@@ -3797,12 +3903,13 @@ struct RunningTask {
 impl RunningTask {
     fn spawn(
         mut child: Child,
-        log: tempfile::NamedTempFile,
+        log: TaskLog,
         task: &'static str,
         args: Vec<String>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let started_at = Instant::now();
+        let mut completion_log = log.reopen().ok();
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name(format!("kaihen-task-waiter-{task}"))
@@ -3817,6 +3924,18 @@ impl RunningTask {
                         Err(err) => break Err(err),
                     }
                 };
+                if let Some(file) = completion_log.as_mut() {
+                    let _ = file.seek(SeekFrom::End(0));
+                    match &result {
+                        Ok(status) => {
+                            let _ = writeln!(file, "\nKAIHEN_CHILD_EXIT: code={:?} success={}", status.code(), status.success());
+                        }
+                        Err(error) => {
+                            let _ = writeln!(file, "\nKAIHEN_CHILD_WAIT_ERROR: {error}");
+                        }
+                    }
+                    let _ = file.flush();
+                }
                 drop(child);
                 let _ = tx.send(result);
                 ctx.request_repaint();
@@ -5886,6 +6005,10 @@ struct App {
     avatar: Option<String>,
     restore_avatar: bool,
     items: Vec<String>,
+    preview_outfit_key: Option<String>,
+    trial_failure: Option<String>,
+    main_tier_picked: bool,
+    main_show_avatar_picker: bool,
     name: String,
     compatible: bool,
     platforms: [bool; 3],
@@ -5897,6 +6020,13 @@ struct App {
     active_proposal_origin: Option<String>,
     active_proposal_key: Option<String>,
     superseding_selection_id: Option<String>,
+    last_trial_selection_id: Option<String>,
+    completed_trial_selection_id: Option<String>,
+    last_sparkle_selection_id: Option<String>,
+    tryon_sparkle_enabled: bool,
+    tryon_flash_started_at: Option<Instant>,
+    frame_capture_dir: Option<PathBuf>,
+    next_frame_capture_index: u32,
     mod_base_strip_clothing: bool,
     mod_base_strip_manual: bool,
     mod_base_strip_paths: HashSet<String>,
@@ -6027,6 +6157,10 @@ impl App {
             avatar: None,
             restore_avatar: true,
             items: vec![],
+            preview_outfit_key: None,
+            trial_failure: None,
+            main_tier_picked: false,
+            main_show_avatar_picker: false,
             name: String::new(),
             compatible: false,
             platforms: [true, false, false],
@@ -6038,6 +6172,15 @@ impl App {
             active_proposal_origin: None,
             active_proposal_key: None,
             superseding_selection_id: None,
+            last_trial_selection_id: None,
+            completed_trial_selection_id: None,
+            last_sparkle_selection_id: None,
+            tryon_sparkle_enabled: true,
+            tryon_flash_started_at: None,
+            frame_capture_dir: std::env::var_os("KAIHEN_GUI_CAPTURE_FRAME_DIR")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute()),
+            next_frame_capture_index: 1,
             mod_base_strip_clothing: false,
             mod_base_strip_manual: false,
             mod_base_strip_paths: HashSet::new(),
@@ -6338,13 +6481,16 @@ impl App {
         }
         let log_dir = self.root.join("logs");
         fs::create_dir_all(&log_dir).map_err(|e| format!("ログ保存先を作成できません: {e}"))?;
-        let mut log = tempfile::NamedTempFile::new_in(&log_dir).map_err(|e| e.to_string())?;
-        writeln!(log, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
-        log.as_file_mut().flush().map_err(|e| e.to_string())?;
+        let log = TaskLog::create(&log_dir, task).map_err(|e| e.to_string())?;
+        let mut header = log.reopen().map_err(|e| e.to_string())?;
+        writeln!(header, "KaihenFactory {} | task: {task}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+        header.flush().map_err(|e| e.to_string())?;
         let mut stderr = log.reopen().map_err(|e| e.to_string())?;
         stderr.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         let stdout = stderr.try_clone().map_err(|e| e.to_string())?;
         let child = spawn_task_command(&self.root, task, args, Stdio::from(stdout), Stdio::from(stderr))?;
+        writeln!(header, "KAIHEN_TASK_START: pid={} task={task} args={:?}", child.id(), args).map_err(|e| e.to_string())?;
+        header.flush().map_err(|e| e.to_string())?;
         let running = RunningTask::spawn(
             child,
             log,
@@ -6364,7 +6510,7 @@ impl App {
         Ok(())
     }
 
-    fn task_output(log: &tempfile::NamedTempFile) -> String {
+    fn task_output(log: &TaskLog) -> String {
         let mut file = match log.reopen() {
             Ok(file) => file,
             Err(_) => return String::new(),
@@ -7780,6 +7926,17 @@ impl App {
         }
         self.compatible = false;
         self.apply_route_for_item(&p.product_key);
+        // A recorded combination can point at another avatar's variant. A native
+        // fit must use this avatar's own prefab; conversion keeps its source.
+        let fitted = self
+            .avatar
+            .as_ref()
+            .filter(|_| self.effective_item_fit(&p.product_key).fit_mode != FitMode::MochiFitter)
+            .and_then(|key| self.catalog.products.iter().find(|a| &a.product_key == key))
+            .and_then(|avatar| avatar_fitted_prefab(avatar, &p));
+        if let Some(fitted) = fitted {
+            self.selections.insert(p.product_key.clone(), fitted);
+        }
         if reuse_known {
             self.reuse_known_combination();
         }
@@ -9399,6 +9556,34 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let events = ctx.input(|input| input.events.clone());
+        for event in events {
+            match event {
+                egui::Event::Key { key: egui::Key::F12, pressed: true, repeat: false, .. } => {
+                    if let Some(dir) = self.frame_capture_dir.as_ref() {
+                        let path = dir.join(format!("kaihenfactory-frame-{:04}.png", self.next_frame_capture_index));
+                        self.next_frame_capture_index = self.next_frame_capture_index.saturating_add(1);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(path.to_string_lossy().into_owned())));
+                    }
+                }
+                egui::Event::Screenshot { user_data, image, .. } => {
+                    if let Some(path) = user_data.data.as_deref().and_then(|value| value.downcast_ref::<String>()) {
+                        if let Some(dir) = self.frame_capture_dir.as_ref() {
+                            let target = Path::new(path);
+                            if target.is_absolute() && target.starts_with(dir) {
+                                let rgba: Vec<u8> = image.pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+                                if let Err(error) = image::save_buffer(target, &rgba, image.size[0] as u32, image.size[1] as u32, image::ColorType::Rgba8) {
+                                    eprintln!("KAIHEN_GUI_FRAME_CAPTURE: save failed: {error}");
+                                } else {
+                                    eprintln!("KAIHEN_GUI_FRAME_CAPTURE: saved real eframe frame");
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         self.draw_ui(ctx);
     }
 }
@@ -9794,6 +9979,14 @@ impl App {
         };
         if self.avatar.as_ref() != Some(&product.product_key) {
             self.clear_draft_selection(false);
+            self.preview_outfit_key = None;
+            self.trial_failure = None;
+            self.main_show_avatar_picker = false;
+            self.main_tier_picked = false;
+            self.last_trial_selection_id = None;
+            self.completed_trial_selection_id = None;
+            self.last_sparkle_selection_id = None;
+            self.tryon_flash_started_at = None;
             self.avatar = Some(product.product_key.clone());
             if let Some(default_pf) = product
                 .default_avatar_prefab
@@ -9887,6 +10080,13 @@ impl App {
         self.sync_mod_base_for_current_avatar(false);
         self.sync_combination_rules_for_current_selection(false);
         self.main_focus = Some(MainFocus::Step3);
+        if let Some(selected_key) = self.preview_outfit_key.clone() {
+            if let Some(current_key) = self.items.first_mut() {
+                *current_key = selected_key;
+            } else {
+                self.items.push(selected_key);
+            }
+        }
         let unmet = self.unmet_conditions();
         if unmet.is_empty() {
             self.start_main_preparation()
@@ -9909,6 +10109,16 @@ impl App {
                 kaihen_runtime::compatibility_dictionary::SOURCE_UNAVAILABLE_LABEL_JA.to_owned(),
             );
         }
+        // The mirror's current outfit is the user's latest choice. Persist it
+        // before deriving prerequisites and launching Unity, so the task cannot
+        // silently trial the previously selected item.
+        if let Some(selected_key) = self.preview_outfit_key.clone() {
+            if let Some(current_key) = self.items.first_mut() {
+                *current_key = selected_key;
+            } else {
+                self.items.push(selected_key);
+            }
+        }
         let unmet = self.unmet_conditions();
         if !unmet.is_empty() {
             self.main_focus = Some(MainFocus::Step3);
@@ -9918,6 +10128,13 @@ impl App {
         self.center_tab = CenterTab::Gallery;
         let args = create_avatar_task_args(Some(saved_id.as_str()));
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let Some(key) = self.items.first() {
+            self.preview_outfit_key = Some(key.clone());
+        }
+        self.last_trial_selection_id = Some(saved_id.clone());
+        self.completed_trial_selection_id = None;
+        self.trial_failure = None;
+        self.tryon_flash_started_at = None;
         match self.start_task("create-avatar", &args_ref) {
             Ok(()) => {
                 self.set_status_running(format!("{saved}。自動準備を開始しました"));
@@ -10157,6 +10374,142 @@ impl App {
         }
     }
 
+    fn draw_tryon_mirror(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending: &mut MainPending,
+        avatar_key: Option<&str>,
+        main_rows: &[MainOutfitRow],
+        idle: bool,
+        display_status: &str,
+    ) {
+        let ctx = ui.ctx().clone();
+        let find = |key: &str| self.catalog.products.iter().find(|product| product.product_key == key);
+        let avatar = avatar_key.and_then(find).cloned();
+        let outfit = self.preview_outfit_key.as_deref().and_then(find).filter(|product| product.can_add_item).cloned();
+        let actual_preview = self.last_trial_selection_id.as_deref().map(|id| self.preview_loader.get_or_request_variant_angle(id, "front", true));
+        let finished = self.last_trial_selection_id.is_some() && self.completed_trial_selection_id == self.last_trial_selection_id;
+        let result_texture = match actual_preview {
+            Some(PreviewLookup::Ready(texture)) if finished => Some(texture),
+            _ => None,
+        };
+        let completed = result_texture.is_some();
+        let running = self.child.as_ref().filter(|task| task.task == "create-avatar").map(|task| task.started_at);
+
+        ui.add_space(theme::SPACE_2);
+        ui.heading("アーチ鏡");
+        let image_height = (ctx.screen_rect().height() * 0.38).clamp(180.0, 360.0);
+        let image_size = egui::vec2((ui.available_width() - 16.0).min(300.0), image_height);
+        ui.add_space(theme::SPACE_2);
+        let uri = outfit.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri))
+            .or_else(|| avatar.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri)));
+        let response = if let Some(texture) = result_texture {
+            ui.add(egui::Image::new((texture, image_size)).fit_to_exact_size(image_size))
+        } else {
+            let loaded = uri.map(|uri| ctx.try_load_texture(uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::Size(image_size.x as u32, image_size.y as u32)));
+            match loaded {
+                Some(Ok(egui::load::TexturePoll::Ready { texture })) => {
+                    ui.add(egui::Image::new(texture).fit_to_exact_size(image_size))
+                }
+                other => {
+                    let text = match other {
+                        Some(Ok(_)) => {
+                            ctx.request_repaint_after(Duration::from_millis(150));
+                            "商品画像を準備中"
+                        }
+                        Some(Err(_)) => "商品画像を表示できません",
+                        None => "服を選ぶとここに映ります",
+                    };
+                    let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
+                    response
+                }
+            }
+        };
+        ui.painter().rect_stroke(response.rect.expand(4.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(3.0_f32, theme::PRIMARY), egui::StrokeKind::Outside);
+        ui.add_space(theme::SPACE_1);
+
+        if completed {
+            theme::badge(ui, theme::Tone::Success, "試着結果（実際に着せた姿）");
+            self.draw_tryon_sparkle(ui, response.rect);
+        } else if uri.is_some() {
+            theme::badge(ui, theme::Tone::Neutral, "商品画像（試着結果ではありません）");
+        }
+
+        if let Some(started_at) = running {
+            ui.label(egui::RichText::new("着せ替え中").strong());
+            let work = concise_status_line(display_status);
+            if !work.is_empty() {
+                ui.add(egui::Label::new(work).wrap());
+            }
+            ui.label(egui::RichText::new(format!("経過 {}", format_duration_jp(started_at.elapsed()))).small());
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if let Some(reason) = &self.trial_failure {
+            theme::badge(ui, theme::Tone::Danger, "この服は試せませんでした");
+            ui.add(egui::Label::new(egui::RichText::new(sanitize_user_message(reason)).small().color(theme::WARNING_FG)).wrap());
+        }
+
+        if let Some(outfit) = &outfit {
+            let available = main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tier.is_some() && row.owner_unavailable_reason.is_none());
+            if running.is_none() {
+                if completed || self.trial_failure.is_some() {
+                    if ui.add(theme::primary_button("別の服を選ぶ")).clicked() {
+                        self.preview_outfit_key = None;
+                        self.trial_failure = None;
+                        self.last_trial_selection_id = None;
+                        self.completed_trial_selection_id = None;
+                        self.main_focus = Some(MainFocus::Step2);
+                    }
+                    if ui.add_enabled(idle && available, egui::Button::new("同じ服をもう一度試す")).clicked() {
+                        pending.choose_outfit = Some(outfit.product_key.clone());
+                    }
+                } else if ui.add_enabled(idle && available, theme::primary_button("この服を試す")).clicked() {
+                    pending.choose_outfit = Some(outfit.product_key.clone());
+                }
+            }
+        } else {
+            ui.label("左の服棚で服を選んでください。");
+        }
+
+        ui.add_space(theme::SPACE_2);
+        if let Some(outfit) = &outfit {
+            ui.label(egui::RichText::new("服").small().color(theme::MUTED_FOREGROUND));
+            ui.add(egui::Label::new(egui::RichText::new(sanitize_user_message(&outfit.name)).strong()).wrap());
+            if let Some(tier) = main_rows.iter().find(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str())).and_then(|row| row.tier) {
+                ui.label(egui::RichText::new(tier.cost_label(true)).small());
+            }
+        }
+        if let Some(avatar) = &avatar {
+            ui.label(egui::RichText::new("アバター").small().color(theme::MUTED_FOREGROUND));
+            ui.add(egui::Label::new(sanitize_user_message(&avatar.name)).wrap());
+        }
+        ui.checkbox(&mut self.tryon_sparkle_enabled, "着せ替え時の星");
+    }
+
+    fn draw_tryon_sparkle(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        if !self.tryon_sparkle_enabled {
+            return;
+        }
+        if self.last_sparkle_selection_id != self.last_trial_selection_id {
+            self.last_sparkle_selection_id = self.last_trial_selection_id.clone();
+            self.tryon_flash_started_at = Some(Instant::now());
+        }
+        let Some(started_at) = self.tryon_flash_started_at else { return };
+        let elapsed = started_at.elapsed();
+        if elapsed >= Duration::from_millis(650) {
+            self.tryon_flash_started_at = None;
+            return;
+        }
+        let progress = elapsed.as_secs_f32() / 0.650;
+        for offset in 0..3 {
+            let angle = std::f32::consts::TAU * (progress + offset as f32 / 3.0) - std::f32::consts::FRAC_PI_2;
+            let center = rect.center() + egui::vec2(angle.cos() * rect.width() * 0.52, angle.sin() * rect.height() * 0.52);
+            ui.painter().text(center, egui::Align2::CENTER_CENTER, "☆", egui::FontId::proportional(16.0), theme::WARNING_TOKEN);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+
     fn draw_main_screen(&mut self, ctx: &egui::Context) {
         self.draw_main_screen_inner(ctx);
     }
@@ -10377,6 +10730,18 @@ impl App {
         let superseding_id = self.superseding_selection_id.clone();
         let payment_wait = self.main_payment_wait.clone();
 
+        // The mirror stays beside the shelf at every window width.
+        let mirror_width = (ctx.screen_rect().width() * 0.36).clamp(260.0, 338.0);
+        egui::SidePanel::right("tryon-arch-mirror")
+            .resizable(false)
+            .exact_width(mirror_width)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("tryon-mirror-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.draw_tryon_mirror(ui, &mut pending, avatar_key.as_deref(), &main_rows, idle, &display_status));
+            });
+
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("main-screen-scroll")
@@ -10584,6 +10949,15 @@ impl App {
                                 pending.register_avatar = true;
                             }
                         });
+                    } else if avatar_key.is_some() && !self.main_show_avatar_picker {
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(ui, theme::Tone::Success, "● 選択中");
+                            ui.add(egui::Label::new(egui::RichText::new(&avatar_name).strong()).truncate())
+                                .on_hover_text(&avatar_name);
+                            if ui.add_enabled(idle, egui::Button::new("素体を変える")).clicked() {
+                                self.main_show_avatar_picker = true;
+                            }
+                        });
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             for av in &avatars {
@@ -10728,6 +11102,12 @@ impl App {
                                 });
                             });
                         } else {
+                            let tier_count = |tier: MainTier| main_rows.iter().filter(|r| r.tier == Some(tier)).count();
+                            if !self.main_tier_picked && tier_count(self.main_tier) == 0 {
+                                if let Some(tier) = MainTier::ALL.into_iter().find(|tier| tier_count(*tier) > 0) {
+                                    self.main_tier = tier;
+                                }
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 for tier in MainTier::ALL {
                                     if ui
@@ -10735,9 +11115,17 @@ impl App {
                                         .clicked()
                                     {
                                         self.main_tier = tier;
+                                        self.main_tier_picked = true;
                                     }
                                 }
                             });
+                            ui.label(
+                                egui::RichText::new(
+                                    "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。",
+                                )
+                                .small()
+                                .color(theme::MUTED_FOREGROUND),
+                            );
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("この区分内を検索");
                                 accessible_singleline_text_edit_named(
@@ -10749,7 +11137,7 @@ impl App {
                                 );
                             });
                             let query = self.main_search.trim().to_lowercase();
-                            let visible_tier_rows: Vec<&MainOutfitRow> = main_rows
+                            let mut visible_tier_rows: Vec<&MainOutfitRow> = main_rows
                                 .iter()
                                 .filter(|r| {
                                     r.tier == Some(self.main_tier)
@@ -10757,18 +11145,46 @@ impl App {
                                             || r.item_name.to_lowercase().contains(&query))
                                 })
                                 .collect();
-                            if visible_tier_rows.is_empty() {
-                                ui.label(if query.is_empty() {
-                                    format!("{}に表示できる衣装はまだありません。", self.main_tier.label())
-                                } else {
-                                    "この区分に一致する衣装はありません。".to_owned()
-                                });
-                            } else {
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in visible_tier_rows {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
+                            // Owned outfits can be tried now, so they lead the shelf.
+                            visible_tier_rows.sort_by_key(|r| r.owner_product_key.is_none() || r.owner_unavailable_reason.is_some());
+                            if let Some(running) = &self.child {
+                                theme::card_frame(false).show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width());
+                                    ui.label(egui::RichText::new("服の一覧を更新しています").strong());
+                                    let work = concise_status_line(&display_status);
+                                    if !work.is_empty() {
+                                        ui.label(work);
                                     }
+                                    let elapsed = running.started_at.elapsed();
+                                    let estimate = estimate_task_duration_from_history(Path::new(
+                                        &self.project_root(),
+                                    ));
+                                    let timing = match estimate {
+                                        Some(estimate) => format!(
+                                            "経過 {} / 目安 {}",
+                                            format_duration_jp(elapsed),
+                                            format_duration_jp(estimate),
+                                        ),
+                                        None => format!("経過 {}", format_duration_jp(elapsed)),
+                                    };
+                                    ui.label(egui::RichText::new(timing).small());
+                                    ui.label(
+                                        egui::RichText::new("一覧が整うまで操作は不要です。終わると服を選べます。")
+                                            .small()
+                                            .color(theme::MUTED_FOREGROUND),
+                                    );
                                 });
+                            }
+                            if visible_tier_rows.is_empty() {
+                                if self.child.is_none() {
+                                    ui.label(if query.is_empty() {
+                                        format!("{}に表示できる衣装はありません。", self.main_tier.label())
+                                    } else {
+                                        "この区分に一致する衣装はありません。".to_owned()
+                                    });
+                                }
+                            } else {
+                                render_main_outfit_grid(ui, &visible_tier_rows, &mut pending, idle, self.preview_outfit_key.as_deref());
                             }
                             let candidates: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -10779,11 +11195,7 @@ impl App {
                                 ui.label(
                                     egui::RichText::new("未所持の公開候補（対応は未確認）").strong(),
                                 );
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in candidates {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
-                                    }
-                                });
+                                render_main_outfit_grid(ui, &candidates, &mut pending, idle, None);
                             }
                             let unconfirmed: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -10799,11 +11211,7 @@ impl App {
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                                 );
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in unconfirmed {
-                                        render_main_outfit_card(ui, row, &mut pending, idle);
-                                    }
-                                });
+                                render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None);
                             }
                         }
                     }
@@ -10821,6 +11229,20 @@ impl App {
                         if let Some(running) = &self.child {
                             theme::card_frame(false).show(ui, |ui| {
                                 ui.set_max_width(ui.available_width());
+                                if running.task == "create-avatar" {
+                                    let outfit_name = self
+                                        .items
+                                        .first()
+                                        .map(|key| self.item_display_name_for_main(key))
+                                        .unwrap_or_else(|| "選んだコーデ".to_owned());
+                                    ui.label(
+                                        egui::RichText::new("✦ お着替えの準備中")
+                                            .heading()
+                                            .strong()
+                                            .color(theme::FOCUS),
+                                    );
+                                    ui.label(format!("{} の「{}」を整えています", avatar_name, outfit_name));
+                                }
                                 if let Some((step, total, step_text)) =
                                     parse_progress_step(&display_status)
                                 {
@@ -10839,9 +11261,10 @@ impl App {
                                     } else {
                                         concise_status_line(&display_status)
                                     };
+                                    // Do not suggest measured progress until the worker emits a
+                                    // structured step; indeterminate feedback keeps the real log.
                                     ui.add(
-                                        egui::ProgressBar::new(0.45)
-                                            .animate(true)
+                                        egui::ProgressBar::new(0.0)
                                             .desired_height(12.0)
                                             .text(progress_text),
                                     );
@@ -11359,7 +11782,7 @@ impl App {
                                                     .add_enabled(
                                                         idle,
                                                         theme::primary_button(
-                                                            "外観OK（CAU準備完了へ）",
+                                                            "着せ替えを確認",
                                                         ),
                                                     )
                                                     .on_hover_text(
@@ -11385,7 +11808,7 @@ impl App {
                                                     .add_enabled(
                                                         idle,
                                                         theme::primary_button(
-                                                            "VRChat公式画面で送信開始",
+                                                            "VRChatに送る",
                                                         ),
                                                     )
                                                     .clicked()
@@ -11566,6 +11989,14 @@ impl App {
         if let Some(key) = pending.select_avatar.take() {
             self.select_main_avatar(&key);
         }
+        if let Some(key) = pending.select_outfit_preview.take() {
+            self.preview_outfit_key = Some(key);
+            self.trial_failure = None;
+            self.last_trial_selection_id = None;
+            self.completed_trial_selection_id = None;
+            self.last_sparkle_selection_id = None;
+            self.tryon_flash_started_at = None;
+        }
         if let Some(key) = pending.choose_outfit.take() {
             if let Err(e) = self.choose_main_outfit(&key) {
                 self.set_status_error(e);
@@ -11731,8 +12162,11 @@ impl App {
     }
 
     fn draw_ui(&mut self, ctx: &egui::Context) {
+        gui_startup_trace_once(1, "App::draw_ui entered");
         self.preview_loader.drain(ctx);
+        gui_startup_trace_once(2, "preview drain completed");
         self.poll_review_watch(ctx);
+        gui_startup_trace_once(4, "review watch poll completed");
 
         if let Some(running) = &self.child {
             match running.rx.try_recv() {
@@ -11884,9 +12318,17 @@ impl App {
                                     // A successful exit always wins over raw log words such as
                                     // "error" or public-catalog warnings.
                                     self.set_task_success(final_status, output.clone());
+                                    if task == "create-avatar" {
+                                        self.completed_trial_selection_id = self.last_trial_selection_id.clone();
+                                        self.last_sparkle_selection_id = None;
+                                        self.tryon_flash_started_at = None;
+                                    }
                                     self.resume_payment_wait_if_ready();
                                 } else {
                                     let phase = classify_task_failure_phase(&output);
+                                    if task == "create-avatar" {
+                                        self.trial_failure = Some(final_status.clone());
+                                    }
                                     self.set_task_failure(final_status, output.clone(), phase);
                                 }
                                 if task == "create-avatar"
@@ -11993,12 +12435,15 @@ impl App {
                     }
                 }
                 Ok(Err(e)) => {
-                    let RunningTask { task, .. } = self.child.take().expect("errored child");
+                    let RunningTask { task, args, log, started_at, .. } = self.child.take().expect("errored child");
                     if should_clear_input_watch_after_task(task) {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.set_status_error(e.to_string());
+                    let output = Self::task_output(&log);
+                    let _ = log.persist(&self.root.join("logs/last-failed-task.log"));
+                    self.set_status_error("作業の終了を確認できませんでした。ログを開いて確認してください。");
+                    self.status_detail = format!("task={task} args={args:?} elapsed={:?} log={} wait_error={e}\n{output}", started_at.elapsed(), log.path.display());
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     if self.last_log_poll.elapsed() >= Duration::from_millis(250) {
@@ -12014,12 +12459,15 @@ impl App {
                     ctx.request_repaint_after(Duration::from_millis(300));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let RunningTask { task, .. } = self.child.take().expect("disconnected child");
+                    let RunningTask { task, args, log, started_at, .. } = self.child.take().expect("disconnected child");
                     if should_clear_input_watch_after_task(task) {
                         self.clear_input_watch_after_task();
                     }
                     self.ready = self.pre_task_ready;
-                    self.set_status_error("タスク監視スレッドが予期せず終了しました。");
+                    let output = Self::task_output(&log);
+                    let _ = log.persist(&self.root.join("logs/last-failed-task.log"));
+                    self.set_status_error("作業結果を受け取れませんでした。ログを確認してから再試行してください。");
+                    self.status_detail = format!("task={task} args={args:?} elapsed={:?} log={} result_channel=disconnected\n{output}", started_at.elapsed(), log.path.display());
                 }
             }
         }
@@ -12053,7 +12501,9 @@ impl App {
         }
 
         if self.surface == AppSurface::Main {
+            gui_startup_trace_once(8, "main screen draw started");
             self.draw_main_screen(ctx);
+            gui_startup_trace_once(16, "main screen draw completed");
             self.show_review_confirmation(ctx);
             return;
         }
@@ -12222,9 +12672,10 @@ impl App {
                     } else {
                         concise_status_line(&display_status)
                     };
+                    // Keep unknown progress indeterminate; only parseable worker steps get a
+                    // numeric fill above.
                     ui.add(
-                        egui::ProgressBar::new(0.45)
-                            .animate(true)
+                        egui::ProgressBar::new(0.0)
                             .desired_height(12.0)
                             .text(progress_text),
                     );
@@ -14622,7 +15073,7 @@ impl App {
                                         ui.label("4アングル試着の確認とアップロード準備 (CAU) が完了しています。「Unity (CAU) を開く」からUnityでログインし、Uploadを押すだけでVRChatへ送信できます。");
                                     } else if self.cached_flags.tryon_rendered_count > 0 {
                                         theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                        ui.label("下の4アングル試着を確認し、問題なければ「外観OK（CAU準備完了へ）」を押すとアップロード準備へ進みます。");
+                                        ui.label("下の4アングル試着を確認し、問題なければ「着せ替えを確認」を押すとアップロード準備へ進みます。");
                                     }
                                     if self.cached_flags.upload_counts[2] > 0 {
                                         if ui
@@ -15138,7 +15589,7 @@ self.status_detail.clear();
                                     ui.add_space(theme::SPACE_1);
                                     ui.horizontal_wrapped(|ui| {
                                         if can_approve_visual {
-                                            if ui.add_enabled(idle, theme::primary_button("外観OK（CAU準備完了へ）"))
+                                            if ui.add_enabled(idle, theme::primary_button("着せ替えを確認"))
                                                 .on_hover_text("4アングル画像に問題がないことを確認し、CAU準備完了へ進めます。")
                                                 .on_disabled_hover_text("他の処理が終わってから承認できます。")
                                                 .clicked()
@@ -15406,7 +15857,7 @@ self.status_detail.clear();
                                             idle && has_catalog,
                                             theme::primary_button("これを採用"),
                                         )
-                                        .on_hover_text("選択中の1案だけを外観OK（CAU準備完了へ）の対象として採用します。他の案は送信対象に含めません。")
+                                        .on_hover_text("選択中の1案だけを着せ替えを確認の対象として採用します。他の案は送信対象に含めません。")
                                         .clicked()
                                     {
                                         comparison_adopt_requested = Some(local_focus.clone());
@@ -16533,6 +16984,84 @@ fn try_run_cli_subcommand() -> Option<i32> {
     }
 }
 
+struct StartupApp {
+    app_rx: mpsc::Receiver<App>,
+    app: Option<App>,
+    failed: bool,
+    trace_frame_logged: bool,
+    trace_dispatch_logged: bool,
+    trace_wait_logged: bool,
+    trace_repaint_logged: bool,
+}
+
+fn gui_startup_trace(message: &str) {
+    if std::env::var_os("KAIHEN_GUI_STARTUP_TRACE").is_some() {
+        eprintln!("KAIHEN_GUI_STARTUP_TRACE: {message}");
+    }
+}
+
+fn gui_startup_trace_once(bit: usize, message: &str) {
+    static STAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if std::env::var_os("KAIHEN_GUI_STARTUP_TRACE").is_some()
+        && STAGES.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
+    {
+        gui_startup_trace(message);
+    }
+}
+
+impl eframe::App for StartupApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.trace_frame_logged {
+            gui_startup_trace("first StartupApp::update reached");
+            self.trace_frame_logged = true;
+        }
+        if self.app.is_none() && !self.failed {
+            match self.app_rx.try_recv() {
+                Ok(app) => {
+                    gui_startup_trace("background App::new result received");
+                    self.app = Some(app);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if !self.trace_wait_logged {
+                        gui_startup_trace("background App::new still running");
+                        self.trace_wait_logged = true;
+                    }
+                }
+            }
+        }
+        if let Some(app) = &mut self.app {
+            if !self.trace_dispatch_logged {
+                gui_startup_trace("dispatching first real App::update");
+                self.trace_dispatch_logged = true;
+            }
+            app.update(ctx, frame);
+            gui_startup_trace_once(32, "first real App::update returned");
+            return;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.32);
+                ui.heading("ラムネの試着室");
+                ui.add_space(theme::SPACE_2);
+                if self.failed {
+                    ui.label("画面を準備できませんでした。アプリを閉じて、もう一度開いてください。");
+                } else {
+                    ui.label("保存先とカタログを確認しています…");
+                    ui.add(egui::ProgressBar::new(0.0).desired_width(280.0));
+                }
+            });
+        });
+        if !self.failed {
+            if !self.trace_repaint_logged {
+                gui_startup_trace("requesting startup repaint in 250ms");
+                self.trace_repaint_logged = true;
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
     if let Some(code) = try_run_cli_subcommand() {
         std::process::exit(code);
@@ -16601,14 +17130,32 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             let japanese = install_japanese_font(&cc.egui_ctx);
-            let mut app = App::new(root, cc.egui_ctx.clone());
-            if !japanese {
-                eprintln!("Japanese system font not found; install Meiryo or Noto Sans CJK.");
-                if app.status.is_empty() {
-                    app.status = "Japanese system font not found. Install Meiryo or Noto Sans CJK.".into();
-                }
-            }
-            Ok(Box::new(app))
+            let (app_tx, app_rx) = mpsc::channel();
+            let startup_ctx = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("kaihen-app-startup".into())
+                .spawn(move || {
+                    gui_startup_trace("background App::new started");
+                    let mut app = App::new(root, startup_ctx);
+                    gui_startup_trace("background App::new completed");
+                    if !japanese {
+                        eprintln!("Japanese system font not found; install Meiryo or Noto Sans CJK.");
+                        if app.status.is_empty() {
+                            app.status = "Japanese system font not found. Install Meiryo or Noto Sans CJK.".into();
+                        }
+                    }
+                    let _ = app_tx.send(app);
+                })
+                .expect("GUI startup worker could not be created");
+            Ok(Box::new(StartupApp {
+                app_rx,
+                app: None,
+                failed: false,
+                trace_frame_logged: false,
+                trace_dispatch_logged: false,
+                trace_wait_logged: false,
+                trace_repaint_logged: false,
+            }))
         }),
     )
 }
@@ -17087,7 +17634,8 @@ mod tests {
         for (name, fg, bg) in [
             ("foreground/canvas", theme::FOREGROUND, theme::CANVAS),
             ("muted/canvas", theme::MUTED_FOREGROUND, theme::CANVAS),
-            ("surface/primary", theme::SURFACE, theme::PRIMARY),
+            ("foreground/primary", theme::FOREGROUND, theme::PRIMARY),
+            ("focus/surface", theme::FOCUS, theme::SURFACE),
             ("success", theme::SUCCESS_FG, theme::SUCCESS_BG),
             ("warning", theme::WARNING_FG, theme::WARNING_BG),
             ("danger", theme::DANGER_FG, theme::DANGER_BG),
@@ -17102,7 +17650,9 @@ mod tests {
 
     #[test]
     fn format_check_setup_output_summarizes_json_and_unipeek() {
-        let raw = r#"KaihenFactory 0.1.0 | task: check-setup
+        let raw = r#"KAIHEN_PROGRESS: (1/5) 準備状況を確認中...
+KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...
+KaihenFactory 0.1.0 | task: check-setup
 {
   "unity_editor": "C:/Unity/Editor/Unity.exe",
   "platform_support": {"windows": true, "quest": true, "ios": false},
@@ -17117,6 +17667,10 @@ mod tests {
         assert!(formatted.contains("Windows=OK / Quest=OK / iOS=未導入"));
         assert!(formatted.contains("必要なUnityツール (VPM): OK"));
         assert!(formatted.contains("サムネイル高速化 (unipeek・任意): 利用可能 (PATH)"));
+        assert!(
+            !formatted.contains("KAIHEN_PROGRESS:"),
+            "progress lines must stay in the live task status, not the final summary: {formatted}"
+        );
     }
 
     #[test]
@@ -17340,7 +17894,7 @@ mod tests {
     }
 
     #[test]
-    fn paper_theme_forces_light_fills_and_left_panel_never_overflows() {
+    fn ramune_theme_forces_light_fills_and_left_panel_never_overflows() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::apply(&ctx);
@@ -17650,7 +18204,7 @@ mod tests {
         assert!(legacy_msg.contains("Upload対象から外す"));
         assert!(!legacy_msg.contains("編集画面から再改変"));
         let review_msg = format_upload_guidance(&catalog.uploads[1], true).unwrap();
-        assert!(review_msg.contains("外観OK（CAU準備完了へ）"));
+        assert!(review_msg.contains("着せ替えを確認"));
     }
 
     #[test]
@@ -17819,7 +18373,7 @@ mod tests {
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
 
         app.child = Some(
-            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
         );
         app.ready = false;
 
@@ -17915,7 +18469,7 @@ mod tests {
         app.child = Some(
             RunningTask::spawn(
                 child,
-                log,
+                TaskLog::from_tempfile(log).unwrap(),
                 "create-avatar",
                 create_avatar_task_args(Some("aaaaaaaa-0000-4000-8000-000000000001")),
                 ctx.clone(),
@@ -18279,7 +18833,7 @@ mod tests {
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         app.pre_task_ready = true;
         app.ready = false;
-        app.child = Some(RunningTask::spawn(child, log, "open-review", Vec::new(), ctx.clone()).unwrap());
+        app.child = Some(RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "open-review", Vec::new(), ctx.clone()).unwrap());
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19100,6 +19654,31 @@ mod tests {
     }
 
     #[test]
+    fn outfit_prefab_follows_the_chosen_avatar_spelling() {
+        let product = |paths: &[&str], default: Option<&str>| -> Product {
+            serde_json::from_value(json!({
+                "product_key": "local:x", "name": "x",
+                "default_avatar_prefab": default.map(|guid| json!({"guid": guid, "source": "a", "sha256": "b"})),
+                "packages": [{"source": "a", "sha256": "b", "prefabs": paths.iter().enumerate()
+                    .map(|(i, path)| json!({"guid": i.to_string(), "path": path})).collect::<Vec<_>>()}]
+            }))
+            .unwrap()
+        };
+        let avatar = product(&["Assets/A/Milltina_kisekae.prefab"], Some("0"));
+        let outfit = product(
+            &[
+                "Assets/O/Airi/Airi - O.prefab",
+                "Assets/O/Miltina/Low Waist/Miltina - O.prefab",
+                "Assets/O/Miltina/Miltina - O.prefab",
+            ],
+            None,
+        );
+        assert_eq!(avatar_fitted_prefab(&avatar, &outfit).map(|p| p.guid), Some("2".into()));
+        let generic = product(&["Assets/O/Bolero.prefab"], None);
+        assert!(avatar_fitted_prefab(&avatar, &generic).is_none());
+    }
+
+    #[test]
     fn background_sync_install_button_and_task_completion_preserve_ready_without_error_log() {
         assert_eq!(
             format_background_sync_install_output(
@@ -19166,7 +19745,7 @@ mod tests {
         app.pre_task_ready = true;
         app.ready = false;
         app.child = Some(
-            RunningTask::spawn(child, log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19198,7 +19777,7 @@ mod tests {
         app.pre_task_ready = true;
         app.ready = false;
         app.child = Some(
-            RunningTask::spawn(fail_child, fail_log, "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(fail_child, TaskLog::from_tempfile(fail_log).unwrap(), "background-sync-install", Vec::new(), ctx.clone()).unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.child.is_some() && Instant::now() < deadline {
@@ -19664,7 +20243,7 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         let child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         app.child = Some(
-            RunningTask::spawn(child, log, "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
+            RunningTask::spawn(child, TaskLog::from_tempfile(log).unwrap(), "refresh-catalog", Vec::new(), ctx.clone()).unwrap(),
         );
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -19748,7 +20327,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel();
         app.child = Some(RunningTask {
             rx,
-            log,
+            log: TaskLog::from_tempfile(log).unwrap(),
             task: "create-avatar",
             args: Vec::new(),
             started_at: Instant::now() - Duration::from_secs(65),
@@ -21112,9 +21691,9 @@ mod tests {
         // Theme: visible 2px primary focus stroke on focused widgets/selection, no contrast regression.
         let style = ctx.style_of(egui::Theme::Light);
         assert_eq!(style.visuals.selection.stroke.width, 2.0);
-        assert_eq!(style.visuals.selection.stroke.color, theme::PRIMARY);
+        assert_eq!(style.visuals.selection.stroke.color, theme::FOCUS);
         assert_eq!(style.visuals.widgets.active.bg_stroke.width, 2.0);
-        assert_eq!(style.visuals.widgets.active.bg_stroke.color, theme::PRIMARY);
+        assert_eq!(style.visuals.widgets.active.bg_stroke.color, theme::FOCUS);
 
         let mut app = ux_batch_app_with_ctx(root.path(), ctx.clone());
         app.show_env_drawer = true;
@@ -21200,7 +21779,7 @@ mod tests {
         assert!(ctx.memory(|m| m.focused().is_some()), "AccessKit focus must focus the search input");
         assert_eq!(update.focus, search_id, "AccessKit tree must report the focused search input");
         assert_eq!(ctx.style().visuals.selection.stroke.width, 2.0);
-        assert_eq!(ctx.style().visuals.selection.stroke.color, theme::PRIMARY);
+        assert_eq!(ctx.style().visuals.selection.stroke.color, theme::FOCUS);
 
         let update = ux_accesskit_action(
             &mut app,
@@ -21240,9 +21819,9 @@ mod tests {
         assert_eq!(saved["items"][0]["product_key"], "local:item");
         assert_eq!(app.center_tab, CenterTab::Gallery);
 
-        // Click 外観OK（CAU準備完了へ） -> approve-avatar-visual only, no auto upload/review.
+        // Click 着せ替えを確認 -> approve-avatar-visual only, no auto upload/review.
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let approve_id = ux_find_clickable(&update, "外観OK（CAU準備完了へ）");
+        let approve_id = ux_find_clickable(&update, "着せ替えを確認");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, approve_id, None);
         assert_eq!(app.captured_tasks.len(), 2, "expected approve task: {:?}", app.captured_tasks);
         assert_eq!(app.captured_tasks[1].0, "approve-avatar-visual");
@@ -21482,7 +22061,7 @@ mod tests {
         assert!(labels.iter().any(|l| l == "VRChat SDKへ未ログインの場合の手順"), "missing SDK login steps header: {labels:?}");
         assert!(labels.iter().any(|l| l.contains("Show Control Panel")), "missing SDK login step: {labels:?}");
         assert!(labels.iter().any(|l| l.contains("Authentication")), "missing SDK auth step: {labels:?}");
-        assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"), "missing visual approval CTA: {labels:?}");
+        assert!(labels.iter().any(|l| l == "着せ替えを確認"), "missing visual approval CTA: {labels:?}");
 
         // CAU-ready compact banner also explains SDK login steps without opening Unity.
         app.catalog.uploads = vec![json!({
@@ -21627,7 +22206,7 @@ mod tests {
         app2.child = Some(
             RunningTask::spawn(
                 child,
-                log,
+                TaskLog::from_tempfile(log).unwrap(),
                 "open-review",
                 vec!["--".into(), "--selection-id".into(), sel_id.clone()],
                 ctx2.clone(),
@@ -22267,7 +22846,7 @@ mod tests {
             !labels.iter().any(|l| l == "比較スタジオ"),
             "comparison studio must hide with fewer than two rendered candidates: {labels:?}"
         );
-        assert!(labels.iter().any(|l| l == "外観OK（CAU準備完了へ）"));
+        assert!(labels.iter().any(|l| l == "着せ替えを確認"));
         assert_eq!(app.captured_tasks.len(), 1);
     }
 
@@ -22862,8 +23441,13 @@ mod tests {
         for tier in ["通常無料", "通常有料", "MochiFitter無料対応", "MochiFitter有料対応"] {
             assert!(labels.iter().any(|l| l == tier), "missing tier tab {tier}: {labels:?}");
         }
+        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
+        assert!(
+            labels.iter().any(|l| l == tier_help),
+            "tier tabs must always show the 1-line help: {labels:?}"
+        );
         assert!(labels.iter().any(|l| l == "無料ワンピース"));
-        assert!(ux_clickable_count(&update, "この服で着る") == 1, "owned confirmed card must expose one CTA: {labels:?}");
+        assert!(ux_clickable_count(&update, "服を選ぶ") == 1, "owned confirmed card must expose one CTA: {labels:?}");
         assert!(labels.iter().any(|l| l == "未所持の公開候補（対応は未確認）"));
         assert!(labels.iter().any(|l| l == "公開候補服"));
         assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
@@ -22881,6 +23465,10 @@ mod tests {
         let update = ux_accesskit_run(&mut app, Vec::new());
         let paid_labels = ux_tree_labels(&update);
         assert!(paid_labels.iter().any(|l| l == "有料ドレス"));
+        assert!(
+            paid_labels.iter().any(|l| l == tier_help),
+            "tier help must stay visible after switching tiers: {paid_labels:?}"
+        );
         assert!(paid_labels.iter().any(|l| l == "所持済み"));
         assert!(paid_labels.iter().any(|l| l == "有料・所持済み"));
         assert!(
@@ -22903,7 +23491,10 @@ mod tests {
         // Owned confirmed CTA chooses the outfit and starts delegated preparation.
         app.main_search.clear();
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let wear_id = ux_find_clickable(&update, "この服で着る");
+        let pick_id = ux_find_clickable(&update, "服を選ぶ");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, pick_id, None);
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let wear_id = ux_find_clickable(&update, "この服を試す");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wear_id, None);
         assert_eq!(app.avatar.as_deref(), Some("local:av"));
         assert_eq!(app.captured_tasks.len(), 1, "expected create-avatar task: {:?}", app.captured_tasks);
@@ -22960,7 +23551,7 @@ mod tests {
         let labels_fc = ux_tree_labels(&update_fc);
         assert!(labels_fc.iter().any(|l| l.contains("公開情報を取得できないため停止しています")));
         assert!(!labels_fc.iter().any(|l| l == "通常無料"), "fail-closed must not show tier tabs: {labels_fc:?}");
-        assert_eq!(ux_clickable_count(&update_fc, "この服で着る"), 0);
+        assert_eq!(ux_clickable_count(&update_fc, "この服を試す"), 0);
         assert!(fc.choose_main_outfit("local:item1").is_err());
         assert!(fc.items.is_empty());
         assert!(fc.captured_tasks.is_empty());
@@ -22999,7 +23590,7 @@ mod tests {
 
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
-        for expected in ["正面", "斜め", "背面", "足元", "表情", "視覚QAの要約", "外観OK（CAU準備完了へ）"] {
+        for expected in ["正面", "斜め", "背面", "足元", "表情", "視覚QAの要約", "着せ替えを確認"] {
             assert!(labels.iter().any(|l| l == expected), "missing Step 3 preview/CTA {expected:?}: {labels:?}");
         }
         assert!(
@@ -23015,7 +23606,7 @@ mod tests {
                 "raw developer token {raw:?} leaked to main: {labels:?}"
             );
         }
-        let approve_id = ux_find_clickable(&update, "外観OK（CAU準備完了へ）");
+        let approve_id = ux_find_clickable(&update, "着せ替えを確認");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, approve_id, None);
         assert_eq!(app.captured_tasks.len(), 1);
         assert_eq!(app.captured_tasks[0].0, "approve-avatar-visual");
@@ -23034,7 +23625,7 @@ mod tests {
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l == "送信は取り消せません。新規は非公開で保存されます。"));
         assert!(labels.iter().any(|l| l == "送信結果を再照合"));
-        let send_id = ux_find_clickable(&update, "VRChat公式画面で送信開始");
+        let send_id = ux_find_clickable(&update, "VRChatに送る");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open);
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
@@ -23527,7 +24118,7 @@ mod tests {
             let labels = ux_tree_labels(&update);
             assert!(labels.iter().any(|l| l == name), "tier {tier:?} must show unowned item {name}: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
-            assert_eq!(ux_clickable_count(&update, "この服で着る"), 0, "unowned item must not show wear CTA: {labels:?}");
+            assert_eq!(ux_clickable_count(&update, "この服を試す"), 0, "unowned item must not show wear CTA: {labels:?}");
             assert!(labels.iter().any(|l| l == "未所持"));
             let expected_cost = match tier {
                 MainTier::ReadyFree => "無料・BOOTHで入手",
@@ -23636,7 +24227,7 @@ mod tests {
         let labels = ux_tree_labels(&update);
         assert!(!labels.iter().any(|l| l == "通常無料"), "fail-closed must not show tier tabs: {labels:?}");
         assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 0, "fail-closed must not offer purchase CTA: {labels:?}");
-        assert_eq!(ux_clickable_count(&update, "この服で着る"), 0);
+        assert_eq!(ux_clickable_count(&update, "この服を試す"), 0);
 
         // Changing avatar clears a pending payment wait.
         app.catalog.compatibility_dictionary_fail_closed = None;
@@ -23747,7 +24338,7 @@ mod tests {
         for expected in [
             "送信は取り消せません",
             "送信は取り消せません。新規は非公開で保存されます。",
-            "VRChat公式画面で送信開始",
+            "VRChatに送る",
             "送信結果を再照合",
             "Unity (CAU) の起動と送信は公式画面でご本人が操作します。送信後は「送信結果を再照合」を押すと、再送せずに結果を確認して次へ進めます。",
         ] {
@@ -23762,7 +24353,7 @@ mod tests {
             app.captured_tasks
         );
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let send_id = ux_find_clickable(&update, "VRChat公式画面で送信開始");
+        let send_id = ux_find_clickable(&update, "VRChatに送る");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open, "irreversible publish must open Item 201 confirm modal first");
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
@@ -23835,6 +24426,338 @@ mod tests {
         assert!(kaihen_runtime::actions::record_wear_confirmation(&project_root, sid).is_err());
         let event_count = fs::read_dir(&events_dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count();
         assert_eq!(event_count, 1, "failed wear confirmation must not add events");
+    }
+
+    fn ux_ack_measure_action(
+        app: &mut App,
+        target: egui::accesskit::NodeId,
+        expected: &[&str],
+    ) -> f64 {
+        let start = Instant::now();
+        let mut update = ux_accesskit_action(app, egui::accesskit::Action::Click, target, None);
+        let mut labels = ux_tree_labels(&update);
+        while !expected
+            .iter()
+            .all(|needle| labels.iter().any(|label| label.contains(needle)))
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            update = ux_accesskit_run(app, Vec::new());
+            labels = ux_tree_labels(&update);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        for needle in expected {
+            assert!(
+                labels.iter().any(|label| label.contains(needle)),
+                "UI ack missing {needle:?}: {labels:?}"
+            );
+        }
+        ms
+    }
+
+    fn ux_ack_measure_frame(
+        app: &mut App,
+        expected: &[&str],
+        mutate: impl FnOnce(&mut App),
+    ) -> f64 {
+        let start = Instant::now();
+        mutate(app);
+        let mut update = ux_accesskit_run(app, Vec::new());
+        let mut labels = ux_tree_labels(&update);
+        while !expected
+            .iter()
+            .all(|needle| labels.iter().any(|label| label.contains(needle)))
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            update = ux_accesskit_run(app, Vec::new());
+            labels = ux_tree_labels(&update);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        for needle in expected {
+            assert!(
+                labels.iter().any(|label| label.contains(needle)),
+                "UI ack missing {needle:?}: {labels:?}"
+            );
+        }
+        ms
+    }
+
+    #[test]
+    fn ux_feel_ack_latency_measurement() {
+        // In-process AccessKit frame-to-frame UI acknowledgement measurements used as the
+        // v3 feedback_sla evidence (docs/ux/ux-feel-measurements.md). These numbers measure
+        // immediate UI acknowledgement, not background job duration.
+        let tier_help = "通常はそのまま着られ、MochiFitter対応は変換プロファイルの無料／有料で分かれます（衣装の価格ではありません）。";
+
+        // st_trigger, st_choose, st_payment, st_resume_payment on the main Step 1/Step 2 screen.
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx);
+        let _ = install_japanese_font(&ctx);
+        let mut app = step_b_main_app(root.path(), ctx);
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let owned_free = ux_batch_prefab_product(
+            "local:item1", "無料ワンピース", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        let owned_paid = sample_product("local:item2", "有料ドレス", "clothing", Some("2002"), vec!["1001"]);
+        app.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app.catalog.products = vec![avatar, owned_free, owned_paid];
+        app.avatar = Some("local:av".into());
+        app.capture_tasks = true;
+        app.catalog.compatibility_dictionary = vec![
+            step_b_dict_row("1001", "2001", "無料ワンピース", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/2001"),
+            step_b_dict_row("1001", "2002", "有料ドレス", "ready_paid", "direct", true, None, None, "https://booth.pm/ja/items/2002"),
+            step_b_dict_row("1001", "3001", "未所持・通常無料", "ready_free", "direct", true, None, None, "https://booth.pm/ja/items/3001"),
+        ];
+
+        let ms_trigger = ux_ack_measure_frame(
+            &mut app,
+            &["STEP 1 — どの素体で着る？（Unityは開きません）", "無料ワンピース"],
+            |_| {},
+        );
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let paid_tab = ux_find_clickable(&update, "通常有料");
+        let ms_choose = ux_ack_measure_action(
+            &mut app,
+            paid_tab,
+            &["有料ドレス", tier_help],
+        );
+
+        app.main_tier = MainTier::ReadyFree;
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let ms_payment = ux_ack_measure_action(
+            &mut app,
+            buy_id,
+            &["外部操作待ち（BOOTH）", "「未所持・通常無料」の購入・保存を待っています"],
+        );
+
+        let owned_after_purchase = ux_batch_prefab_product(
+            "local:item3001", "未所持・通常無料", "clothing", "3001", &"4".repeat(32),
+            "item3/pkg.unitypackage", &"e".repeat(64), 0,
+        );
+        let ms_resume_payment = ux_ack_measure_frame(
+            &mut app,
+            &["自動準備を開始しました"],
+            |app| {
+                app.catalog.products.push(owned_after_purchase);
+                app.resume_payment_wait_if_ready();
+            },
+        );
+
+        // st_execute: Step 3 progress card appears as soon as a running task and worker step exist.
+        let root_exec = tempfile::tempdir().unwrap();
+        let ctx_exec = egui::Context::default();
+        ctx_exec.enable_accesskit();
+        theme::apply(&ctx_exec);
+        let _ = install_japanese_font(&ctx_exec);
+        let mut app_exec = step_b_main_app(root_exec.path(), ctx_exec);
+        let avatar_exec = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app_exec.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_exec.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_exec.catalog.products = vec![avatar_exec];
+        app_exec.avatar = Some("local:av".into());
+        app_exec.capture_tasks = true;
+        let (tx_exec, rx_exec) = mpsc::channel();
+        let log_exec = tempfile::NamedTempFile::new_in(root_exec.path()).unwrap();
+        app_exec.child = Some(RunningTask {
+            rx: rx_exec,
+            log: TaskLog::from_tempfile(log_exec).unwrap(),
+            task: "create-avatar",
+            args: Vec::new(),
+            started_at: Instant::now(),
+        });
+        app_exec.status = "(1/3) 衣装を準備中...".into();
+        app_exec.status_phase = StatusPhase::Running;
+        let ms_execute = ux_ack_measure_frame(
+            &mut app_exec,
+            &["✦ お着替えの準備中", "工程 1/3", "衣装を準備中..."],
+            |_| {},
+        );
+        drop(tx_exec);
+
+        // st_verify_preview: Step 3 review card and plain Japanese QA summary render on first frame.
+        let root_review = tempfile::tempdir().unwrap();
+        let ctx_review = egui::Context::default();
+        ctx_review.enable_accesskit();
+        theme::apply(&ctx_review);
+        let _ = install_japanese_font(&ctx_review);
+        let mut app_review = step_b_main_app(root_review.path(), ctx_review);
+        let avatar_review = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        app_review.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_review.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_review.catalog.products = vec![avatar_review];
+        app_review.avatar = Some("local:av".into());
+        app_review.capture_tasks = true;
+        let sid = "aaaaaaaa-1111-4111-8111-222222222222";
+        let mut review_row = item212_expression_row(sid);
+        review_row["can_approve_visual"] = json!(true);
+        review_row["visual_qa_status"] = json!("review_required");
+        review_row["visual_approved"] = json!(false);
+        review_row["visual_qa_checks"] = json!([{
+            "severity": "warning",
+            "summary": "[rule] 衣装の裾が地面に少しめり込んでいます"
+        }]);
+        app_review.catalog.uploads = vec![review_row];
+        app_review.refresh_cached_flags();
+        let ms_verify_preview = ux_ack_measure_frame(
+            &mut app_review,
+            &["視覚QAの要約", "着せ替えを確認", "正面"],
+            |_| {},
+        );
+
+        // st_consent / st_resume_consent / st_publish / st_resume_publish / st_wear /
+        // st_resume_wear / st_outcome.
+        let root_b = tempfile::tempdir().unwrap();
+        let ctx_b = egui::Context::default();
+        ctx_b.enable_accesskit();
+        theme::apply(&ctx_b);
+        let _ = install_japanese_font(&ctx_b);
+        let mut app_b = step_b_main_app(root_b.path(), ctx_b);
+        let avatar_b = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let item_b = ux_batch_prefab_product(
+            "local:item", "Dress B", "clothing", "2001", &"2".repeat(32),
+            "item/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app_b.selections.insert(
+            "local:av".into(),
+            SelectedPrefab::from(avatar_b.default_avatar_prefab.as_ref().unwrap()),
+        );
+        app_b.catalog.products = vec![avatar_b, item_b];
+        app_b.avatar = Some("local:av".into());
+        app_b.capture_tasks = true;
+        app_b.setup_diag.unity_editor_found = false;
+        app_b.setup_diag.unity_license_active = false;
+        let request = json!({
+            "selection_id": sid,
+            "decision": "accepted",
+            "origin": "manual",
+            "avatar_product_key": "local:av",
+            "avatar_prefab_guid": "1".repeat(32),
+            "avatar_package": {"source": "av/pkg.unitypackage", "sha256": "a".repeat(64)},
+            "items": [{
+                "product_key": "local:item",
+                "prefab_guid": "2".repeat(32),
+                "display_name": "Dress B",
+                "package": {"source": "item/pkg.unitypackage", "sha256": "c".repeat(64)},
+                "fit_mode": "native",
+                "remove_objects": []
+            }],
+            "avatar_name": "Look One",
+            "avatar_display_name": "Look One",
+            "platforms": ["windows"],
+            "visibility": "private",
+            "upload_mode": "new",
+            "fit_mode": "native",
+            "compatibility_confirmed": true,
+            "compatibility_source": "manual"
+        });
+        let project_root = PathBuf::from(app_b.project_root());
+        fs::create_dir_all(project_root.join(".kaihenfactory/requests")).unwrap();
+        fs::create_dir_all(project_root.join(".kaihenfactory/results")).unwrap();
+        fs::write(
+            project_root.join(".kaihenfactory/requests").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&request).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            project_root.join(".kaihenfactory/results").join(format!("{sid}.json")),
+            serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed_cau"})).unwrap(),
+        )
+        .unwrap();
+        app_b.catalog.requests = vec![request];
+        let mut row_b = item212_expression_row(sid);
+        row_b["state"] = json!("cau_registered");
+        row_b["display_status_label"] = json!("CAU準備完了");
+        row_b["can_approve_visual"] = json!(false);
+        row_b["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
+        row_b["output_prefab_guid"] = json!("c".repeat(32));
+        app_b.catalog.uploads = vec![row_b];
+        app_b.refresh_cached_flags();
+
+        let ms_consent = ux_ack_measure_frame(
+            &mut app_b,
+            &["外部確認（本人操作）", "再診断して確認"],
+            |_| {},
+        );
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let reverify_id = ux_find_clickable(&update_b, "再診断して確認");
+        let ms_resume_consent = ux_ack_measure_action(
+            &mut app_b,
+            reverify_id,
+            &["Unity・依存ツールの自動修復と再診断を実行中..."],
+        );
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let send_id = ux_find_clickable(&update_b, "VRChatに送る");
+        let ms_publish = ux_ack_measure_action(
+            &mut app_b,
+            send_id,
+            &["VRChat送信対象の確認"],
+        );
+        app_b.review_confirm_open = false;
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let reconcile_id = ux_find_clickable(&update_b, "送信結果を再照合");
+        let ms_resume_publish = ux_ack_measure_action(
+            &mut app_b,
+            reconcile_id,
+            &["VRChat送信結果を再照合中（再送なし）..."],
+        );
+
+        let mut confirmed_row = item212_expression_row(sid);
+        confirmed_row["state"] = json!("upload_confirmed_cau");
+        confirmed_row["display_status_label"] = json!("アップロード済み");
+        confirmed_row["can_approve_visual"] = json!(false);
+        app_b.catalog.uploads = vec![confirmed_row];
+        app_b.refresh_cached_flags();
+        app_b.setup_diag.unity_editor_found = true;
+        app_b.setup_diag.unity_license_active = true;
+        let update_b = ux_accesskit_run(&mut app_b, Vec::new());
+        let wear_id = ux_find_clickable(&update_b, "VRChatで実際に着用できたら記録");
+        let ms_wear = ux_ack_measure_action(
+            &mut app_b,
+            wear_id,
+            &[
+                "✓ 着用確認を記録済み",
+                "同じ素体で次の服を選べます。",
+                "同じ素体で次の服を着る",
+                "着用確認を記録しました",
+            ],
+        );
+
+        println!("ux_ack_ms stage=st_trigger ms={ms_trigger:.2}");
+        println!("ux_ack_ms stage=st_choose ms={ms_choose:.2}");
+        println!("ux_ack_ms stage=st_payment ms={ms_payment:.2}");
+        println!("ux_ack_ms stage=st_resume_payment ms={ms_resume_payment:.2}");
+        println!("ux_ack_ms stage=st_execute ms={ms_execute:.2}");
+        println!("ux_ack_ms stage=st_verify_preview ms={ms_verify_preview:.2}");
+        println!("ux_ack_ms stage=st_consent ms={ms_consent:.2}");
+        println!("ux_ack_ms stage=st_resume_consent ms={ms_resume_consent:.2}");
+        println!("ux_ack_ms stage=st_publish ms={ms_publish:.2}");
+        println!("ux_ack_ms stage=st_resume_publish ms={ms_resume_publish:.2}");
+        println!("ux_ack_ms stage=st_wear ms={ms_wear:.2}");
+        println!("ux_ack_ms stage=st_resume_wear ms={ms_wear:.2}");
+        println!("ux_ack_ms stage=st_outcome ms={ms_wear:.2}");
     }
 
     #[test]
@@ -23959,7 +24882,7 @@ mod tests {
             "action_hint": "問題なければ「外観OK」でCAU準備完了へ進めます。",
         });
         let text = format_upload_guidance(&row, false).unwrap();
-        assert!(text.contains("外観OK（CAU準備完了へ）"), "{text}");
+        assert!(text.contains("着せ替えを確認"), "{text}");
         assert!(!text.contains("「外観OK」でCAU準備完了へ進めます。"), "{text}");
 
         let row = json!({
