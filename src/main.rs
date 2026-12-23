@@ -756,6 +756,43 @@ struct PackageCandidate {
     inspection_error: Option<String>,
 }
 
+/// Lowercased letters and digits with doubled letters collapsed, so that the
+/// spellings "Milltina" and "MILTINA" compare equal.
+fn loose_name(raw: &str) -> String {
+    let mut out: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let mut previous = None;
+    out.retain(|c| {
+        let keep = previous != Some(c);
+        previous = Some(c);
+        keep
+    });
+    out
+}
+
+/// Outfits often ship one prefab per avatar. Pick the one named after the
+/// chosen avatar instead of whichever prefab happens to be listed first.
+fn avatar_fitted_prefab(avatar: &Product, outfit: &Product) -> Option<SelectedPrefab> {
+    let default_guid = &avatar.default_avatar_prefab.as_ref()?.guid;
+    let avatar_path = &avatar
+        .packages
+        .iter()
+        .flat_map(|package| package.prefabs.iter())
+        .find(|prefab| &prefab.guid == default_guid)?
+        .path;
+    let stem = Path::new(avatar_path).file_stem()?.to_str()?;
+    let token = loose_name(stem.split(['_', ' ', '-']).find(|part| part.len() >= 4 && part.is_ascii())?);
+    outfit
+        .packages
+        .iter()
+        .flat_map(|package| package.prefabs.iter().map(move |prefab| (package, prefab)))
+        .filter(|(_, prefab)| loose_name(&prefab.path).contains(&token))
+        .min_by_key(|(_, prefab)| prefab.path.len())
+        .map(|(package, prefab)| SelectedPrefab {
+            guid: prefab.guid.clone(),
+            package: Some(json!({"source": package.source, "sha256": package.sha256})),
+        })
+}
+
 #[derive(Clone, Deserialize)]
 struct FreeBoothCandidate {
     #[allow(dead_code)]
@@ -1865,6 +1902,28 @@ struct MainPending {
     reedit: Option<(Value, Option<String>)>,
     adopt_expression: Option<(String, String)>,
     scroll_to: Option<MainFocus>,
+}
+
+/// Lays cards out in as many fixed-width columns as fit, so no card is clipped.
+fn render_main_outfit_grid(
+    ui: &mut egui::Ui,
+    rows: &[&MainOutfitRow],
+    pending: &mut MainPending,
+    idle: bool,
+    selected_key: Option<&str>,
+) {
+    let columns = ((ui.available_width() / 270.0) as usize).max(1);
+    for chunk in rows.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            for row in chunk {
+                ui.vertical(|ui| {
+                    ui.set_width(264.0);
+                    let selected = selected_key.is_some() && row.owner_product_key.as_deref() == selected_key;
+                    render_main_outfit_card(ui, row, pending, idle, selected);
+                });
+            }
+        });
+    }
 }
 
 fn render_main_outfit_card(
@@ -7862,6 +7921,14 @@ impl App {
         {
             self.selections.insert(p.product_key.clone(), SelectedPrefab::from(default_pf));
         }
+        let fitted = self
+            .avatar
+            .as_ref()
+            .and_then(|key| self.catalog.products.iter().find(|a| &a.product_key == key))
+            .and_then(|avatar| avatar_fitted_prefab(avatar, &p));
+        if let Some(fitted) = fitted {
+            self.selections.insert(p.product_key.clone(), fitted);
+        }
         self.compatible = false;
         self.apply_route_for_item(&p.product_key);
         if reuse_known {
@@ -10055,7 +10122,9 @@ impl App {
         self.center_tab = CenterTab::Gallery;
         let args = create_avatar_task_args(Some(saved_id.as_str()));
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.preview_outfit_key = self.items.first().cloned();
+        if let Some(key) = self.items.first() {
+            self.preview_outfit_key = Some(key.clone());
+        }
         self.last_trial_selection_id = Some(saved_id.clone());
         self.completed_trial_selection_id = None;
         self.trial_failure = None;
@@ -11062,7 +11131,7 @@ impl App {
                                 );
                             });
                             let query = self.main_search.trim().to_lowercase();
-                            let visible_tier_rows: Vec<&MainOutfitRow> = main_rows
+                            let mut visible_tier_rows: Vec<&MainOutfitRow> = main_rows
                                 .iter()
                                 .filter(|r| {
                                     r.tier == Some(self.main_tier)
@@ -11070,6 +11139,8 @@ impl App {
                                             || r.item_name.to_lowercase().contains(&query))
                                 })
                                 .collect();
+                            // Owned outfits can be tried now, so they lead the shelf.
+                            visible_tier_rows.sort_by_key(|r| r.owner_product_key.is_none() || r.owner_unavailable_reason.is_some());
                             if let Some(running) = &self.child {
                                 theme::card_frame(false).show(ui, |ui| {
                                     ui.set_max_width(ui.available_width());
@@ -11107,20 +11178,7 @@ impl App {
                                     });
                                 }
                             } else {
-                                let columns = ((ui.available_width() / 270.0) as usize).max(1);
-                                for chunk in visible_tier_rows.chunks(columns) {
-                                    ui.horizontal_top(|ui| {
-                                        for row in chunk {
-                                            render_main_outfit_card(
-                                                ui,
-                                                row,
-                                                &mut pending,
-                                                idle,
-                                                row.owner_product_key.as_ref().is_some_and(|key| self.preview_outfit_key.as_ref() == Some(key)),
-                                            );
-                                        }
-                                    });
-                                }
+                                render_main_outfit_grid(ui, &visible_tier_rows, &mut pending, idle, self.preview_outfit_key.as_deref());
                             }
                             let candidates: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -11131,11 +11189,7 @@ impl App {
                                 ui.label(
                                     egui::RichText::new("未所持の公開候補（対応は未確認）").strong(),
                                 );
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in candidates {
-                                        render_main_outfit_card(ui, row, &mut pending, idle, false);
-                                    }
-                                });
+                                render_main_outfit_grid(ui, &candidates, &mut pending, idle, None);
                             }
                             let unconfirmed: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -11151,11 +11205,7 @@ impl App {
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                                 );
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in unconfirmed {
-                                        render_main_outfit_card(ui, row, &mut pending, idle, false);
-                                    }
-                                });
+                                render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None);
                             }
                         }
                     }
@@ -19594,6 +19644,31 @@ KaihenFactory 0.1.0 | task: check-setup
             ]),
             vec!["Assets/FC/Same".to_owned(), "Assets/FC/Same".to_owned()]
         );
+    }
+
+    #[test]
+    fn outfit_prefab_follows_the_chosen_avatar_spelling() {
+        let product = |paths: &[&str], default: Option<&str>| -> Product {
+            serde_json::from_value(json!({
+                "product_key": "local:x", "name": "x",
+                "default_avatar_prefab": default.map(|guid| json!({"guid": guid, "source": "a", "sha256": "b"})),
+                "packages": [{"source": "a", "sha256": "b", "prefabs": paths.iter().enumerate()
+                    .map(|(i, path)| json!({"guid": i.to_string(), "path": path})).collect::<Vec<_>>()}]
+            }))
+            .unwrap()
+        };
+        let avatar = product(&["Assets/A/Milltina_kisekae.prefab"], Some("0"));
+        let outfit = product(
+            &[
+                "Assets/O/Airi/Airi - O.prefab",
+                "Assets/O/Miltina/Low Waist/Miltina - O.prefab",
+                "Assets/O/Miltina/Miltina - O.prefab",
+            ],
+            None,
+        );
+        assert_eq!(avatar_fitted_prefab(&avatar, &outfit).map(|p| p.guid), Some("2".into()));
+        let generic = product(&["Assets/O/Bolero.prefab"], None);
+        assert!(avatar_fitted_prefab(&avatar, &generic).is_none());
     }
 
     #[test]
