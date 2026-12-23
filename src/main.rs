@@ -10397,7 +10397,6 @@ impl App {
         let running = self.child.as_ref().filter(|task| task.task == "create-avatar").map(|task| task.started_at);
 
         ui.add_space(theme::SPACE_2);
-        ui.heading("アーチ鏡");
         let image_height = (ctx.screen_rect().height() * 0.38).clamp(180.0, 360.0);
         let image_size = egui::vec2((ui.available_width() - 16.0).min(300.0), image_height);
         ui.add_space(theme::SPACE_2);
@@ -10427,7 +10426,6 @@ impl App {
                 }
             }
         };
-        ui.painter().rect_stroke(response.rect.expand(4.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(3.0_f32, theme::PRIMARY), egui::StrokeKind::Outside);
         ui.add_space(theme::SPACE_1);
 
         if completed {
