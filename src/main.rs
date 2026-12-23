@@ -3109,7 +3109,7 @@ fn format_background_sync_install_output(output: &str) -> String {
         .lines()
         .rev()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("KaihenFactory "))
+        .find(|l| !l.is_empty() && !l.starts_with("KaihenFactory ") && !l.starts_with("KAIHEN_"))
     {
         line.to_owned()
     } else {
@@ -5944,6 +5944,9 @@ struct App {
     restore_avatar: bool,
     items: Vec<String>,
     preview_outfit_key: Option<String>,
+    trial_failure: Option<String>,
+    main_tier_picked: bool,
+    main_show_avatar_picker: bool,
     name: String,
     compatible: bool,
     platforms: [bool; 3],
@@ -6093,6 +6096,9 @@ impl App {
             restore_avatar: true,
             items: vec![],
             preview_outfit_key: None,
+            trial_failure: None,
+            main_tier_picked: false,
+            main_show_avatar_picker: false,
             name: String::new(),
             compatible: false,
             platforms: [true, false, false],
@@ -9901,6 +9907,9 @@ impl App {
         if self.avatar.as_ref() != Some(&product.product_key) {
             self.clear_draft_selection(false);
             self.preview_outfit_key = None;
+            self.trial_failure = None;
+            self.main_show_avatar_picker = false;
+            self.main_tier_picked = false;
             self.last_trial_selection_id = None;
             self.completed_trial_selection_id = None;
             self.last_sparkle_selection_id = None;
@@ -10049,6 +10058,7 @@ impl App {
         self.preview_outfit_key = self.items.first().cloned();
         self.last_trial_selection_id = Some(saved_id.clone());
         self.completed_trial_selection_id = None;
+        self.trial_failure = None;
         self.tryon_flash_started_at = None;
         match self.start_task("create-avatar", &args_ref) {
             Ok(()) => {
@@ -10289,6 +10299,142 @@ impl App {
         }
     }
 
+    fn draw_tryon_mirror(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending: &mut MainPending,
+        avatar_key: Option<&str>,
+        main_rows: &[MainOutfitRow],
+        idle: bool,
+        display_status: &str,
+    ) {
+        let ctx = ui.ctx().clone();
+        let find = |key: &str| self.catalog.products.iter().find(|product| product.product_key == key);
+        let avatar = avatar_key.and_then(find).cloned();
+        let outfit = self.preview_outfit_key.as_deref().and_then(find).filter(|product| product.can_add_item).cloned();
+        let actual_preview = self.last_trial_selection_id.as_deref().map(|id| self.preview_loader.get_or_request_variant_angle(id, "front", true));
+        let finished = self.last_trial_selection_id.is_some() && self.completed_trial_selection_id == self.last_trial_selection_id;
+        let result_texture = match actual_preview {
+            Some(PreviewLookup::Ready(texture)) if finished => Some(texture),
+            _ => None,
+        };
+        let completed = result_texture.is_some();
+        let running = self.child.as_ref().filter(|task| task.task == "create-avatar").map(|task| task.started_at);
+
+        ui.add_space(theme::SPACE_2);
+        ui.heading("アーチ鏡");
+        let image_height = (ctx.screen_rect().height() * 0.38).clamp(180.0, 360.0);
+        let image_size = egui::vec2((ui.available_width() - 16.0).min(300.0), image_height);
+        ui.add_space(theme::SPACE_2);
+        let uri = outfit.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri))
+            .or_else(|| avatar.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri)));
+        let response = if let Some(texture) = result_texture {
+            ui.add(egui::Image::new((texture, image_size)).fit_to_exact_size(image_size))
+        } else {
+            let loaded = uri.map(|uri| ctx.try_load_texture(uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::Size(image_size.x as u32, image_size.y as u32)));
+            match loaded {
+                Some(Ok(egui::load::TexturePoll::Ready { texture })) => {
+                    ui.add(egui::Image::new(texture).fit_to_exact_size(image_size))
+                }
+                other => {
+                    let text = match other {
+                        Some(Ok(_)) => {
+                            ctx.request_repaint_after(Duration::from_millis(150));
+                            "商品画像を準備中"
+                        }
+                        Some(Err(_)) => "商品画像を表示できません",
+                        None => "服を選ぶとここに映ります",
+                    };
+                    let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
+                    response
+                }
+            }
+        };
+        ui.painter().rect_stroke(response.rect.expand(4.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
+        ui.add_space(theme::SPACE_1);
+
+        if completed {
+            theme::badge(ui, theme::Tone::Success, "試着結果（実際に着せた姿）");
+            self.draw_tryon_sparkle(ui, response.rect);
+        } else if uri.is_some() {
+            theme::badge(ui, theme::Tone::Neutral, "商品画像（試着結果ではありません）");
+        }
+
+        if let Some(started_at) = running {
+            ui.label(egui::RichText::new("着せ替え中").strong());
+            let work = concise_status_line(display_status);
+            if !work.is_empty() {
+                ui.add(egui::Label::new(work).wrap());
+            }
+            ui.label(egui::RichText::new(format!("経過 {}", format_duration_jp(started_at.elapsed()))).small());
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if let Some(reason) = &self.trial_failure {
+            theme::badge(ui, theme::Tone::Danger, "この服は試せませんでした");
+            ui.add(egui::Label::new(egui::RichText::new(sanitize_user_message(reason)).small().color(theme::WARNING_FG)).wrap());
+        }
+
+        if let Some(outfit) = &outfit {
+            let available = main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tier.is_some() && row.owner_unavailable_reason.is_none());
+            if running.is_none() {
+                if completed || self.trial_failure.is_some() {
+                    if ui.add(theme::primary_button("別の服を選ぶ")).clicked() {
+                        self.preview_outfit_key = None;
+                        self.trial_failure = None;
+                        self.last_trial_selection_id = None;
+                        self.completed_trial_selection_id = None;
+                        self.main_focus = Some(MainFocus::Step2);
+                    }
+                    if ui.add_enabled(idle && available, egui::Button::new("同じ服をもう一度試す")).clicked() {
+                        pending.choose_outfit = Some(outfit.product_key.clone());
+                    }
+                } else if ui.add_enabled(idle && available, theme::primary_button("この服を試す")).clicked() {
+                    pending.choose_outfit = Some(outfit.product_key.clone());
+                }
+            }
+        } else {
+            ui.label("左の服棚で服を選んでください。");
+        }
+
+        ui.add_space(theme::SPACE_2);
+        if let Some(outfit) = &outfit {
+            ui.label(egui::RichText::new("服").small().color(theme::MUTED_FOREGROUND));
+            ui.add(egui::Label::new(egui::RichText::new(sanitize_user_message(&outfit.name)).strong()).wrap());
+            if let Some(tier) = main_rows.iter().find(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str())).and_then(|row| row.tier) {
+                ui.label(egui::RichText::new(tier.cost_label(true)).small());
+            }
+        }
+        if let Some(avatar) = &avatar {
+            ui.label(egui::RichText::new("アバター").small().color(theme::MUTED_FOREGROUND));
+            ui.add(egui::Label::new(sanitize_user_message(&avatar.name)).wrap());
+        }
+        ui.checkbox(&mut self.tryon_sparkle_enabled, "着せ替え時の星");
+    }
+
+    fn draw_tryon_sparkle(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        if !self.tryon_sparkle_enabled {
+            return;
+        }
+        if self.last_sparkle_selection_id != self.last_trial_selection_id {
+            self.last_sparkle_selection_id = self.last_trial_selection_id.clone();
+            self.tryon_flash_started_at = Some(Instant::now());
+        }
+        let Some(started_at) = self.tryon_flash_started_at else { return };
+        let elapsed = started_at.elapsed();
+        if elapsed >= Duration::from_millis(650) {
+            self.tryon_flash_started_at = None;
+            return;
+        }
+        let progress = elapsed.as_secs_f32() / 0.650;
+        for offset in 0..3 {
+            let angle = std::f32::consts::TAU * (progress + offset as f32 / 3.0) - std::f32::consts::FRAC_PI_2;
+            let center = rect.center() + egui::vec2(angle.cos() * rect.width() * 0.52, angle.sin() * rect.height() * 0.52);
+            ui.painter().text(center, egui::Align2::CENTER_CENTER, "☆", egui::FontId::proportional(16.0), theme::WARNING_TOKEN);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+
     fn draw_main_screen(&mut self, ctx: &egui::Context) {
         self.draw_main_screen_inner(ctx);
     }
@@ -10509,124 +10655,17 @@ impl App {
         let superseding_id = self.superseding_selection_id.clone();
         let payment_wait = self.main_payment_wait.clone();
 
-        if ctx.screen_rect().width() >= 1000.0 {
-            egui::SidePanel::right("tryon-arch-mirror")
-                .resizable(false)
-                .exact_width(338.0)
-                .show(ctx, |ui| {
-                    ui.add_space(theme::SPACE_2);
-                    ui.heading("アーチ鏡");
-                    ui.label(egui::RichText::new("選んだアバターと服をここで見られます").small().color(theme::MUTED_FOREGROUND));
-                    ui.add_space(theme::SPACE_2);
-
-                    let avatar = avatar_key.as_deref().and_then(|key| self.catalog.products.iter().find(|product| product.product_key == key)).cloned();
-                    let outfit = self.preview_outfit_key.as_deref().and_then(|key| self.catalog.products.iter().find(|product| product.product_key == key && product.can_add_item)).cloned();
-                    let actual_preview = self.last_trial_selection_id.as_deref().map(|id| self.preview_loader.get_or_request_variant_angle(id, "front", true));
-                    let completed = self.last_trial_selection_id.is_some()
-                        && self.completed_trial_selection_id == self.last_trial_selection_id
-                        && actual_preview.as_ref().is_some_and(|state| matches!(state, PreviewLookup::Ready(_)));
-                    let image_size = egui::vec2(ui.available_width().min(300.0), 360.0);
-                    let image_response = if completed {
-                        if let Some(PreviewLookup::Ready(texture)) = actual_preview {
-                            Some(ui.add(egui::Image::new((texture, image_size)).fit_to_exact_size(image_size)))
-                        } else { None }
-                    } else if let Some(uri) = outfit.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri))
-                        .or_else(|| avatar.as_ref().and_then(|product| product.image_uri.as_deref()).filter(|uri| is_safe_booth_image_url(uri)))
-                    {
-                        match ctx.try_load_texture(
-                            uri,
-                            egui::TextureOptions::LINEAR,
-                            egui::load::SizeHint::Size(image_size.x as u32, image_size.y as u32),
-                        ) {
-                            Ok(egui::load::TexturePoll::Ready { texture }) => {
-                                Some(ui.add(egui::Image::new(texture).fit_to_exact_size(image_size)))
-                            }
-                            Ok(egui::load::TexturePoll::Pending { .. }) => {
-                                let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
-                                ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
-                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "商品画像を準備中", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
-                                ctx.request_repaint_after(Duration::from_millis(150));
-                                Some(response)
-                            }
-                            Err(_) => {
-                                let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
-                                ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
-                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "商品画像を表示できません", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
-                                Some(response)
-                            }
-                        }
-                    } else {
-                        let (rect, response) = ui.allocate_exact_size(image_size, egui::Sense::hover());
-                        ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::SURFACE_ALT);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "アバター画像を確認できません", egui::FontId::proportional(14.0), theme::MUTED_FOREGROUND);
-                        Some(response)
-                    };
-
-                        if let Some(response) = image_response {
-                        ui.painter().rect_stroke(response.rect.expand(7.0), egui::CornerRadius { nw: 128, ne: 128, sw: 18, se: 18 }, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
-                        if completed {
-                            ui.label(egui::RichText::new("着替えた姿").strong());
-                            if self.tryon_sparkle_enabled {
-                                if self.last_sparkle_selection_id != self.last_trial_selection_id {
-                                    self.last_sparkle_selection_id = self.last_trial_selection_id.clone();
-                                    self.tryon_flash_started_at = Some(Instant::now());
-                                }
-                                if let Some(started_at) = self.tryon_flash_started_at {
-                                    let elapsed = started_at.elapsed();
-                                    if elapsed < Duration::from_millis(650) {
-                                        let progress = elapsed.as_secs_f32() / 0.650;
-                                        for offset in 0..3 {
-                                            let angle = std::f32::consts::TAU * (progress + offset as f32 / 3.0) - std::f32::consts::FRAC_PI_2;
-                                            let center = response.rect.center() + egui::vec2(angle.cos() * response.rect.width() * 0.52, angle.sin() * response.rect.height() * 0.52);
-                                            ui.painter().text(center, egui::Align2::CENTER_CENTER, "☆", egui::FontId::proportional(16.0), theme::WARNING_TOKEN);
-                                        }
-                                        ctx.request_repaint_after(Duration::from_millis(16));
-                                    } else { self.tryon_flash_started_at = None; }
-                                }
-                            }
-                        } else if self.child.as_ref().is_some_and(|task| task.task == "create-avatar") {
-                            ui.label("商品画像・試着を準備中");
-                        }
-                    }
-
-                    ui.add_space(theme::SPACE_1);
-                    if let Some(avatar) = avatar {
-                        ui.label(egui::RichText::new("アバター").small().color(theme::MUTED_FOREGROUND));
-                        ui.label(egui::RichText::new(avatar.name).strong());
-                    }
-                    if let Some(outfit) = outfit {
-                        ui.label(egui::RichText::new("服").small().color(theme::MUTED_FOREGROUND));
-                        ui.label(egui::RichText::new(&outfit.name).strong());
-                        if let Some(row) = main_rows.iter().find(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str())) {
-                            if let Some(tier) = row.tier {
-                                let (price, conversion) = match tier {
-                                    MainTier::ReadyFree => ("無料", "不要"),
-                                    MainTier::ReadyPaid => ("有料", "不要"),
-                                    MainTier::AdaptFree => ("無料", "無料"),
-                                    MainTier::AdaptPaid => ("有料", "有料"),
-                                };
-                                ui.label(format!("服：{price}"));
-                                ui.label(format!("変換：{conversion}"));
-                            }
-                        }
-                        if idle {
-                            let selected = self.items.iter().any(|key| key == &outfit.product_key);
-                            let label = if selected { "着せ替えをもう一度確認" } else { "この服を試す" };
-                            let enabled = self.preview_outfit_key.as_deref() == Some(outfit.product_key.as_str())
-                                && main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tier.is_some() && row.owner_unavailable_reason.is_none());
-                            if ui.add_enabled(enabled, theme::primary_button(label)).clicked() {
-                                pending.choose_outfit = Some(outfit.product_key.clone());
-                            }
-                        } else {
-                            ui.label("準備中です。完了すると鏡に結果が表示されます。");
-                        }
-                        ui.label(egui::RichText::new("服棚から別の服を選ぶと候補が切り替わります。").small().color(theme::MUTED_FOREGROUND));
-                    } else {
-                        ui.label("服棚から服を選ぶと商品画像と名前がここに表示されます。");
-                    }
-                    ui.checkbox(&mut self.tryon_sparkle_enabled, "着せ替え時の星");
-                });
-        }
+        // The mirror stays beside the shelf at every window width.
+        let mirror_width = (ctx.screen_rect().width() * 0.36).clamp(260.0, 338.0);
+        egui::SidePanel::right("tryon-arch-mirror")
+            .resizable(false)
+            .exact_width(mirror_width)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("tryon-mirror-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.draw_tryon_mirror(ui, &mut pending, avatar_key.as_deref(), &main_rows, idle, &display_status));
+            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical()
@@ -10835,6 +10874,15 @@ impl App {
                                 pending.register_avatar = true;
                             }
                         });
+                    } else if avatar_key.is_some() && !self.main_show_avatar_picker {
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(ui, theme::Tone::Success, "● 選択中");
+                            ui.add(egui::Label::new(egui::RichText::new(&avatar_name).strong()).truncate())
+                                .on_hover_text(&avatar_name);
+                            if ui.add_enabled(idle, egui::Button::new("素体を変える")).clicked() {
+                                self.main_show_avatar_picker = true;
+                            }
+                        });
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             for av in &avatars {
@@ -10979,6 +11027,12 @@ impl App {
                                 });
                             });
                         } else {
+                            let tier_count = |tier: MainTier| main_rows.iter().filter(|r| r.tier == Some(tier)).count();
+                            if !self.main_tier_picked && tier_count(self.main_tier) == 0 {
+                                if let Some(tier) = MainTier::ALL.into_iter().find(|tier| tier_count(*tier) > 0) {
+                                    self.main_tier = tier;
+                                }
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 for tier in MainTier::ALL {
                                     if ui
@@ -10986,6 +11040,7 @@ impl App {
                                         .clicked()
                                     {
                                         self.main_tier = tier;
+                                        self.main_tier_picked = true;
                                     }
                                 }
                             });
@@ -11052,17 +11107,20 @@ impl App {
                                     });
                                 }
                             } else {
-                                ui.horizontal_wrapped(|ui| {
-                                    for row in visible_tier_rows {
-                                        render_main_outfit_card(
-                                            ui,
-                                            row,
-                                            &mut pending,
-                                            idle,
-                                            row.owner_product_key.as_ref().is_some_and(|key| self.preview_outfit_key.as_ref() == Some(key)),
-                                        );
-                                    }
-                                });
+                                let columns = ((ui.available_width() / 270.0) as usize).max(1);
+                                for chunk in visible_tier_rows.chunks(columns) {
+                                    ui.horizontal_top(|ui| {
+                                        for row in chunk {
+                                            render_main_outfit_card(
+                                                ui,
+                                                row,
+                                                &mut pending,
+                                                idle,
+                                                row.owner_product_key.as_ref().is_some_and(|key| self.preview_outfit_key.as_ref() == Some(key)),
+                                            );
+                                        }
+                                    });
+                                }
                             }
                             let candidates: Vec<&MainOutfitRow> = main_rows
                                 .iter()
@@ -11877,6 +11935,7 @@ impl App {
         }
         if let Some(key) = pending.select_outfit_preview.take() {
             self.preview_outfit_key = Some(key);
+            self.trial_failure = None;
             self.last_trial_selection_id = None;
             self.completed_trial_selection_id = None;
             self.last_sparkle_selection_id = None;
@@ -12211,6 +12270,9 @@ impl App {
                                     self.resume_payment_wait_if_ready();
                                 } else {
                                     let phase = classify_task_failure_phase(&output);
+                                    if task == "create-avatar" {
+                                        self.trial_failure = Some(final_status.clone());
+                                    }
                                     self.set_task_failure(final_status, output.clone(), phase);
                                 }
                                 if task == "create-avatar"
@@ -23303,7 +23365,7 @@ KaihenFactory 0.1.0 | task: check-setup
             "tier tabs must always show the 1-line help: {labels:?}"
         );
         assert!(labels.iter().any(|l| l == "無料ワンピース"));
-        assert!(ux_clickable_count(&update, "この服を試す") == 1, "owned confirmed card must expose one CTA: {labels:?}");
+        assert!(ux_clickable_count(&update, "服を選ぶ") == 1, "owned confirmed card must expose one CTA: {labels:?}");
         assert!(labels.iter().any(|l| l == "未所持の公開候補（対応は未確認）"));
         assert!(labels.iter().any(|l| l == "公開候補服"));
         assert!(labels.iter().any(|l| l == "対応未確認・停止中"));
@@ -23346,6 +23408,9 @@ KaihenFactory 0.1.0 | task: check-setup
 
         // Owned confirmed CTA chooses the outfit and starts delegated preparation.
         app.main_search.clear();
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let pick_id = ux_find_clickable(&update, "服を選ぶ");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, pick_id, None);
         let update = ux_accesskit_run(&mut app, Vec::new());
         let wear_id = ux_find_clickable(&update, "この服を試す");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wear_id, None);

@@ -1146,7 +1146,8 @@ namespace KaihenFactory {
 
             var hasSkinnedMesh = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0;
             var outfitAnimator = outfit.GetComponent<Animator>();
-            if (!hasSkinnedMesh && outfitAnimator == null) return;
+            // Rigid props (e.g. an FBX parasol with a generic Animator) have no bones to merge.
+            if (!hasSkinnedMesh && (outfitAnimator == null || !outfitAnimator.isHuman)) return;
 
             if (outfitAnimator != null && outfitAnimator.isHuman) {
                 var hips = outfitAnimator.GetBoneTransform(HumanBodyBones.Hips);
