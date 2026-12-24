@@ -9,7 +9,7 @@
 | もちふぃった～（本体、作者 NINE GATES） | ¥2,500（ダウンロード商品1種） | [BOOTH 7657840](https://booth.pm/ja/items/7657840) | 確認済み |
 | 動作環境 | Windows 11 / Unity 2022.3.22.f1（ページ記載） | 同上 | 確認済み |
 | MochiFitter の版 | バージョン 76（ガイドのクレジット欄の環境説明） | [使い方ガイド](https://mochifitter-guide.mochimochiomochi310.workers.dev/) | 確認済み（環境例） |
-| プロファイル生成機能（ハイパーもちふぃった～、ガイド上の名称） | 単体版（7657840）には付属しない。**ベリル同梱版にのみ付属**とガイドに明記 | ガイド「単体版と同梱版」「ベリル同梱版だけの機能」 | 入手先は [ベリル 4930259](https://booth.pm/ja/items/4930259)（Nine Gates、¥5,500、2023-07-15 公開）と推定。ベリルのページに同梱の記載はなく、ダウンロード内容での確認が必要。購入はしていない |
+| プロファイル生成機能（ハイパーもちふぃった～、ガイド上の名称） | 単体版（7657840）には付属しない。ベリル同梱版にのみ付属とガイドに明記 | ガイド「単体版と同梱版」「ベリル同梱版だけの機能」 | オーナー判断で**ベリル（4930259、¥5,500）は購入しない**（2026-12-24）。生成機能なしの方法は §8 |
 | 変換プロファイル作成用 Blender アドオン | ライセンス GPL v3（ページ記載） | 7657840 ページ | 版・配布元は未確認（Drive 配布） |
 | OMOCHI 形式を開く Blender アドオン | 版未記載 | 7657840 ページ | 未確認 |
 | Blender 4.0.2（旧方式のみ） | 無料 | ガイド Part 4 | 現行方式には不要 |
@@ -108,7 +108,7 @@
 | 物 | 価格 | 必要性 |
 |---|---|---|
 | もちふぃった～（本体） | ¥2,500 | 必須 |
-| プロファイル生成機能（ベリル同梱版） | 推定 ¥5,500（[ベリル 4930259](https://booth.pm/ja/items/4930259)、同梱の記載はベリルのページにない） | プロファイルを自作するなら必要（ガイドの記載） |
+| プロファイル生成機能（ベリル同梱版） | 購入しない（オーナー判断、2026-12-24）。推定 ¥5,500（[ベリル 4930259](https://booth.pm/ja/items/4930259)） | 生成機能を使う場合のみ必要。代替の調査は §8 |
 | 変換元・変換先の各プロファイル | ¥0〜¥800 の例 | 組み合わせごと |
 | 衣装側パッケージ（例: Modular Avatar、lilToon） | 未確認 | 衣装による |
 | Blender 4.0.2・robust-weight-transfer | 無料 | 旧方式のみ |
@@ -116,10 +116,58 @@
 ## 7. 未確認事項
 
 - プロファイル生成の詳細手順（ウィザードの各画面）、出力ファイルの正確な一覧
-- ベリル同梱版（プロファイル生成機能）が 4930259 のダウンロードに含まれるか（ベリルのページに記載なし。購入せずには確認できない）。BOOTH 検索「ハイパーもちふぃった」「ベリル 同梱」では、同梱版を単独で売る商品は見つからなかった
+- ベリル同梱版（プロファイル生成機能）の中身: 購入しないため確認できない（方針: オーナー判断で購入なし）
 - Blender 5 の既知問題（作者 Notion ガイドの検索スニペットのみ。未検証）
 - MochiFitter 使用許諾契約書における「プロファイル」の扱い（開発者への書面確認が必要）
 - 外部 Google ドキュメント・Drive の規約本文（一部未読）
+
+## 8. 生成機能を使わずにプロファイルを作れるか（2026-12-24 調査）
+
+オーナーの方針: ベリル（生成機能の同梱版）は購入しない。生成機能に頼らず、既存プロファイルの中身を解析して、メッシュから計算で作れるかを確認した。結論は §8.5。
+
+### 8.1 プロファイル一式の形式
+
+公式同梱の `MochiFitter76r.unitypackage`（手元の購入品）から Editor 配下の 133 ファイルを一時展開して確認した。データ本体は本リポジトリに含めない（`.kaihenfactory/` 配下のみ）。
+
+| ファイル | 中身（確認したキー） |
+|---|---|
+| `avatar_data_<base>.json` | `boneHierarchy`（name と children の再帰）、`humanoidBones`（humanoidBoneName → boneName） |
+| `pose_basis_<x>.json`、`posediff_<src>_to_<dst>.json` | ボーンごとに `delta_matrix`（4×4）、`location`、`rotation`、`scale`、`head_world`、`head_world_transformed` |
+| `config_<src>2<dst>.json` | `poseDataPath`、`fieldDataPath`、`baseAvatarDataPath`（変換先）、`clothingAvatarDataPath`（衣装元）、`blendShapeFields`、`source/targetBlendShapeSettings` ほか |
+| `deformation_<...>.npz` | `all_field_points`、`all_delta_positions`（ステップごとの object 配列、N×3 float32）、`num_steps`、`world_matrix`（4×4）、`kdtree_query_k`（実測 27）、`rbf_epsilon`（実測 1e-5）、`rbf_smoothing`（0.0）、`enable_x_mirror` |
+
+実測の例: `deformation_template_to_shinano.npz` は 2 ステップ（点数 549,632 と 558,662）。`deformation_template_shape_Highheels.npz` は 10 ステップ。
+
+### 8.2 数式（公開コードから）
+
+公開 GPLv3 アドオン（`Mega-Gorilla/MochiFitter-BlenderAddon-kai`、`MochiFitter-BlenderAddon/rbf_multithread_processor.py`）に次の式がある。式だけを記載し、コードは転用していない。
+
+- 基底関数: `φ(r) = sqrt(r² + ε²)`（multi-quadratic biharmonic）。保存関数 `save_field_data_multi_step` は `rbf_epsilon = 1e-5` を固定値で書き出す。
+- 変位: 制御点ごとに `変形後 − 変形前`。
+- 保存される形式: 上記 npz の各キー。`enable_x_mirror` が真のとき、X ≥ 0 の点だけを保存する。
+- 制御点の作成（適応的な格子点、`create_adaptive_deformation_field`）も同じファイルにある。
+
+公開されていない部分: Unity 側の前処理（一時ファイル `temp_rbf_data` の作成）。同リポジトリの README によると Unity アドオンは非公開。適用側（頂点ごとの RBF 評価で `kdtree_query_k` 近傍を使うかどうか）は、公開コードの保存関数に記載があるだけで、適用の実装は確認できなかった。
+
+### 8.3 検証の結果
+
+- 既存プロファイルの組で計算を再現し、公開プロファイルとの誤差を数値で出すことは**できなかった**。理由: 公開された npz は補間の入力（制御点と変位）だけを持ち、期待出力（変形後の頂点）が無い。入力を作る前処理は非公開の Unity 側にある。
+- 早川葵・SUN・Cizuku への適用可否は判定できない（同じ理由。SUN と Cizuku のメッシュは手元に無い）。
+- Blender は本作業では使わなかった（他プロジェクトの `.tools` 配下にあり、本件の範囲外）。
+
+### 8.4 規約上の注意
+
+- MochiFitter 本体の使用許諾契約書: 逆コンパイル・リバースエンジニアリングを禁止する条項（§4.1 の第三条1-3 の要約）。本作業では `OutfitRetargetingSystem.dll` を解析していない。契約書の原文は Google ドキュメントの本文が取得できず、条文の引用は未確認（要約のみ）。
+- OpenFitter（Mushus/OpenFitterUnityUI、MIT）: 同ドキュメントによると、変形アルゴリズムは DLL にあり、ソースは含まない。単独では生成できない。
+- 公開 GPLv3 コードを本リポジトリへ持ち込む場合は、ライセンスの互換性を確認する必要がある。本作業では持ち込んでいない。
+
+### 8.5 結論
+
+- 生成機能なし・追加購入なしで、プロファイル一式を解析的に作れることは**確認できなかった**。
+- 公開されているのは RBF の式と保存形式までで、制御点の前処理と適用の実装は非公開。
+- 旧方式（Blender）は、ガイドの記述どおり変換の方式であり、プロファイルを作る方式ではない（既存プロファイルを使う）。
+- 次に確認すべきこと: (a) 使用許諾契約書の原文（ブラウザで開ける環境が必要）、(b) 公開 GPL アドオンの制御点作成部分を動かす環境（Blender 4.0.2 と robust-weight-transfer は本体の unitypackage に同梱）と、Unity 側前処理の仕様。
+
 
 ## 出典
 
