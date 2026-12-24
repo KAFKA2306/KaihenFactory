@@ -35,8 +35,8 @@ with saved_rules as (
 successful_uploads as (
     select
         selection_id,
-        bool_or(state in ('upload_confirmed_cau', 'upload_confirmed_manual')) as upload_confirmed,
-        bool_or(state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual')) as build_succeeded
+        bool_or(state = 'upload_confirmed') as upload_confirmed,
+        bool_or(state in ('upload_ready', 'upload_confirmed')) as build_succeeded
     from {{ ref('mart_uploads') }}
     where coalesce(visual_qa_status, '') <> 'failed'
     group by selection_id
@@ -61,7 +61,7 @@ history_candidates as (
         r.floor_adjust_offset,
         case
             when u.upload_confirmed then 'アップロード確認済み履歴から自動昇格 (' || r.selection_id || ')'
-            else 'CAU登録済み履歴から自動昇格 (' || r.selection_id || ')'
+            else '生成済み履歴から自動昇格 (' || r.selection_id || ')'
         end as note,
         'history_promoted' as source,
         coalesce(cast(r.saved_at_ns as varchar), '') as updated_at,
