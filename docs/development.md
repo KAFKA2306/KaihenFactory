@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | GUI・純Rustランタイム | [src/main.rs](../src/main.rs), [src/kaihen_runtime/](../src/kaihen_runtime/) | `eframe`/`egui` GUI、13実行時タスク、組込DuckDB実行 |
 | dbt SQL モデル正本 | [dbt/models/](../dbt/models/), [dbt/compiled/pipeline.json](../dbt/compiled/pipeline.json) | ステージング・マート・Vault (OKF v0.3) 生成定義 |
-| Unity Batchmode 拡張 | [unity/Editor/Batch.cs](../unity/Editor/Batch.cs), [unity/package.json](../unity/package.json) | Prefab 検査・改変・4アングル描画・CAU 設定生成 |
+| Unity Batchmode 拡張 | [unity/Editor/Batch.cs](../unity/Editor/Batch.cs), [unity/package.json](../unity/package.json) | Prefab 検査・改変・4アングル描画・VRChat SDK への引き渡し |
 | リリース・SBOM・インストーラー | [scripts/](../scripts/), [installer/KaihenFactory.nsi](../installer/KaihenFactory.nsi) | SPDX監査、決定論的ZIP、NSIS インストーラー、SHA256SUMS |
 | CI/CD | [.github/workflows/verify.yml](../.github/workflows/verify.yml) | 単一ワークフローによるビルド・検証・来歴証明 |
 
@@ -91,7 +91,7 @@ uv run --python 3.12 --no-project `
 - `mise run refresh-catalog`: BOOTH 資産スキャン・DuckDB 更新・Vault 生成
 - `mise run create-avatar -- --selection-id <id>`: 保存済み選択の改変実行
 - `mise run approve-avatar-visual <selection_id>`: 4アングル確認の承認記録
-- `mise run open-review -- --selection-id <id> [--selection-id <id> ...]`: 明示した CAU 準備済みアバターだけを確認用に Unity Editor で開く（未選択は停止）
+- `mise run open-review -- --selection-id <id> [--selection-id <id> ...]`: 明示した送信準備完了アバターだけを専用 Scene に配置し、VRChat SDK Control Panel を開く（未選択は停止。送信はしない）
 - `mise run background-sync` / `mise run background-sync-install`: 0 トークン差分同期と Windows タスク登録
 - `mise run propose` / `mise run save-combination-rule`: 0 トークン提案・組合せルール保存
 
@@ -109,7 +109,7 @@ mise run request-outfit "Assets/<衣装>/Prefab/<衣装>.prefab" --unity "<Unity
   --source-character "<衣装の元の体>" --target-character "<合わせる体>"
 ```
 
-続けて `kaihenfactory.exe --task create-avatar --selection-id <予約のid>` で MochiFitter 変換と Prefab / CAU 設定を作ります。元の体と合わせる体の MochiFitter 対応データが BOOTH 保存先か Unity に無いと停止します。アップロードは Continuous Avatar Uploader で人が実行します。
+続けて `kaihenfactory.exe --task create-avatar --selection-id <予約のid>` で MochiFitter 変換と Prefab を作ります。元の体と合わせる体の MochiFitter 対応データが BOOTH 保存先か Unity に無いと停止します。アップロードは Continuous Avatar Uploader で人が実行します。
 
 ### ローカル LLM による微調整案生成（任意・開発/検証向け）
 
