@@ -1726,6 +1726,7 @@ pub fn refresh_locked(
     ] {
         safe_rel(&sources, &format!("{name}.ndjson"))?;
     }
+    ensure_owned_avatar_source_placeholders(&sources)?;
     println!(
         "Unity: {}\nDuckDB: {}\nVault: {}",
         unity.display(),
@@ -1993,6 +1994,42 @@ pub fn refresh_locked(
         documents.len()
     );
     Ok(pub_inputs)
+}
+
+/// Owned-avatar sources are refreshed by the Python sync (`src/kaihenfactory/owned_avatar_sources.py`).
+/// This runtime only makes their dbt inputs resolvable: a missing file becomes an empty source whose
+/// status row says it was not read here. Existing files are never overwritten, so data written by the
+/// Python sync is kept.
+fn ensure_owned_avatar_source_placeholders(sources: &Path) -> Result<(), String> {
+    const OWNED: [&str; 4] = [
+        "booth_library_items",
+        "mochifitter_community_sheet",
+        "booth_item_demand",
+        "booth_profile_search",
+    ];
+    for name in OWNED {
+        let path = safe_rel(sources, &format!("{name}.ndjson"))?;
+        if !path.exists() {
+            ndjson_write_owned(&path, &[])?;
+        }
+    }
+    let status = safe_rel(sources, "owned_source_status.ndjson")?;
+    if !status.exists() {
+        let rows: Vec<Value> = OWNED
+            .iter()
+            .map(|name| {
+                json!({
+                    "source": name,
+                    "ready": false,
+                    "error": "not refreshed by the Rust runtime; run the owned-avatar sync",
+                    "row_count": 0,
+                    "checked_on": "",
+                })
+            })
+            .collect();
+        ndjson_write_owned(&status, &rows)?;
+    }
+    Ok(())
 }
 
 fn running_blocking_processes() -> Vec<String> {

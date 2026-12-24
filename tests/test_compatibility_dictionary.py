@@ -96,6 +96,13 @@ def build_dictionary_fixture(root: Path):
     sources = db_dir / "sources"
     public = db_dir / "public"
     sources.mkdir(parents=True)
+    # Owned-avatar sources written by sync; empty and not ready so the dbt project resolves them.
+    owned = ("booth_library_items", "mochifitter_community_sheet", "booth_item_demand", "booth_profile_search")
+    for name in owned:
+        (sources / f"{name}.ndjson").write_text("", encoding="utf-8")
+    (sources / "owned_source_status.ndjson").write_text("\n".join(
+        json.dumps({"source": name, "ready": False, "error": "test fixture", "row_count": 0,
+                    "checked_on": "2026-01-01"}, sort_keys=True) for name in owned) + "\n", encoding="utf-8")
     public.mkdir(parents=True)
 
     products = [

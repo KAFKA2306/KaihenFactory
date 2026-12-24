@@ -10,6 +10,21 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_owned_source_placeholders(sources):
+    """Owned-avatar sources that sync always writes. Fixtures write them empty and not ready,
+    so the dbt project resolves every source file without claiming any owned avatar data."""
+    for name in ("booth_library_items", "mochifitter_community_sheet", "booth_item_demand", "booth_profile_search"):
+        (sources / f"{name}.ndjson").write_text("", encoding="utf-8")
+    status = [
+        {"source": name, "ready": False, "error": "test fixture", "row_count": 0, "checked_on": "2026-01-01"}
+        for name in ("booth_library_items", "mochifitter_community_sheet", "booth_item_demand", "booth_profile_search")
+    ]
+    (sources / "owned_source_status.ndjson").write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False, sort_keys=True) for row in status) + "\n",
+        encoding="utf-8",
+    )
 SRC_PKG = ROOT / "src" / "kaihenfactory"
 sys.path.insert(0, str(SRC_PKG))
 
@@ -226,6 +241,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             sources = db_dir / "sources"
             public = db_dir / "public"
             sources.mkdir(parents=True)
+            _write_owned_source_placeholders(sources)
             public.mkdir(parents=True)
 
             # Minimal synthetic public VRCatalogue parquet fixtures (0 real user data).
@@ -921,7 +937,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             compile_dbt.compute_dbt_source_sha256(ROOT / "dbt"),
             "dbt/compiled/pipeline.json is stale relative to dbt/ sources; run mise run compile-dbt",
         )
-        self.assertEqual(len(compiled.get("models") or []), 20)
+        self.assertEqual(len(compiled.get("models") or []), 30)
 
     def test_rust_duckdb_pipeline_is_strictly_equivalent_to_python_dbt(self):
         try:
@@ -940,6 +956,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             sources_src = root / "sources_seed"
             public = root / "public"
             sources_src.mkdir(parents=True)
+            _write_owned_source_placeholders(sources_src)
             public.mkdir(parents=True)
 
             with duckdb.connect(":memory:") as pq_db:
@@ -1255,7 +1272,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     rs_snap = json.loads(dump_proc.stdout)
 
                     self.assertEqual(set(rs_snap.keys()), set(py_snap.keys()))
-                    self.assertEqual(len(rs_snap), 20)
+                    self.assertEqual(len(rs_snap), 30)
                     for tbl in sorted(py_snap):
                         self.assertEqual(rs_snap[tbl]["table_type"], py_snap[tbl]["table_type"], f"{tbl} table_type")
                         self.assertEqual(rs_snap[tbl]["columns"], py_snap[tbl]["columns"], f"{tbl} schema")
@@ -1366,6 +1383,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             sources = db_dir / "sources"
             public = db_dir / "public"
             sources.mkdir(parents=True)
+            _write_owned_source_placeholders(sources)
             public.mkdir(parents=True)
             explicit_id = "11111111-1111-4111-8111-111111111111"
             missing_id = "22222222-2222-4222-8222-222222222222"
@@ -1483,6 +1501,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             sources = db_dir / "sources"
             public = db_dir / "public"
             sources.mkdir(parents=True)
+            _write_owned_source_placeholders(sources)
             public.mkdir(parents=True)
 
             avatar_guid = "a" * 32
@@ -1585,6 +1604,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             sources = db_dir / "sources"
             public = db_dir / "public"
             sources.mkdir(parents=True)
+            _write_owned_source_placeholders(sources)
             public.mkdir(parents=True)
 
             avatar_guid = "0" * 32
@@ -1802,6 +1822,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             sources = db_dir / "sources"
             public = db_dir / "public"
             sources.mkdir(parents=True)
+            _write_owned_source_placeholders(sources)
             public.mkdir(parents=True)
 
             sid = "11111111-1111-4111-8111-111111111111"
