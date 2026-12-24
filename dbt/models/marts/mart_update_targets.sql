@@ -7,7 +7,7 @@ with completed as (
     join {{ ref('stg_local__requests') }} r using (selection_id)
     where r.decision = 'accepted' and r.is_current
     group by u.selection_id, r.avatar_product_key, r.avatar_name, r.saved_at_ns
-    having bool_and(u.state in ('upload_confirmed_cau', 'upload_confirmed_manual'))
+    having bool_and(u.state = 'upload_confirmed')
        and count(u.blueprint_id) = count(*) and count(distinct u.blueprint_id) = 1
 ), latest as (
     select * from completed
@@ -24,7 +24,7 @@ with completed as (
     join {{ ref('mart_uploads') }} u using (selection_id)
     join known k on k.selection_id = r.update_from_selection_id
     where r.decision = 'accepted' and r.is_current and r.upload_mode = 'update'
-      and u.state not in ('upload_confirmed_cau', 'upload_confirmed_manual', 'cancelled')
+      and u.state not in ('upload_confirmed', 'cancelled')
     group by k.blueprint_id
 )
 select l.*, coalesce(p.pending_updates, 0) as pending_updates

@@ -347,8 +347,8 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
             (reqs / f"{stale_id}.json").write_text(json.dumps(stale_req), encoding="utf-8")
             (reqs / f"{target_id}.json").write_text(json.dumps(target_req), encoding="utf-8")
 
-            out_prefab, out_cau = kaihen.output_paths(target_id)
-            for rel in (out_prefab, out_prefab + ".meta", out_cau, out_cau + ".meta"):
+            out_prefab = kaihen.legacy_prefab_path(target_id)
+            for rel in (out_prefab, out_prefab + ".meta"):
                 p = unity / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("ok", encoding="utf-8")
@@ -357,9 +357,8 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                     "attempt_id": str(uuid.uuid4()),
                     "selection_id": target_id,
                     "request_hash": kaihen.request_hash(target_req),
-                    "state": "cau_registered",
-                    "upload_setting_id": out_cau,
-                }),
+                    "state": "upload_ready",
+                    }),
                 encoding="utf-8",
             )
 
@@ -440,38 +439,30 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": req_hash},
                 ["Assets/Avatar/Avatar.prefab"],
             )
-            _legacy_prefab, out_cau = kaihen.output_paths(sid)
             systematic_prefab = kaihen.prefab_path_for_output_name("Avatar_A")
             output_guid = "c" * 32
 
             def fake_subprocess_run(cmd, **kwargs):
                 active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
                 self.assertEqual(active["output_prefab_path"], systematic_prefab)
-                # Item 203: new Unity output uses the systematic name (CAU setting stays selection_id-based).
+                # Item 203: new Unity output uses the systematic name (not the selection_id).
                 output_prefab = active["output_prefab_path"]
                 prefab = unity / output_prefab
                 prefab_meta = unity / (output_prefab + ".meta")
-                cau = unity / out_cau
-                cau_meta = unity / (out_cau + ".meta")
-                for path in (prefab, prefab_meta, cau, cau_meta):
+                for path in (prefab, prefab_meta):
                     path.parent.mkdir(parents=True, exist_ok=True)
                 prefab.write_bytes(b"prefab-bytes")
                 prefab_meta.write_text(f"fileFormatVersion: 2\nguid: {output_guid}\n", encoding="utf-8")
-                cau.write_bytes(b"cau-bytes")
-                cau_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
                 response = {
                     "attempt_id": active["attempt_id"],
                     "selection_id": sid,
                     "request_hash": active["request_hash"],
-                    "state": "cau_registered",
+                    "state": "upload_ready",
                     "output_name": active["output_name"],
                     "output_prefab_path": output_prefab,
-                    "upload_setting_id": out_cau,
                     "output_prefab_guid": output_guid,
                     "output_sha256": hashlib.sha256(prefab.read_bytes()).hexdigest(),
                     "output_meta_sha256": hashlib.sha256(prefab_meta.read_bytes()).hexdigest(),
-                    "setting_sha256": hashlib.sha256(cau.read_bytes()).hexdigest(),
-                    "setting_meta_sha256": hashlib.sha256(cau_meta.read_bytes()).hexdigest(),
                 }
                 (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
                 return mock.Mock(returncode=0)
@@ -588,10 +579,9 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
 
             # Make the first selection fail deterministically at the output-collision
             # guard while the second selection can complete through mocked Unity.
-            _legacy_fail, fail_cau = kaihen.output_paths(fail_id)
-            fail_cau_path = unity / fail_cau
-            fail_cau_path.parent.mkdir(parents=True, exist_ok=True)
-            fail_cau_path.write_text("existing-output", encoding="utf-8")
+            fail_meta = unity / (kaihen.prefab_path_for_output_name("First_Fail") + ".meta")
+            fail_meta.parent.mkdir(parents=True, exist_ok=True)
+            fail_meta.write_text("existing-output", encoding="utf-8")
 
             output_guid = "c" * 32
             subprocess_calls = []
@@ -600,30 +590,22 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 subprocess_calls.append(cmd)
                 active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
                 output_prefab = active["output_prefab_path"]
-                _, active_cau = kaihen.output_paths(active["selection_id"])
                 prefab = unity / output_prefab
                 prefab_meta = unity / (output_prefab + ".meta")
-                cau = unity / active_cau
-                cau_meta = unity / (active_cau + ".meta")
-                for path in (prefab, prefab_meta, cau, cau_meta):
+                for path in (prefab, prefab_meta):
                     path.parent.mkdir(parents=True, exist_ok=True)
                 prefab.write_bytes(b"prefab-bytes")
                 prefab_meta.write_text(f"fileFormatVersion: 2\nguid: {output_guid}\n", encoding="utf-8")
-                cau.write_bytes(b"cau-bytes")
-                cau_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
                 response = {
                     "attempt_id": active["attempt_id"],
                     "selection_id": active["selection_id"],
                     "request_hash": active["request_hash"],
-                    "state": "cau_registered",
+                    "state": "upload_ready",
                     "output_name": active["output_name"],
                     "output_prefab_path": output_prefab,
-                    "upload_setting_id": active_cau,
                     "output_prefab_guid": output_guid,
                     "output_sha256": hashlib.sha256(prefab.read_bytes()).hexdigest(),
                     "output_meta_sha256": hashlib.sha256(prefab_meta.read_bytes()).hexdigest(),
-                    "setting_sha256": hashlib.sha256(cau.read_bytes()).hexdigest(),
-                    "setting_meta_sha256": hashlib.sha256(cau_meta.read_bytes()).hexdigest(),
                 }
                 (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
                 return mock.Mock(returncode=0)
@@ -682,7 +664,7 @@ class WriterLockAndSelectionScopeTests(unittest.TestCase):
                 json.dumps({"selection_id": generated_id, "decision": "accepted"}), encoding="utf-8"
             )
             (res_dir / f"{generated_id}.json").write_text(
-                json.dumps({"selection_id": generated_id, "state": "cau_registered"}), encoding="utf-8"
+                json.dumps({"selection_id": generated_id, "state": "upload_ready"}), encoding="utf-8"
             )
             stopped_hash = kaihen.request_hash(stopped_req)
             with duckdb.connect(str(db_dir / "kaihen.duckdb")) as db:
@@ -846,9 +828,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             selection = str(uuid.uuid4())
             guid = "a" * 32
             catalog_row = {
-                "state": "cau_registered",
+                "state": "upload_ready",
                 "selection_id": selection,
-                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{selection}.asset",
                 "output_prefab_guid": guid,
                 "platform": "windows",
                 "avatar_name": "Fixture Avatar",
@@ -863,9 +844,8 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             result.parent.mkdir(parents=True, exist_ok=True)
             result.write_text(json.dumps({
                 "selection_id": selection, "preview_status": "rendered", "preview_paths": previews,
-                "state": "cau_registered", "output_prefab_guid": guid,
-                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{selection}.asset",
-            }), encoding="utf-8")
+                "state": "upload_ready", "output_prefab_guid": guid,
+                }), encoding="utf-8")
 
             with mock.patch.object(kaihen, "paths", return_value=(booth, unity, db_dir, target)), \
                  mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
@@ -875,20 +855,20 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 self.assertEqual(rc_missing, 2)
                 mock_popen.assert_not_called()
 
-                # Catalog with no cau_registered uploads -> exit 2, never spawns Unity.
+                # Catalog with no upload_ready uploads -> exit 2, never spawns Unity.
                 catalog_path.write_text(json.dumps({"uploads": [{"state": "stopped"}]}), encoding="utf-8")
                 rc_empty = kaihen.main(["open-review", "--selection-id", selection])
                 self.assertEqual(rc_empty, 2)
                 mock_popen.assert_not_called()
 
-                # Empty selection -> fail closed even when a CAU-ready upload exists.
+                # Empty selection -> fail closed even when a upload-ready upload exists.
                 catalog_path.write_text(json.dumps({"uploads": [catalog_row]}), encoding="utf-8")
                 rc_no_selection = kaihen.main(["open-review"])
                 self.assertEqual(rc_no_selection, 2)
                 mock_popen.assert_not_called()
                 self.assertFalse((data / "review-selection.json").exists())
 
-                # A stale catalog can still say CAU-ready after a preview is removed.
+                # A stale catalog can still say upload-ready after a preview is removed.
                 (unity / previews[-1]).unlink()
                 with mock.patch.object(kaihen, "_unity_project_is_open", return_value=False), \
                      mock.patch("builtins.print") as message:
@@ -966,14 +946,13 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
             ids = [new_id, old1, old2]
             guids = {sid: str(i) * 32 for i, sid in enumerate(ids, start=1)}
 
-            def row(sid, state="cau_registered", name=None, guid=None, platform="windows"):
+            def row(sid, state="upload_ready", name=None, guid=None, platform="windows"):
                 return {
                     "selection_id": sid,
                     "state": state,
                     "platform": platform,
                     "avatar_name": name or f"Avatar {sid[:4]}",
                     "visibility": "private",
-                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
                     "output_prefab_guid": guid or guids[sid],
                 }
 
@@ -982,7 +961,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 catalog_path.write_bytes(payload)
                 return hashlib.sha256(payload).hexdigest()
 
-            # Existing old reservations, saved prefabs and CAU settings must stay intact.
+            # Existing old reservations and saved prefabs must stay intact.
             preserved = {}
             for sid in ids:
                 previews = [f".kaihenfactory/previews/{sid}/{angle}.png"
@@ -994,20 +973,15 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 result.parent.mkdir(parents=True, exist_ok=True)
                 result.write_text(json.dumps({
                     "selection_id": sid,
-                    "state": "cau_registered",
+                    "state": "upload_ready",
                     "preview_status": "rendered",
                     "preview_paths": previews,
                     "output_prefab_guid": guids[sid],
-                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
-                }), encoding="utf-8")
+                    }), encoding="utf-8")
                 prefab = unity / "Assets/KaihenFactory/Prefabs" / f"{sid}.prefab"
-                setting = unity / "Assets/Uploader/KaihenFactory" / f"{sid}.asset"
                 prefab.parent.mkdir(parents=True, exist_ok=True)
-                setting.parent.mkdir(parents=True, exist_ok=True)
                 prefab.write_bytes(f"prefab-{sid}".encode())
-                setting.write_bytes(f"setting-{sid}".encode())
                 preserved[prefab] = prefab.read_bytes()
-                preserved[setting] = setting.read_bytes()
 
             rows = [
                 row(new_id, name="New Outfit"),
@@ -1018,7 +992,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                  mock.patch.object(kaihen, "editor", return_value=Path("Unity.exe")), \
                  mock.patch.object(kaihen.subprocess, "Popen") as mock_popen, \
                  mock.patch.object(kaihen, "_unity_project_is_open", return_value=False):
-                # Single selection among 3 pending -> only the chosen one is handed to CAU.
+                # Single selection among 3 pending -> only the chosen one is handed to Unity.
                 digest = write_catalog(rows)
                 rc = kaihen.main(["open-review", "--selection-id", new_id])
                 self.assertEqual(rc, 0)
@@ -1032,7 +1006,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 self.assertNotIn(old2, manifest["selection_ids"])
                 mock_popen.reset_mock()
 
-                # Explicit two selection -> exactly those two are handed to CAU.
+                # Explicit two selection -> exactly those two are handed to Unity.
                 digest = write_catalog(rows)
                 rc = kaihen.main(["open-review", "--selection-id", old1, "--selection-id", new_id])
                 self.assertEqual(rc, 0)
@@ -1088,7 +1062,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 )
                 write_catalog(rows)
 
-            # Old reservations/prefabs/settings remained byte-for-byte intact.
+            # Old reservations and prefabs remained byte-for-byte intact.
             for path, data_bytes in preserved.items():
                 self.assertTrue(path.is_file(), path)
                 self.assertEqual(path.read_bytes(), data_bytes)
@@ -1096,16 +1070,14 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
 
     def test_review_selection_requires_explicit_metadata_and_japanese_errors(self):
         sid = str(uuid.uuid4())
-        setting = f"Assets/Uploader/KaihenFactory/{sid}.asset"
 
         def row(**overrides):
             value = {
                 "selection_id": sid,
-                "state": "cau_registered",
+                "state": "upload_ready",
                 "platform": "windows",
                 "avatar_name": "Aster",
                 "visibility": "private",
-                "upload_setting_id": setting,
                 "output_prefab_guid": "a" * 32,
             }
             value.update(overrides)
@@ -1382,97 +1354,54 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
                 rc_fail = kaihen.main(["save-combination-rule", av_only_id])
             self.assertEqual(rc_fail, 1)
 
-    def test_check_setup_cau_playmode_settings_inspect_and_fix(self):
-        from io import StringIO
+    def test_no_code_path_submits_content_to_vrchat(self):
+        # VRChat Creator Guidelines (API Usage / Bots): software must not upload
+        # avatars on a user's behalf. The user publishes in the official SDK panel.
+        root = Path(__file__).resolve().parents[1]
+        files = [root / "mise.toml", root / "build.rs", root / "unity" / "package.json"]
+        files += [p for p in (root / "unity").rglob("*") if p.suffix in (".cs", ".asmdef")]
+        files += [p for p in (root / "src").rglob("*") if p.suffix in (".rs", ".py")]
+        banned = ("BuildAndUpload", "UploadLastBuild", "StartUpload(", "ContinuousAvatarUploader",
+                  "continuous-avatar-uploader", "api.vrchat.cloud")
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            for needle in banned:
+                with self.subTest(path=path.name, needle=needle):
+                    self.assertNotIn(needle, text)
 
+    def test_migrate_result_receipts_drops_retired_uploader_fields_once(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            unity = root / "unity"
-            data = unity / "Library" / "KaihenFactory"
-            (unity / "Packages").mkdir(parents=True)
-            (unity / "ProjectSettings").mkdir(parents=True)
-            data.mkdir(parents=True)
-            fake_editor = root / "Unity.exe"
-            fake_editor.write_text("stub", encoding="utf-8")
+            unity = Path(tmp) / "unity"
+            results = unity / ".kaihenfactory/results"
+            results.mkdir(parents=True)
+            sid = str(uuid.uuid4())
+            path = results / f"{sid}.json"
+            path.write_text(json.dumps({
+                "selection_id": sid, "state": "cau_registered", "output_prefab_guid": "a" * 32,
+                "upload_setting_id": "Assets/Uploader/KaihenFactory/x.asset",
+                "setting_sha256": "b" * 64, "setting_meta_sha256": "c" * 64,
+                "visibility_note": "CAU note",
+            }), encoding="utf-8")
+            kaihen.migrate_result_receipts(unity)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {
+                "selection_id": sid, "state": "upload_ready", "output_prefab_guid": "a" * 32,
+                "visibility_note": kaihen.PUBLIC_VISIBILITY_NOTE,
+            })
+            migrated = path.read_bytes()
+            kaihen.migrate_result_receipts(unity)
+            self.assertEqual(path.read_bytes(), migrated)
 
-            editor_settings = unity / "ProjectSettings" / "EditorSettings.asset"
-            editor_settings.write_text(
-                "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!159 &1\n"
-                "EditorSettings:\n"
-                "  m_SerializationMode: 2\n"
-                "  m_EnterPlayModeOptionsEnabled: 0\n"
-                "  m_EnterPlayModeOptions: 2\n",
-                encoding="utf-8",
-            )
-
-            with (
-                mock.patch.object(kaihen, "vpm_missing", return_value=[]),
-                mock.patch.object(kaihen, "editor", return_value=fake_editor),
-                mock.patch.object(kaihen, "check_platform_support", return_value={"windows": True, "quest": False, "ios": False}),
-                mock.patch.object(kaihen, "deploy") as mock_deploy,
-            ):
-                # Read-only check warns when EnterPlayModeOptions / ReloadDomain is not disabled.
-                buf = StringIO()
-                err = StringIO()
-                with mock.patch.object(sys, "stdout", buf), mock.patch.object(sys, "stderr", err):
-                    ok = kaihen.run_check_setup(unity, data, fix=False)
-                self.assertTrue(ok)
-                payload = json.loads(buf.getvalue())
-                pm = payload["cau_playmode_settings"]
-                self.assertTrue(pm["editor_settings_found"])
-                self.assertEqual(pm["enter_play_mode_options_enabled"], 0)
-                self.assertEqual(pm["enter_play_mode_options"], 2)
-                self.assertFalse(pm["reload_domain_disabled"])
-                self.assertFalse(pm["repaired"])
-                self.assertTrue(payload["warnings"])
-                mock_deploy.assert_not_called()
-
-                # check-setup --fix enables EnterPlayModeOptions and sets DisableDomainReload bit (preserving bit 1 -> 3).
-                buf_fix = StringIO()
-                err_fix = StringIO()
-                with mock.patch.object(sys, "stdout", buf_fix), mock.patch.object(sys, "stderr", err_fix):
-                    ok_fix = kaihen.run_check_setup(unity, data, fix=True)
-                self.assertTrue(ok_fix)
-                mock_deploy.assert_called_once()
-                payload_fix = json.loads(buf_fix.getvalue())
-                pm_fix = payload_fix["cau_playmode_settings"]
-                self.assertTrue(pm_fix["reload_domain_disabled"])
-                self.assertEqual(pm_fix["enter_play_mode_options_enabled"], 1)
-                self.assertEqual(pm_fix["enter_play_mode_options"], 3)
-                self.assertTrue(pm_fix["repaired"])
-                self.assertEqual(payload_fix["warnings"], [])
-
-            # Repair also inserts missing keys safely under EditorSettings:.
-            editor_settings.write_text(
-                "%YAML 1.1\n--- !u!159 &1\nEditorSettings:\n  m_SerializationMode: 2\n",
-                encoding="utf-8",
-            )
-            before_missing = kaihen.inspect_cau_playmode_settings(unity)
-            self.assertFalse(before_missing["reload_domain_disabled"])
-            self.assertTrue(kaihen.repair_cau_playmode_settings(unity))
-            after_missing = kaihen.inspect_cau_playmode_settings(unity)
-            self.assertTrue(after_missing["reload_domain_disabled"])
-            self.assertEqual(after_missing["enter_play_mode_options_enabled"], 1)
-            self.assertEqual(after_missing["enter_play_mode_options"], 1)
-
-            # Binary EditorSettings.asset is never corrupted.
-            editor_settings.write_bytes(b"\x00\x01binary-unity-asset")
-            binary_info = kaihen.inspect_cau_playmode_settings(unity)
-            self.assertFalse(binary_info["reload_domain_disabled"])
-            self.assertFalse(kaihen.repair_cau_playmode_settings(unity))
-
-    def test_unity_batch_cs_cau_review_and_headless_sdk_invariants(self):
+    def test_unity_batch_cs_sdk_handoff_and_headless_sdk_invariants(self):
         batch_cs = (Path(__file__).resolve().parents[1] / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
-        # 1. OpenReview / SelectPendingUploads opens Control Panel + CAU and populates settingsOrGroups without uploading.
+        # 1. OpenReview places the selection in a saved Scene and opens the SDK Control Panel.
+        self.assertIn('[MenuItem("Tools/KaihenFactory/Open selected avatars in VRChat SDK")]', batch_cs)
         self.assertIn('EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel")', batch_cs)
-        self.assertIn("ContinuousAvatarUploader.OpenWindow()", batch_cs)
-        self.assertIn('so.FindProperty("settingsOrGroups")', batch_cs)
-        self.assertIn("cauWindow.Focus()", batch_cs)
-        self.assertNotIn("StartUpload(", batch_cs)
-        self.assertNotIn("DoStartUpload(", batch_cs)
+        self.assertIn("EditorSceneManager.SaveScene(scene, ReviewScenePath)", batch_cs)
+        self.assertIn("Build & Publish", batch_cs)
+        self.assertIn('source = "manual_content_manager"', batch_cs)
         self.assertIn("attempt_id = result.attempt_id", batch_cs)
         self.assertIn("attempt_id, output_prefab_guid, prefab_sha256", batch_cs)
-        # Item 201: fail-closed explicit selection is validated before touching the CAU window.
+        # Item 201: fail-closed explicit selection is validated before touching the Scene.
         self.assertIn("review-selection.json", batch_cs)
         self.assertIn("-kaihenReviewSelection", batch_cs)
         self.assertIn("KaihenReviewSelection.Validate", batch_cs)
@@ -1481,17 +1410,14 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertNotIn("Selection.objects = Array.Empty", batch_cs)
         self.assertLess(
             batch_cs.index("var selectedIds = KaihenReviewSelection.Validate"),
-            batch_cs.index("PopulateCauWindow(loadedSettings.ToArray())"),
+            batch_cs.index("PlaceForSdkUpload(targets)"),
         )
         selection_cs = (Path(__file__).resolve().parents[1] / "unity" / "Editor" / "KaihenReviewSelection.cs").read_text(encoding="utf-8")
         self.assertIn("public static List<string> Validate(", selection_cs)
         self.assertIn("送信対象が選択されていません", selection_cs)
         self.assertIn("manifest.catalog_sha256", selection_cs)
-        self.assertIn("row.state != \"cau_registered\"", selection_cs)
-        # 2. Non-destructive Scene inspection helper and Prefab Mode warning.
-        self.assertIn('[MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder")]', batch_cs)
-        self.assertIn("HideFlags.DontSaveInEditor", batch_cs)
-        # 3. Headless batchmode VRChat SDK & Performance diagnostics.
+        self.assertIn("row.state != \"upload_ready\"", selection_cs)
+        # 2. Headless batchmode VRChat SDK & Performance diagnostics.
         self.assertIn("VRC.SDKBase.Validation.Performance.AvatarPerformance", batch_cs)
         self.assertIn("CalculatePerformanceStats", batch_cs)
         self.assertIn("Physics Collider Count", batch_cs)
@@ -1499,11 +1425,11 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("floor_adjust_offset", batch_cs)
         self.assertIn("VisemeSkinnedMesh", batch_cs)
         self.assertIn("Headless VRChat SDK diagnostics ran in batchmode", batch_cs)
-        # 4. SyncCompatibleNativeBodyBlendshapes avoids head "Body" collision and zeros chest shapes across all avatar body SMRs.
+        # 3. SyncCompatibleNativeBodyBlendshapes avoids head "Body" collision and zeros chest shapes across all avatar body SMRs.
         self.assertIn("HasChestOrShrinkBlendshape", batch_cs)
         self.assertIn('!string.Equals(r.name, "Body", StringComparison.Ordinal)', batch_cs)
         self.assertIn("foreach (var smr in avatarBodySmrs)", batch_cs)
-        # 5. Zero-reset of body deformation blendshapes, 400-cap InspectPrefabs, and ApplyOverrides disambiguation.
+        # 4. Zero-reset of body deformation blendshapes, 400-cap InspectPrefabs, and ApplyOverrides disambiguation.
         self.assertIn("IsProtectedNonBodyBlendshape", batch_cs)
         self.assertIn("Mathf.Abs(cur) <= 0.01f", batch_cs)
         self.assertIn("above: cur > 0f, isZeroReset: true", batch_cs)
@@ -1581,7 +1507,7 @@ class OpenReviewGuardAndSubcommandTests(unittest.TestCase):
         self.assertIn("KaihenBlendshape.NamesEquivalent(ov.name, shapeName)", batch_cs)
 
         # The final pass materializes MA BlendshapeSync values and checks consistency
-        # deterministically before CAU registration, independent of 4-angle metrics.
+        # deterministically before the upload_ready receipt, independent of 4-angle metrics.
         self.assertIn("KaihenBlendshape.FinalizeOutfitBlendshapes(", batch_cs)
         self.assertIn("KaihenBlendshape.EvaluateConsistency(", batch_cs)
         self.assertIn("blendshape_ma_sync:", helper_cs)
@@ -2243,8 +2169,8 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 payload = json.loads(buf.getvalue())
                 self.assertTrue(payload["ok"])
                 self.assertNotIn("KAIHEN_PROGRESS:", buf.getvalue())
-                for step in range(1, 6):
-                    self.assertIn(f"KAIHEN_PROGRESS: ({step}/5)", err.getvalue())
+                for step in range(1, 5):
+                    self.assertIn(f"KAIHEN_PROGRESS: ({step}/4)", err.getvalue())
                 mock_deploy.assert_not_called()
 
                 buf_fix = StringIO()
@@ -2255,10 +2181,10 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 json.loads(buf_fix.getvalue())
                 self.assertNotIn("KAIHEN_PROGRESS:", buf_fix.getvalue())
                 self.assertIn(
-                    "KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...",
+                    "KAIHEN_PROGRESS: (2/4) VPM依存とUnityパッケージを自動修復中...",
                     err_fix.getvalue(),
                 )
-                mock_deploy.assert_called_once_with(unity, data, progress_prefix="(2/5)")
+                mock_deploy.assert_called_once_with(unity, data, progress_prefix="(2/4)")
 
     def test_run_check_setup_preinit_when_booth_root_unset(self):
         from io import StringIO

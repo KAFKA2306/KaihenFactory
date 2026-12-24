@@ -1,7 +1,6 @@
 {
   "name": "KaihenFactory.Editor",
   "references": [
-    "com.anatawa12.continuous-avatar-uploader.editor",
     "nadena.dev.modular-avatar.core",
     "nadena.dev.modular-avatar.core.editor",
     "jp.suzuryg.face-emo.appmain.Editor",

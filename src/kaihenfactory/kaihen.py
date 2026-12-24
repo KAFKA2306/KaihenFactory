@@ -1,4 +1,4 @@
-"""Local catalog, selection execution and Vault publication. Upload starts in CAU."""
+"""Local catalog, selection execution and Vault publication. The user publishes in the VRChat SDK."""
 import errno
 import hashlib
 import json
@@ -694,12 +694,10 @@ def history_rows(directory, *, request_source=False):
         yield row
 
 
-def output_paths(id_):
-    # Legacy/original path shape. Kept for existing UUID-based projects,
-    # results, tests, and CAU setting IDs (Item 201). New generated Prefabs use
-    # prefab_path_for_output_name() with the deterministic name from job_for().
-    return (f"Assets/KaihenFactory/Prefabs/{id_}.prefab",
-            f"Assets/Uploader/KaihenFactory/{id_}.asset")
+def legacy_prefab_path(id_):
+    # Original UUID-based path shape, kept for existing projects (Item 201). New
+    # Prefabs use prefab_path_for_output_name() with the name from job_for().
+    return f"Assets/KaihenFactory/Prefabs/{id_}.prefab"
 
 
 NAMING_MAX_CHARS = 80
@@ -911,18 +909,9 @@ def result_prefab_path(unity, selection_id, row=None):
     except (OSError, ValueError, json.JSONDecodeError, TypeError):
         pass
     try:
-        return output_paths(identity({"selection_id": selection_id}))[0]
+        return legacy_prefab_path(identity({"selection_id": selection_id}))
     except (ValueError, TypeError):
-        return output_paths(str(selection_id))[0]
-
-
-def current_cau_present(unity, row):
-    _, expected = output_paths(identity(row))
-    if row.get("upload_setting_id") != expected:
-        return False
-    setting = safe(unity, expected)
-    meta = safe(unity, expected + ".meta")
-    return setting.is_file() and meta.is_file()
+        return legacy_prefab_path(str(selection_id))
 
 
 def has_complete_previews(unity, result):
@@ -944,7 +933,7 @@ def has_complete_previews(unity, result):
 def current_results(unity, directory):
     for row in history_rows(directory):
         id_ = identity(row)
-        legacy, _ = output_paths(id_)
+        legacy = legacy_prefab_path(id_)
         relative = row.get("output_prefab_path") if is_valid_prefab_path(row.get("output_prefab_path")) else legacy
         path = unity / relative
         meta = Path(str(path) + ".meta")
@@ -958,7 +947,6 @@ def current_results(unity, directory):
         yield {
             **row,
             "current_prefab_sha256": sha,
-            "current_cau_present": current_cau_present(unity, row),
             "has_complete_previews": has_complete_previews(unity, row),
         }
 
@@ -1032,8 +1020,7 @@ def current_events(unity, directory):
                 recorded = {entry["path"]: entry["sha256"] for entry in snapshot}
                 required = {"Packages/manifest.json", "Packages/packages-lock.json",
                             "Packages/vpm-manifest.json", "ProjectSettings/ProjectVersion.txt",
-                            result_prefab_path(unity, row["selection_id"]) + ".meta",
-                            row["upload_setting_id"], row["upload_setting_id"] + ".meta"}
+                            result_prefab_path(unity, row["selection_id"]) + ".meta"}
                 if (len(recorded) != len(snapshot) or not required <= recorded.keys()
                     or any(not isinstance(v, str) or (v and not re.fullmatch(r"[0-9a-f]{64}", v))
                            for v in recorded.values())):
@@ -1581,13 +1568,6 @@ PUBLIC_KNOWLEDGE_TOOL_SOURCES = (
         "source_url": "https://github.com/anatawa12/AvatarOptimizer/releases",
     },
     {
-        "tool_name": "com.anatawa12.continuous-avatar-uploader",
-        "display_name": "Continuous Avatar Uploader",
-        "vpm_url": "https://vpm.anatawa12.com/vpm.json",
-        "release_repo": "anatawa12/ContinuousAvatarUploader",
-        "source_url": "https://github.com/anatawa12/ContinuousAvatarUploader/releases",
-    },
-    {
         "tool_name": "jp.lilxyzw.liltoon",
         "display_name": "lilToon",
         "vpm_url": "https://lilxyzw.github.io/vpm-repos/vpm.json",
@@ -1633,23 +1613,6 @@ PUBLIC_KNOWLEDGE_DOC_SOURCES = (
         "error_codes": ["unity_license_inactive", "avatar_upload_permission", "upload_not_allowed"],
         "keywords": ["not yet allowed", "creator status", "license is not active", "no valid unity editor license", "avatar upload"],
         "stage": None,
-        "evidence_type": "official_documentation",
-    },
-    {
-        "entry_id": "cau_v0_3_12_resume_and_errors",
-        "source_url": "https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/README.ja.md",
-        "source_title": "Continuous Avatar Uploader README (v0.3.12)",
-        "tool_name": "com.anatawa12.continuous-avatar-uploader",
-        "tool_version": "0.3.12",
-        "symptom": "CAU連続アップロード前の検証失敗・Upload対象確認・Script欠損によるビルド失敗",
-        "apply_condition": "CAU 0.3.12 を用いてPrefab生成後のBuild・Upload・再開判断を行う場合",
-        "remedy_candidates": [
-            "Missing Script / VPMパッケージ欠損時は依存解決または対象Component確認後に再生成する（空代替で続行しない）。",
-            "既存アップロード済みBlueprint IDやプラットフォーム差分がある設定は自動一括選択に含めず、CAU Inspectorで本人が目視確認する。",
-        ],
-        "error_codes": ["missing_script_dependency_guids", "unity_batchmode_failed", "vpm_dependency_error", "upload_review_required"],
-        "keywords": ["continuous avatar uploader", "cau", "uploadsetting", "blueprint id", "missing script"],
-        "stage": "Unity Batchmode",
         "evidence_type": "official_documentation",
     },
     {
@@ -2871,6 +2834,26 @@ def _background_busy_reason(unity):
     return None
 
 
+# Same text as Unity's Batch writes for a public request.
+PUBLIC_VISIBILITY_NOTE = ("Public requested. VRChat saves a new upload as Private; "
+                          "change the visibility yourself on VRChat after upload.")
+
+
+def migrate_result_receipts(unity):
+    """Rewrite receipts made for the retired third-party uploader, once."""
+    directory = safe(unity, ".kaihenfactory/results")
+    for row_path in sorted(directory.glob("*.json")) if directory.is_dir() else ():
+        row = read_json(safe(directory, row_path.name))
+        if row.get("state") != "cau_registered":
+            continue
+        for key in ("upload_setting_id", "setting_sha256", "setting_meta_sha256"):
+            row.pop(key, None)
+        row["state"] = "upload_ready"
+        if "CAU" in str(row.get("visibility_note", "")):
+            row["visibility_note"] = PUBLIC_VISIBILITY_NOTE
+        save(row_path, row)
+
+
 def run_background_sync():
     """Zero-token background refresh: exits 0 with 'noop: busy' if GUI/Unity/lock is active."""
     booth, unity, db_dir, target = paths(create=False)
@@ -2886,6 +2869,7 @@ def run_background_sync():
             if busy is not None:
                 print(f"noop: busy ({busy})", flush=True)
                 return 0
+            migrate_result_receipts(unity)
             refresh_locked(booth, unity, data, db_dir, target)
     except WriterBusy as exc:
         print(f"noop: busy (writer.lock: {exc})", flush=True)
@@ -3686,7 +3670,6 @@ def should_open_review_after_create(review, ok, mutated):
 
 
 REVIEW_SELECTION_MANIFEST = "review-selection.json"
-REVIEW_SETTING_DIRECTORY = "Assets/Uploader/KaihenFactory"
 
 
 def parse_open_review_selection_args(args):
@@ -3724,7 +3707,7 @@ def _review_selection_row_text(row, field, selection_id):
 
 
 def resolve_review_selection(uploads, selection_ids):
-    # Fail closed: empty, duplicate, missing, or non-CAU-ready selections never
+    # Fail closed: empty, duplicate, missing, or not-ready selections never
     # fall back to every pending upload, nor to guessed name/platform/visibility.
     if not selection_ids:
         raise ValueError("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでください。")
@@ -3750,16 +3733,13 @@ def resolve_review_selection(uploads, selection_ids):
         rows = groups.get(selection_id)
         if not rows:
             raise ValueError("選択したコーデがカタログに見つかりません。再同期して選び直してください。")
-        if any(row.get("state") != "cau_registered" for row in rows):
+        if any(row.get("state") != "upload_ready" for row in rows):
             raise ValueError("選択したコーデは送信対象ではなくなりました（取消・除外・上書き済み）。再同期して選び直してください。")
-        setting_path = f"{REVIEW_SETTING_DIRECTORY}/{selection_id}.asset"
         output_guids = set()
         platforms = set()
         visibility = None
         avatar_name = None
         for row in rows:
-            if row.get("upload_setting_id") != setting_path:
-                raise ValueError("選択したコーデのCAU設定が一致しません。再同期して選び直してください。")
             guid = row.get("output_prefab_guid")
             if not isinstance(guid, str) or not guid.strip():
                 raise ValueError("選択したコーデの出力Prefabがありません。再作成してから選び直してください。")
@@ -3790,7 +3770,6 @@ def resolve_review_selection(uploads, selection_ids):
             raise ValueError("選択したコーデの確認情報が不足しています。再同期して選び直してください。")
         targets.append({
             "selection_id": selection_id,
-            "upload_setting_id": setting_path,
             "output_prefab_guid": next(iter(output_guids)),
             "avatar_name": avatar_name,
             "visibility": visibility,
@@ -3812,7 +3791,7 @@ def review_selection_manifest(catalog_bytes, targets):
 
 def open_review(unity, data, explicit=False, selection_ids=None):
     # The catalog is published before launching; Unity revalidates both the
-    # manifest hash and the selected pending settings.
+    # manifest hash and the selected pending outputs.
     catalog_path = safe(data, "catalog.json")
     if not catalog_path.is_file():
         if explicit:
@@ -3833,13 +3812,11 @@ def open_review(unity, data, explicit=False, selection_ids=None):
         path = safe(unity, f".kaihenfactory/results/{selection_id}.json")
         result = read_json(path) if path.is_file() else {}
         if (result.get("selection_id") != selection_id
-                or (isinstance(result.get("state"), str) and result.get("state") != "cau_registered")
+                or (isinstance(result.get("state"), str) and result.get("state") != "upload_ready")
                 or (isinstance(result.get("output_prefab_guid"), str) and result.get("output_prefab_guid")
                     and result.get("output_prefab_guid") != target["output_prefab_guid"])
-                or (isinstance(result.get("upload_setting_id"), str) and result.get("upload_setting_id")
-                    and result.get("upload_setting_id") != target["upload_setting_id"])
                 or not has_complete_previews(unity, result)):
-            print("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」でCAU準備完了一覧を更新してから選び直してください。", flush=True)
+            print("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」で送信準備完了の一覧を更新してから選び直してください。", flush=True)
             return "stale_selection"
     if _unity_project_is_open(unity):
         print("KAIHEN_REVIEW_NOTICE: Unity Editorが既に開いています。選択した衣装だけを確認するため、Unity Editorを閉じてからGUIで再試行してください。", flush=True)
@@ -3853,7 +3830,7 @@ def open_review(unity, data, explicit=False, selection_ids=None):
                       "-kaihenReviewSelection", str(manifest_path)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, **options)
-    print("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。", flush=True)
+    print("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。", flush=True)
     return "launched"
 
 
@@ -4455,7 +4432,7 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
     if (visibility not in allowed_vis or upload_mode not in ("new", "update")
         or (upload_mode == "update") != bool(blueprint_id)
         or (upload_mode == "new" and row.get("update_from_selection_id"))
-        or row.get("blueprint_id") or row.get("upload_setting_id")
+        or row.get("blueprint_id")
         or not guid(row.get("avatar_prefab_guid"))
         or not isinstance(row.get("avatar_name"), str) or not row["avatar_name"].strip()
         or (not items and not avatar_only)
@@ -4519,21 +4496,18 @@ def job_for(row, attempt, blueprint_id=None, *, mod_base_plan=None, combination_
 def completed_batch(unity, response, attempt):
     result = read_json(response)
     id_ = identity(attempt)
-    _, cau = output_paths(id_)
     output = result.get("output_prefab_path")
     expected_attempt_path = attempt.get("output_prefab_path")
     if (result.get("attempt_id") != attempt["attempt_id"]
         or result.get("selection_id") != id_ or result.get("request_hash") != attempt["request_hash"]
-        or result.get("state") != "cau_registered"
+        or result.get("state") != "upload_ready"
         or not is_valid_prefab_path(output)
         or (isinstance(expected_attempt_path, str) and expected_attempt_path
             and output != expected_attempt_path)
-        or result.get("upload_setting_id") != cau
         or result.get("faceemo_precheck_status") == "failed"
         or not re.fullmatch(r"[0-9a-f]{32}", str(result.get("output_prefab_guid", "")))):
         raise ValueError("完了したUnity処理の結果が選択内容と一致しません。再同期して確認してください。")
-    for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256"),
-                            (cau, "setting_sha256"), (cau + ".meta", "setting_meta_sha256")):
+    for relative, field in ((output, "output_sha256"), (output + ".meta", "output_meta_sha256")):
         if hash_file(safe(unity, relative)).hex() != result.get(field):
             raise ValueError("完了済みの出力が変更されています。上書きせず保持してください: " + relative)
     match = re.search(r"^guid:\s*([0-9a-f]{32})\s*$",
@@ -4560,9 +4534,9 @@ def cancel_pending(unity, data, selection_id):
     active = safe(data, "active-attempt.json")
     if active.exists() and read_json(active).get("selection_id") == id_:
         raise ValueError("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。")
-    legacy_output, cau = output_paths(id_)
+    legacy_output = legacy_prefab_path(id_)
     result_candidate = safe(unity, f".kaihenfactory/results/{id_}.json")
-    output_candidates = {legacy_output, cau, f".kaihenfactory/results/{id_}.json"}
+    output_candidates = {legacy_output, f".kaihenfactory/results/{id_}.json"}
     if result_candidate.is_file():
         try:
             recorded = read_json(result_candidate).get("output_prefab_path")
@@ -4630,19 +4604,18 @@ def approve_visual_review(unity, data, selection_id):
     if not result_path.is_file():
         raise ValueError("選択したコーデの生成結果が見つかりません。")
     result = read_json(result_path)
-    if result.get("state") != "cau_registered" or result.get("visual_qa_status") == "failed":
+    if result.get("state") != "upload_ready" or result.get("visual_qa_status") == "failed":
         raise ValueError("このコーデは外観確認を承認できる状態ではありません")
     if not has_complete_previews(unity, result):
         raise ValueError("4アングルのプレビューが揃っていません。作り直してから承認してください")
 
     output = result.get("output_prefab_path")
     if not is_valid_prefab_path(output):
-        raise ValueError("生成済みのPrefabまたはCAU設定が見つからないか、変更されています")
+        raise ValueError("生成済みのPrefabが見つからないか、変更されています")
     prefab_file = safe(unity, output)
     meta_file = safe(unity, output + ".meta")
-    if (not prefab_file.is_file()
-            or not meta_file.is_file() or not current_cau_present(unity, result)):
-        raise ValueError("生成済みのPrefabまたはCAU設定が見つからないか、変更されています")
+    if not prefab_file.is_file() or not meta_file.is_file():
+        raise ValueError("生成済みのPrefabが見つからないか、変更されています")
     meta_match = re.search(r"^guid:\s*([0-9a-fA-F]{32})\s*$", meta_file.read_text(encoding="utf-8"), re.M)
     guid = str(result.get("output_prefab_guid") or "").lower()
     if not meta_match or meta_match.group(1).lower() != guid:
@@ -5353,120 +5326,18 @@ def verify_mochifitter_item_routes(unity, db, job, row):
         entry["expected_stage2_config"] = resolve_side("stage2", dst_char, dst_pid, want_dst_fc, item_label)
 
 
-def inspect_cau_playmode_settings(unity):
-    """Read-only inspection of Unity EditorSettings.asset for CAU PlayMode ReloadDomain requirements."""
-    path = safe(unity, "ProjectSettings/EditorSettings.asset")
-    if not path.is_file():
-        return {
-            "editor_settings_found": False,
-            "enter_play_mode_options_enabled": None,
-            "enter_play_mode_options": None,
-            "reload_domain_disabled": False,
-            "ok": False,
-            "warning": (
-                "ProjectSettings/EditorSettings.asset が見つかりません。"
-                "Unity でプロジェクトを開いた後、Enter Play Mode Settings で 'Reload Domain' を無効化してください。"
-            ),
-        }
-    raw = path.read_bytes()
-    if b"\x00" in raw:
-        return {
-            "editor_settings_found": True,
-            "enter_play_mode_options_enabled": None,
-            "enter_play_mode_options": None,
-            "reload_domain_disabled": False,
-            "ok": False,
-            "warning": (
-                "ProjectSettings/EditorSettings.asset がテキストYAML形式ではないため自動検証できません。"
-                "Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化してください。"
-            ),
-        }
-    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    enabled_match = re.search(r"^[ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*(-?\d+)[ \t]*$", text, re.M)
-    options_match = re.search(r"^[ \t]*m_EnterPlayModeOptions:[ \t]*(-?\d+)[ \t]*$", text, re.M)
-    enabled_val = int(enabled_match.group(1)) if enabled_match else None
-    options_val = int(options_match.group(1)) if options_match else None
-    reload_domain_disabled = (
-        enabled_val == 1 and options_val is not None and (options_val & 1) != 0
-    )
-    warning = None
-    if not reload_domain_disabled:
-        warning = (
-            "アップロード準備 (CAU) でサムネイル撮影を行うには、"
-            "Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります "
-            f"(現在: m_EnterPlayModeOptionsEnabled={enabled_val}, m_EnterPlayModeOptions={options_val})。"
-            "画面上部の「環境・詳細」にある「足りない準備を自動修復」ボタンで安全に修復できます。"
-        )
-    return {
-        "editor_settings_found": True,
-        "enter_play_mode_options_enabled": enabled_val,
-        "enter_play_mode_options": options_val,
-        "reload_domain_disabled": reload_domain_disabled,
-        "ok": reload_domain_disabled,
-        "warning": warning,
-    }
-
-
-def repair_cau_playmode_settings(unity):
-    """Safely enable EnterPlayModeOptions with DisableDomainReload (bit 0) in YAML EditorSettings.asset."""
-    path = safe(unity, "ProjectSettings/EditorSettings.asset")
-    if not path.is_file():
-        return False
-    raw = path.read_bytes()
-    if b"\x00" in raw:
-        return False
-    raw_text = raw.decode("utf-8", errors="replace")
-    if "EditorSettings:" not in raw_text:
-        return False
-    eol = "\r\n" if "\r\n" in raw_text else "\n"
-    norm = raw_text.replace("\r\n", "\n")
-    updated = norm
-
-    enabled_re = re.compile(r"^([ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*)(-?\d+)([ \t]*)$", re.M)
-    options_re = re.compile(r"^([ \t]*m_EnterPlayModeOptions:[ \t]*)(-?\d+)([ \t]*)$", re.M)
-
-    if enabled_re.search(updated):
-        updated = enabled_re.sub(r"\g<1>1\g<3>", updated, count=1)
-    else:
-        header_re = re.compile(r"^([ \t]*EditorSettings:[ \t]*)$", re.M)
-        if not header_re.search(updated):
-            return False
-        updated = header_re.sub(
-            lambda m: m.group(1) + "\n  m_EnterPlayModeOptionsEnabled: 1",
-            updated,
-            count=1,
-        )
-
-    opt_match = options_re.search(updated)
-    if opt_match:
-        new_opts = int(opt_match.group(2)) | 1
-        updated = options_re.sub(rf"\g<1>{new_opts}\g<3>", updated, count=1)
-    else:
-        updated = enabled_re.sub(
-            lambda m: m.group(0) + "\n  m_EnterPlayModeOptions: 1",
-            updated,
-            count=1,
-        )
-
-    if updated == norm:
-        return False
-    final_text = updated.replace("\n", eol) if eol == "\r\n" else updated
-    write_atomic(path, final_text.encode("utf-8"))
-    return True
-
-
 def run_check_setup(unity, data, *, fix=False):
-    """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, CAU PlayMode, and MochiFitter readiness."""
-    print("KAIHEN_PROGRESS: (1/5) 準備状況を確認中...", file=sys.stderr, flush=True)
+    """Verify (and optionally repair with --fix) VPM repositories, Unity Editor, and MochiFitter readiness."""
+    print("KAIHEN_PROGRESS: (1/4) 準備状況を確認中...", file=sys.stderr, flush=True)
     expected, conditional_expected = vpm_package_specs()
     manifest_path = safe(unity, "Packages/vpm-manifest.json")
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     if fix:
-        print("KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...", file=sys.stderr, flush=True)
-        deploy(unity, data, progress_prefix="(2/5)")
+        print("KAIHEN_PROGRESS: (2/4) VPM依存とUnityパッケージを自動修復中...", file=sys.stderr, flush=True)
+        deploy(unity, data, progress_prefix="(2/4)")
         manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     else:
-        print("KAIHEN_PROGRESS: (2/5) VPM依存の状態を確認中...", file=sys.stderr, flush=True)
+        print("KAIHEN_PROGRESS: (2/4) VPM依存の状態を確認中...", file=sys.stderr, flush=True)
     missing = vpm_missing(unity, expected, manifest)
     conditional_status = {
         pkg_id: {
@@ -5476,17 +5347,8 @@ def run_check_setup(unity, data, *, fix=False):
         }
         for pkg_id, ver in conditional_expected.items()
     }
-    print("KAIHEN_PROGRESS: (3/5) CAU PlayMode設定を確認中...", file=sys.stderr, flush=True)
-    cau_playmode = inspect_cau_playmode_settings(unity)
-    repaired_playmode = False
-    if fix and cau_playmode["editor_settings_found"] and not cau_playmode["reload_domain_disabled"]:
-        repaired_playmode = repair_cau_playmode_settings(unity)
-        cau_playmode = inspect_cau_playmode_settings(unity)
-    cau_playmode["repaired"] = repaired_playmode
     warnings = []
-    if not cau_playmode["reload_domain_disabled"] and cau_playmode.get("warning"):
-        warnings.append(cau_playmode["warning"])
-    print("KAIHEN_PROGRESS: (4/5) Unity Editorとプラットフォーム対応を確認中...", file=sys.stderr, flush=True)
+    print("KAIHEN_PROGRESS: (3/4) Unity Editorとプラットフォーム対応を確認中...", file=sys.stderr, flush=True)
     try:
         ed = editor(unity)
         ed_path = str(ed)
@@ -5496,7 +5358,7 @@ def run_check_setup(unity, data, *, fix=False):
         ed_path = None
         ed_error = str(exc)
         platform_support = {"windows": False, "quest": False, "ios": False}
-    print("KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...", file=sys.stderr, flush=True)
+    print("KAIHEN_PROGRESS: (4/4) MochiFitterと診断結果を確認中...", file=sys.stderr, flush=True)
     ors_ed = unity / "Assets/OutfitRetargetingSystem/Editor"
     mf_core = (
         (ors_ed / "OutfitRetargetingSystem.dll").is_file()
@@ -5521,7 +5383,6 @@ def run_check_setup(unity, data, *, fix=False):
         "mochifitter_core_installed": mf_core,
         "mochifitter_core_downloaded": mf_downloaded,
         "mochifitter_status": mochifitter_status_label(mf_core, mf_downloaded),
-        "cau_playmode_settings": cau_playmode,
         "warnings": warnings,
         "unipeek": _unipeek_status(),
         "ok": len(missing) == 0 and ed_error is None,
@@ -6437,7 +6298,7 @@ def run(
                 "occurred_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "selection_id": attempt["selection_id"], "request_hash": attempt["request_hash"],
                 "issue_id": issue_id, "occurrence_event_id": event_id,
-                "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
+                "resolution": "同じ選択からPrefabを生成しました。",
                 "resolution_result": "success", "source": "completed_batch",
                 "evidence": str(result_path.relative_to(unity)) + " / attempt " + attempt["attempt_id"]})
             mark_mutated()
@@ -6461,7 +6322,7 @@ def run(
                 cleanup_checkpoint(old_cp)
                 resolve_previous(old, result)
                 changed = True
-                print("recovered:", request_display_name(request), "CAU registered")
+                print("recovered:", request_display_name(request), "upload ready")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 old_logs = attempt_logs(old)
                 ref_end = None
@@ -6530,7 +6391,6 @@ def run(
         unity_log = None
         display_label = request_display_name(row)
         try:
-            _, cau = output_paths(id_)
             if unity_only and result_path.exists():
                 failed = True
                 print(
@@ -6542,9 +6402,8 @@ def run(
             if result_path.exists():
                 result = read_json(result_path)
                 recorded_output = result_prefab_path(unity, id_, result)
-                if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "cau_registered"
-                    or not safe(unity, recorded_output).is_file() or not safe(unity, recorded_output + ".meta").is_file()
-                    or not current_cau_present(unity, result)):
+                if (result.get("request_hash") != attempt["request_hash"] or result.get("state") != "upload_ready"
+                    or not safe(unity, recorded_output).is_file() or not safe(unity, recorded_output + ".meta").is_file()):
                     raise ValueError("記録済みの出力が変更または欠落しています。再同期して確認してください。")
                 result_attempt = {
                     "attempt_id": str(uuid.UUID(result.get("attempt_id", ""))),
@@ -6626,10 +6485,9 @@ def run(
             job["output_prefab_path"] = output
             job["display_name"] = output_name
             display_label = output_name
-            for relative in (output, cau):
-                target = safe(unity, relative)
-                if target.exists() or Path(str(target) + ".meta").exists():
-                    raise ValueError("既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。")
+            target = safe(unity, output)
+            if target.exists() or Path(str(target) + ".meta").exists():
+                raise ValueError("既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。")
             if _unity_project_is_open(unity):
                 raise ValueError("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。")
             stage = "Unityの起動条件"
@@ -6773,12 +6631,6 @@ def run(
                 {"relative_path": f"Assets/KaihenFactory/Materials/{output_name}.meta", "is_dir": False},
                 {"relative_path": output, "is_dir": False},
                 {"relative_path": output + ".meta", "is_dir": False},
-                {"relative_path": "Assets/Uploader", "is_dir": True},
-                {"relative_path": "Assets/Uploader.meta", "is_dir": False},
-                {"relative_path": "Assets/Uploader/KaihenFactory", "is_dir": True},
-                {"relative_path": "Assets/Uploader/KaihenFactory.meta", "is_dir": False},
-                {"relative_path": cau, "is_dir": False},
-                {"relative_path": cau + ".meta", "is_dir": False},
             ]
             if job.get("fit_mode") == "mochifitter":
                 unity_targets.extend([
@@ -6846,7 +6698,7 @@ def run(
             changed = True
             # The durable result is authoritative; successful diagnostics are disposable.
             mark_and_cleanup_success_logs(unity, attempt, logs)
-            print("done:", display_label, "CAU registered")
+            print("done:", display_label, "upload ready")
         except CompatibilityUnconfirmed as exc:
             # The immutable request already records this state; do not create another failure event.
             failed = True
@@ -6918,7 +6770,7 @@ def run(
                     cleanup_checkpoint(cp_dir)
                     changed = True
                     recovered_batch = True
-                    print("recovered:", display_label, "CAU registered")
+                    print("recovered:", display_label, "upload ready")
                 except (OSError, ValueError, KeyError, TypeError):
                     recovered_batch = False
             if not recovered_batch and cp_dir.exists():
@@ -6951,7 +6803,7 @@ def run(
                 print("共通のVPM依存を復元できないため、残りの予約は未処理のまま保持します。", flush=True)
                 break
     if changed:
-        print("Unity: GUIで送信するコーデを選択し「Unity (CAU) を開く」から確認してください")
+        print("Unity: GUIで送信するコーデを選択し「VRChat SDKで開く」から確認してください")
     if not changed and not failed:
         print("noop")
     return not failed
@@ -7346,7 +7198,6 @@ def run_propose(booth, unity, data, db_dir, target):
             "upload_mode": "new",
             "fit_mode": cand["fit_mode"],
             "update_from_selection_id": None,
-            "upload_setting_id": None,
             "blueprint_id": None,
             "overrides": [],
             "supersedes_selection_id": None,
@@ -7398,7 +7249,7 @@ def main(argv=None):
                 "  propose                         Generate deterministic outfit proposals from owned assets & history\n"
                 "  propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n"
                 "  create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n"
-                "  open-review --selection-id <id> [--selection-id <id> ...]  Open Unity Editor for the explicitly selected CAU-ready avatar(s)\n"
+                "  open-review --selection-id <id> [--selection-id <id> ...]  Open the selected avatar(s) in Unity; publish yourself in the VRChat SDK\n"
                 "  cancel-avatar-request <id>      Cancel an unstarted avatar request\n"
                 "  archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n"
                 "  dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n"
@@ -7473,6 +7324,7 @@ def main(argv=None):
         data = safe(unity, "Library/KaihenFactory")
         data.mkdir(parents=True, exist_ok=True)
         with writer_lock(safe(data, "writer.lock"), command=raw_command):
+            migrate_result_receipts(unity)
             if args == ["create-avatar"]:
                 print("KAIHEN_PROGRESS: 入力確認中...", flush=True)
             if len(args) == 2 and args[0] == "cancel-avatar-request":

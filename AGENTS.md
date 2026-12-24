@@ -14,7 +14,7 @@ Follow Kafstyler `0.10.0` (`4747652`): [AGENTS.md](https://github.com/KAFKA2306/
 | Local GUI (`egui` / `eframe`) | [src/main.rs](src/main.rs) |
 | Local sync, archive import, Unity orchestration | [src/kaihenfactory/kaihen.py](src/kaihenfactory/kaihen.py), [src/kaihenfactory/unitypackage.py](src/kaihenfactory/unitypackage.py) |
 | DuckDB staging, marts, 0-token OKF v0.3 Vault | [dbt/](dbt/) |
-| Unity Batchmode, CAU observation, Avatar variants | [unity/](unity/) |
+| Unity Batchmode, VRChat SDK hand-off, Avatar variants | [unity/](unity/) |
 
 ## Invariants
 
