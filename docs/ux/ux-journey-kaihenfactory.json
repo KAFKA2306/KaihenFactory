@@ -7,7 +7,7 @@
     "context": "初回のみ素体／アバターを1回登録し、以降は同じ素体で衣装の着せ替え・再編集を繰り返す日常利用。Unity Editorの編集画面や内部エラーを読む必要はなく、BOOTH購入・Unityライセンス認証・VRChatログイン・公式画面からの送信・VRChat内での実着用確認だけは外部境界として本人が行う。既存アバターに設定済みのFace Emo資産は壊さず保持し、Face Emoの自動初期設定は販売必須ゲートや主画面の前提にせず、実験的・任意機能として詳細・実験に置く。"
   },
   "reusable_anchor": "登録済みの改変用素体／アバター（初回に1回だけ登録し、以降の衣装選択・着せ替え・再編集で再利用して毎回登録し直さない）",
-  "final_outcome": "選んだ衣装を着た改変アバターが、Unityを裏の実行エンジンとして4アングル・顔・表情の確認とCAU準備まで自動で整い（Face Emo自動初期設定の成否に依存せず、既存設定は保全）、VRChat公式画面からの本人送信を経てVRChat内で実際に着用でき、同じ素体で次の服も選べる状態",
+  "final_outcome": "選んだ衣装を着た改変アバターが、Unityを裏の実行エンジンとして4アングル・顔・表情の確認と送信準備まで自動で整い（Face Emo自動初期設定の成否に依存せず、既存設定は保全）、VRChat公式画面からの本人送信を経てVRChat内で実際に着用でき、同じ素体で次の服も選べる状態",
   "user_stories": [
     {
       "id": "s1",
@@ -26,7 +26,7 @@
     {
       "id": "s3",
       "situation": "衣装を選んだあと、UnityやMochiFitterを自分で操作したくないとき",
-      "goal": "変換・依存検証・4アングル＋顔＋表情プレビュー・CAU準備を全部自動で任せたい（Face Emoの自動初期設定は必要時のみ任意の実験機能でよい）",
+      "goal": "変換・依存検証・4アングル＋顔＋表情プレビュー・送信準備を全部自動で任せたい（Face Emoの自動初期設定は必要時のみ任意の実験機能でよい）",
       "payoff": "「全部任せられる。HierarchyもInspectorも赤いエラーも見なくていい」と、進捗と残り時間の目安を見ているだけで確認画面に着く",
       "priority": "primary"
     },
@@ -266,17 +266,17 @@
         "s3",
         "s4"
       ],
-      "user_intent": "出来上がった改変アバターを4アングル・顔・表情で確認し、CAU準備完了まで進める",
+      "user_intent": "出来上がった改変アバターを4アングル・顔・表情で確認し、送信準備完了まで進める",
       "user_question": "見た目や表情に問題はない？もう送信へ進める？",
-      "action_placed_here": "STEP 3 の確認エリア。4アングル・顔・表情のプレビュー表示枠、日本語の視覚QA要約（警告は初期開、生コード非露出）、CAU準備状況、表情プレビューが無い場合の理由表示、および「着せ替えを確認」の単一CTA（実描画・CAU生成の実行は実験的）",
+      "action_placed_here": "STEP 3 の確認エリア。4アングル・顔・表情のプレビュー表示枠、日本語の視覚QA要約（警告は初期開、生コード非露出）、送信準備状況、表情プレビューが無い場合の理由表示、および「着せ替えを確認」の単一CTA（実描画の実行は実験的）",
       "clarity_signal": "警告は日本語に翻訳して要点だけを常時表示し、生のチェックコードや英語ラベルを主画面に出さない",
-      "delegation_guarantee": "4アングル＋顔＋表情の自動プレビューとCAU準備を自動生成し、未達時は該当箇所だけをその場で示す。Face Emoの自動初期設定の成否を前提にせず、既存アバターのFace Emo資産は変更・削除せず保全する",
+      "delegation_guarantee": "4アングル＋顔＋表情の自動プレビューと送信準備を自動生成し、未達時は該当箇所だけをその場で示す。Face Emoの自動初期設定の成否を前提にせず、既存アバターのFace Emo資産は変更・削除せず保全する",
       "actor": "system",
       "hassle_eliminated": "Unityで撮影設定やSceneを整えて4アングルを手動確認する手間をなくす",
       "eliminable_hassle": [],
       "proof_ref": {
         "kind": "command_test",
-        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, gallery_upload_labels_use_rule_based_display_name_and_confirmation_state, item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows; Step D measure_happy_full Step 3 review (外観要確認, 視覚QAの要約, 表情プレビューなし理由, 着せ替えを確認); screenshots/step-3-review.png. Limitation: preview images were synthetic PNGs; real 4-angle rendering, visual QA generation and CAU setup generation were not executed.",
+        "ref": "cargo test --locked --release: step_b_main_step3_progress_plain_qa_official_upload_and_error_card, gallery_upload_labels_use_rule_based_display_name_and_confirmation_state, item212_gallery_unavailable_expression_shows_reason_and_hides_fake_rows; Step D measure_happy_full Step 3 review (外観要確認, 視覚QAの要約, 表情プレビューなし理由, 着せ替えを確認); screenshots/step-3-review.png. Limitation: preview images were synthetic PNGs; real 4-angle rendering and visual QA generation were not executed.",
         "proven": true
       },
       "feedback_sla": {
@@ -336,7 +336,7 @@
       "user_question": "何を確認すればいい？公開範囲はどうなる？",
       "action_placed_here": "STEP 3 の外部確認（本人操作）カード。Unityライセンス認証・VRChatログイン・公開範囲（新規は非公開が既定）を公式画面で本人が確認する旨と、「再診断して確認」「送信結果を再照合」の再開条件を表示する",
       "clarity_signal": "認証・ログインは公式画面で本人が行うこと、新規アップロードの既定は非公開であることが事前に示される",
-      "delegation_guarantee": "認証情報を保存せず公式画面に委譲し、確認完了後にCAU対象と送信設定を再照合して自動再開する",
+      "delegation_guarantee": "認証情報を保存せず公式画面に委譲し、確認完了後に送信対象を再照合して自動再開する",
       "actor": "human_boundary",
       "boundary_reason": "legal_consent",
       "resume_stage": "st_resume_consent",
@@ -371,10 +371,10 @@
         "s3",
         "s4"
       ],
-      "user_intent": "認証完了を受けてCAU送信準備を再開する",
+      "user_intent": "認証完了を受けて送信準備を再開する",
       "user_question": "認証は反映された？次は何を押す？",
-      "action_placed_here": "CAU対象と送信設定の再照合と、Unity（CAU）起動準備の再開。送信はまだ行わない旨の表示",
-      "clarity_signal": "外部確認カードで「再診断して確認」を押すと状態が更新され、送信境界では「VRChatに送る」から公式画面へ進むことが明確に示される",
+      "action_placed_here": "送信対象の再照合と、VRChat SDKを開く準備の再開。送信はまだ行わない旨の表示",
+      "clarity_signal": "外部確認カードで「再診断して確認」を押すと状態が更新され、送信境界では「VRChat SDKで開く」から公式画面へ進むことが明確に示される",
       "delegation_guarantee": "認証完了を検知して送信設定の検証を再開し、必要な確認だけを次の境界として提示する",
       "actor": "system",
       "hassle_eliminated": "認証後の再設定・再検証を手動でやり直す手間をなくす",
@@ -401,9 +401,9 @@
       "story_ids": [
         "s4"
       ],
-      "user_intent": "VRChat公式画面（Unity CAU）で最終Upload開始ボタンを押す",
+      "user_intent": "VRChat SDKの公式画面で「Build & Publish」を押す",
       "user_question": "今押すと何が起きる？取り消せる？",
-      "action_placed_here": "STEP 3 の送信境界カード。「VRChatに送る」の単一CTAと、送信は取り消せないこと・新規は非公開で保存されることの事前表示、および「VRChat送信対象の確認」モーダル（送信対象から外す／この1件を確認して Unity (CAU) を開く／キャンセル）",
+      "action_placed_here": "STEP 3 の送信境界カード。「VRChat SDKで開く」の単一CTAと、送信は取り消せないこと・新規は非公開で保存されることの事前表示、および「VRChat送信対象の確認」モーダル（送信対象から外す／この1件を確認してVRChat SDKで開く／キャンセル）",
       "clarity_signal": "送信はVRChat公式画面で本人が開始し、アップロードは取り消せないこと、新規は非公開で更新は既存設定を維持することが示される",
       "delegation_guarantee": "送信は代行せず、押した後に結果を再送なしで照合記録し、完了を検知して続きへ自動で進む",
       "actor": "human_boundary",
@@ -412,18 +412,18 @@
       "hassle_eliminated": "送信前の設定確認漏れと、送信後に結果を手動で突き合わせる手間をなくす",
       "eliminable_hassle": [],
       "failure_recovery": {
-        "plain_message": "VRChat公式画面での送信開始がまだ確認できません。",
-        "safe_next_step": "公式画面でUpload開始を押したか確認し、完了後に表示された再確認ボタンを押してください。",
-        "retry_action": "公式画面でUpload開始を押した後に「送信結果を再照合」を押す（再送しない）",
+        "plain_message": "VRChatへの送信結果がまだ記録されていません。",
+        "safe_next_step": "VRChat SDKの「Build & Publish」が成功したか確認し、Unityで送信結果を記録してから再確認してください。",
+        "retry_action": "Unityで送信結果を記録した後に「送信結果を再照合」を押す（再送しない）",
         "preserves_inputs": true
       },
       "proof_ref": {
         "kind": "command_test",
-        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full opened VRChat送信対象の確認 modal (送信対象から外す, この1件を確認して Unity (CAU) を開く, キャンセル) and verified 送信は取り消せません。新規は非公開で保存されます。; screenshots/step-3-publish-confirm.png. Limitation: Unity (CAU) launch and actual VRChat Upload were not clicked.",
+        "ref": "cargo test --locked --release: step_c_boundary_cards_legal_reverify_irreversible_reconcile_and_physical_verify; Step D measure_happy_full opened VRChat送信対象の確認 modal (送信対象から外す, この1件を確認してVRChat SDKで開く, キャンセル) and verified 送信は取り消せません。新規は非公開で保存されます。; screenshots/step-3-publish-confirm.png. Limitation: the Unity launch, the VRChat SDK hand-off and actual VRChat Upload were not exercised; the screenshot predates the current button labels.",
         "proven": true
       },
       "feedback_sla": {
-        "ack_signal": "「VRChatに送る」押下で「VRChat送信対象の確認」モーダルが即時表示される",
+        "ack_signal": "「VRChat SDKで開く」押下で「VRChat送信対象の確認」モーダルが即時表示される",
         "max_wait_sec": 1.0,
         "measured_wait_sec": 0.00612,
         "wait_scope": "ui_ack",
@@ -710,8 +710,8 @@
       "placement": "inline_primary"
     },
     {
-      "id": "f_cau_prep_cta",
-      "name": "CAU準備状況の表示と「着せ替えを確認」単一CTA",
+      "id": "f_upload_prep_cta",
+      "name": "送信準備状況の表示と「着せ替えを確認」単一CTA",
       "story_ids": [
         "s3",
         "s4"

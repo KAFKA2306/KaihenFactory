@@ -13,6 +13,8 @@
 - **ドキュメント回帰テスト**: `tests/test_ux_docs.py` が本ブループリント・マニフェスト・実測記録・スクリーンショット・正本表・各文書の整合を検査
 - **CI**: `.github/workflows/verify.yml` の `Verify KaihenFactory`（新規ワークフローは追加しない）
 
+> **ボタン名と送信経路**: 以下の撮影・計測は、連続アップロードツールを使っていた版で行った。画像と記録には旧ボタン名が残る。現行のボタンは「VRChat SDKで開く」で、送信は本人がVRChat SDKの「Build & Publish」で行う。
+
 > **証跡の来歴と限界（重要）**: Step D の実測は、実アプリを隔離した**合成 fixture**（偽 `APPDATA` / `LOCALAPPDATA` / `USERPROFILE`、合成カタログ、合成プレビュー PNG、テスト用 `.meta`）で操作したものです。実 BOOTH の購入・ダウンロード、実アセットでの Unity Batchmode 変換、Unity ライセンス認証、VRChat ログイン・アップロード・実機着用は行っていません。したがって「実アプリで画面と契約を確認した証跡」であり、実外部サービス・実アセットの通し成功証明ではありません。個人パスやアカウント識別子は本書に含めません。
 
 ## 1. As-built の体験骨格
@@ -36,7 +38,7 @@
 | `st_payment` | BOOTH 購入境界 | `step_c_unowned_4tier...`, `step_c_boundary_cards...`, `step-2-ready-free.png`, `step-3-boundary.png` | 実購入・DL・保存検知は未実行 |
 | `st_resume_payment` | 購入後再開 | `step_c_unowned_4tier...`, `step_c_boundary_cards...`, Step D 合成境界表示 | 実 BOOTH 保存検知からの自動再開は未実行 |
 | `st_execute` | 自動準備 | `step_b_main_step3...`, `step_b_advanced_isolation...`, `step_c_upload_guidance...`, `step-3-review.png` | 実 Unity Batchmode・MochiFitter 変換・依存検証は未実行 |
-| `st_verify_preview` | 確認・視覚 QA | `step_b_main_step3...`, `gallery_upload_labels...`, `item212_gallery_unavailable...`, `step-3-review.png` | プレビューは合成 PNG。実 4 アングル描画・CAU 生成は未実行 |
+| `st_verify_preview` | 確認・視覚 QA | `step_b_main_step3...`, `gallery_upload_labels...`, `item212_gallery_unavailable...`, `step-3-review.png` | プレビューは合成 PNG。実 4 アングル描画は未実行 |
 | `st_recovery` | 孤立 `.meta` 等の回復 | `measure_failure`（9.21s/5.53s/8.49s、修正後は stderr の `KAIHEN_PROGRESS: (1/5)`〜`(5/5)` を工程バーへ反映）, `step_c_orphan_meta...`, `failure-orphan-meta.png`, `failure-orphan-recovered.png` | 合成孤立 `.meta` のみ |
 | `st_consent` | ライセンス・ログイン境界 | `step_c_boundary_cards...`, `measure_happy_full` 境界/モーダル, `step-3-boundary.png`, `step-3-publish-confirm.png` | 実 Unity 認証・VRChat ログインは未実行 |
 | `st_resume_consent` | 認証後の再確認 | `step_c_boundary_cards...`, Step D の「再診断して確認」表示、AI 代理の同ボタン操作観察 | 実際の認証状態変化は未実行 |
@@ -102,7 +104,7 @@ Item 304 の 10 件は、主経路・初見の分かりやすさ・失敗回復�
 | 初回保存先選択（`measure_happy_phase1`） | 6 クリック＋パス入力 2 回で BOOTH フォルダ・作業フォルダを設定。起動→初回画面 5.88 秒、BOOTH フォルダ選択（ネイティブダイアログ待ち含む）41.32 秒、作業フォルダ選択→同期完了 5.93 秒、起動→同期完了合計 90.87 秒。設定ファイルへの保存を確認 | [first-run.png](screenshots/first-run.png)、`docs/feature-guarantee.md` |
 | 主画面 Step 1〜Step 2（`measure_happy_full`） | 素体カードから「この素体で着る」1 クリックで Step 2 へ遷移（検出まで 5.75 秒）。4 区分を順に切替（6.47 / 5.85 / 6.09 / 5.68 秒）。所持済み無料「無料・今すぐ」、未所持無料「無料・BOOTHで入手」、未所持有料「有料・BOOTHで購入」、MochiFitter 無料/有料プロファイル注記を確認 | [step-1-avatar.png](screenshots/step-1-avatar.png)、[step-2-ready-free.png](screenshots/step-2-ready-free.png)、[step-2-ready-paid.png](screenshots/step-2-ready-paid.png)、[step-2-adapt-free.png](screenshots/step-2-adapt-free.png)、[step-2-adapt-paid.png](screenshots/step-2-adapt-paid.png)、[step-2-four-tiers.png](screenshots/step-2-four-tiers.png)、[step-2-unconfirmed-reason.png](screenshots/step-2-unconfirmed-reason.png) |
 | 区分内検索（`measure_search`） | 通常無料タブの検索欄へ「サマー」を設定（5.69 秒）し、一致カード「無料サマーワンピース」が表示されることを確認。未所持候補・対応未確認停止の共通セクションは区分タブ外に残ることを確認（空結果文言は未実測） | [step-2-search.png](screenshots/step-2-search.png) |
-| Step 3 確認・境界・着用（`measure_happy_full`） | 合成プレビューで「外観要確認」、日本語 QA 要約、表情プレビューなし理由、主 CTA「着せ替えを確認」を確認。`cau_registered` fixture で「CAU準備完了」「送信は取り消せません。新規は非公開で保存されます。」「VRChatに送る」を確認し、「VRChat送信対象の確認」モーダルを開いて「送信対象から外す」「この1件を確認して Unity (CAU) を開く」「キャンセル」を確認（Unity 起動は押していない）。`upload_confirmed_cau` fixture で「送信確認済み」「VRChatで実際に着用できたら記録」「同じ素体で次の服を着る」を確認 | [step-3-review.png](screenshots/step-3-review.png)、[step-3-boundary.png](screenshots/step-3-boundary.png)、[step-3-publish-confirm.png](screenshots/step-3-publish-confirm.png)、[step-3-wear-confirmed.png](screenshots/step-3-wear-confirmed.png) |
+| Step 3 確認・境界・着用（`measure_happy_full`） | 合成プレビューで「外観要確認」、日本語 QA 要約、表情プレビューなし理由、主 CTA「着せ替えを確認」を確認。送信準備完了の fixture で「CAU準備完了」「送信は取り消せません。新規は非公開で保存されます。」「VRChatに送る」を確認し、「VRChat送信対象の確認」モーダルを開いて「送信対象から外す」「この1件を確認して Unity (CAU) を開く」「キャンセル」を確認（Unity 起動は押していない）。`upload_confirmed_cau` fixture で「送信確認済み」「VRChatで実際に着用できたら記録」「同じ素体で次の服を着る」を確認 | [step-3-review.png](screenshots/step-3-review.png)、[step-3-boundary.png](screenshots/step-3-boundary.png)、[step-3-publish-confirm.png](screenshots/step-3-publish-confirm.png)、[step-3-wear-confirmed.png](screenshots/step-3-wear-confirmed.png) |
 | 失敗回復（`measure_failure`） | 合成孤立 `.meta`（`Assets/Outfit/old.prefab.meta`）で、起動→エラー検出 9.21 秒、孤立ファイルが残る状態の「再診断して修復」は 5.53 秒でブロック維持、削除後の「再診断して修復」は 8.49 秒で通常画面へ回復しエラーカードが消滅 | [failure-orphan-meta.png](screenshots/failure-orphan-meta.png)、[failure-orphan-recovered.png](screenshots/failure-orphan-recovered.png) |
 | 初見観察（AI 代理） | ソース・設定・テストを読まない新規コンテキストの AI に中立プロンプト「買った服をVRChatで着たい」のみを提示し、実アプリを約 12 回の安全な UI 操作で観察。明確さは 10 点中約 5 点。4 区分切替、詳細・実験への往復、理由展開、再診断、QA 要約展開を実施 | 本書 §5、`docs/feature-guarantee.md` §4、マニフェスト `first_timer_clarity` |
 
@@ -131,7 +133,7 @@ Kafstyler v3 feel gate の試行で見つかった 2 点も修正しました。
 ### 5.2 未実施の人間ゲートと実環境ゲート
 
 - **初見の人間による実地観察**: Step D では AI 代理観察のみ実施しました。口頭説明なしの人間による実地テストは未実施であり、完了と主張しません。
-- **実外部環境での通し実測**: 実 BOOTH 購入・ダウンロード、実アセットでの通常適用／MochiFitter 変換／混在コーデ／再開／資産保全、実 Unity Batchmode の 4 アングル描画・視覚 QA 生成・CAU 設定生成、実 VRChat（Windows / Quest / iOS）でのアップロード・実機着用は未実施です。詳細は [docs/release-readiness.md](../release-readiness.md) を参照してください。
+- **実外部環境での通し実測**: 実 BOOTH 購入・ダウンロード、実アセットでの通常適用／MochiFitter 変換／混在コーデ／再開／資産保全、実 Unity Batchmode の 4 アングル描画・視覚 QA 生成、VRChat SDK への引き渡し、実 VRChat（Windows / Quest / iOS）でのアップロード・実機着用は未実施です。詳細は [docs/release-readiness.md](../release-readiness.md) を参照してください。
 - **商業・法務プレースホルダー**: `[要確定]` の価格・販売者名義・サポート窓口・返金規約・準拠法はオーナー確定待ちです。
 
 ## 6. 正本文書との対応

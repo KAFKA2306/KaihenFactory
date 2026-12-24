@@ -1161,7 +1161,7 @@ struct CachedFlags {
     last_error_exists: bool,
     active_attempt_exists: bool,
     unity_editor_missing: bool,
-    upload_counts: [usize; 4], // [pending, attention, cau_registered, confirmed]
+    upload_counts: [usize; 4], // [pending, attention, upload_ready, confirmed]
     tryon_rendered_count: usize,
     needs_attention: bool,
     open_actionable_issue_count: usize,
@@ -1181,7 +1181,6 @@ struct SetupDiagnostics {
     booth_candidates: Vec<PathBuf>,
     workspace_initialized: bool,
     vpm_ok: Option<bool>,
-    cau_playmode_ok: Option<bool>,
     mochifitter_installed: bool,
     mochifitter_downloaded: bool,
     unipeek_available: bool,
@@ -1220,9 +1219,6 @@ fn collect_local_setup_diagnostics(
         }
         diag.workspace_initialized = unity.join("ProjectSettings/ProjectVersion.txt").is_file();
         if diag.workspace_initialized {
-            if let Ok(pm) = kaihen_runtime::setup::inspect_cau_playmode_settings(&unity) {
-                diag.cau_playmode_ok = pm["reload_domain_disabled"].as_bool();
-            }
             if let Ok((expected, _)) = kaihen_runtime::setup::vpm_package_specs(root) {
                 let mf_path = unity.join("Packages/vpm-manifest.json");
                 let manifest = kaihen_runtime::fs_guard::read_json(&mf_path).unwrap_or_else(|_| json!({}));
@@ -1272,9 +1268,6 @@ fn update_setup_diagnostics_from_output(diag: &mut SetupDiagnostics, output: &st
     }
     diag.workspace_initialized = v["workspace_initialized"].as_bool() != Some(false);
     diag.vpm_ok = v["vpm_ok"].as_bool();
-    if let Some(pm) = v.get("cau_playmode_settings").and_then(Value::as_object) {
-        diag.cau_playmode_ok = pm.get("reload_domain_disabled").and_then(Value::as_bool);
-    }
     diag.mochifitter_installed = v["mochifitter_core_installed"].as_bool() == Some(true);
     if let Some(val) = v["mochifitter_core_downloaded"].as_bool() {
         diag.mochifitter_downloaded = val;
@@ -1471,7 +1464,7 @@ fn humanize_legacy_history_message(raw: &str) -> String {
         return "Unity Editorが既に開いています。選択した衣装だけを確認するため、Unity Editorを閉じてからGUIで再試行してください。".to_owned();
     }
     if low.contains("unity launched for review") || trimmed.contains("確認用にUnityを起動しました") {
-        return "確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。".to_owned();
+        return "確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。".to_owned();
     }
     if low.contains("cannot open unity for review") || trimmed.contains("確認用にUnityを起動できませんでした") {
         return "確認用にUnityを起動できませんでした。Unityプロジェクトを手動で開いて確認してください。".to_owned();
@@ -2228,7 +2221,7 @@ struct GalleryUploads<'a> {
     other: Vec<&'a Value>,
     rendered_review_required_count: usize,
     pending_count: usize,
-    cau_registered_count: usize,
+    upload_ready_count: usize,
     confirmed_count: usize,
 }
 
@@ -2241,15 +2234,15 @@ fn partition_gallery_uploads<'a>(
     let mut other = Vec::new();
     let mut rendered_review_required_count = 0;
     let mut pending_count = 0;
-    let mut cau_registered_count = 0;
+    let mut upload_ready_count = 0;
     let mut confirmed_count = 0;
 
     for row in uploads {
         let st = row["state"].as_str().unwrap_or("");
         match st {
             "pending" => pending_count += 1,
-            "cau_registered" => cau_registered_count += 1,
-            "upload_confirmed_cau" | "upload_confirmed_manual" => confirmed_count += 1,
+            "upload_ready" => upload_ready_count += 1,
+            "upload_confirmed" => confirmed_count += 1,
             _ => {}
         }
         let has_prev = upload_has_preview_images(row, variant_previews_root);
@@ -2266,8 +2259,8 @@ fn partition_gallery_uploads<'a>(
     }
     rendered.sort_by_key(|row| match row["state"].as_str().unwrap_or("") {
         "upload_review_required" => 0,
-        "cau_registered" => 1,
-        "upload_confirmed_cau" | "upload_confirmed_manual" => 2,
+        "upload_ready" => 1,
+        "upload_confirmed" => 2,
         _ => 3,
     });
     GalleryUploads {
@@ -2276,7 +2269,7 @@ fn partition_gallery_uploads<'a>(
         other,
         rendered_review_required_count,
         pending_count,
-        cau_registered_count,
+        upload_ready_count,
         confirmed_count,
     }
 }
@@ -2289,7 +2282,7 @@ struct ReviewTargetView {
     platforms: String,
 }
 
-fn cau_review_visibility_label(raw: &str) -> String {
+fn review_visibility_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "private" => "非公開 (private)".to_owned(),
         "public" => "公開 (public)".to_owned(),
@@ -2398,7 +2391,7 @@ fn build_review_confirmation(
             ReviewTargetView {
                 selection_id: target.selection_id,
                 display_name,
-                visibility: cau_review_visibility_label(&target.visibility),
+                visibility: review_visibility_label(&target.visibility),
                 platforms,
             }
         })
@@ -2583,7 +2576,7 @@ fn upload_confirmation_summary(row: &Value) -> Option<(String, theme::Tone)> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UploadGuidanceCode {
-    CauRegistered,
+    UploadReady,
     UploadConfirmed,
     ReviewReadyApprove,
     ReviewHistoricalUnity,
@@ -2594,7 +2587,6 @@ enum UploadGuidanceCode {
     StoppedResumeSaved,
     Dismissed,
     StoppedPrefabMissing,
-    StoppedCauMissing,
     StoppedHistoricalChanged,
     StoppedVisualQaReview,
     StoppedVisualUnverified,
@@ -2606,7 +2598,7 @@ enum UploadGuidanceCode {
 impl UploadGuidanceCode {
     fn from_code(raw: &str) -> Option<Self> {
         Some(match raw.trim() {
-            "cau_registered" => Self::CauRegistered,
+            "upload_ready" => Self::UploadReady,
             "upload_confirmed" => Self::UploadConfirmed,
             "review_ready_approve" => Self::ReviewReadyApprove,
             "review_historical_unity" => Self::ReviewHistoricalUnity,
@@ -2617,7 +2609,6 @@ impl UploadGuidanceCode {
             "stopped_resume_saved" => Self::StoppedResumeSaved,
             "dismissed" => Self::Dismissed,
             "stopped_prefab_missing" => Self::StoppedPrefabMissing,
-            "stopped_cau_missing" => Self::StoppedCauMissing,
             "stopped_historical_changed" => Self::StoppedHistoricalChanged,
             "stopped_visual_qa_review" => Self::StoppedVisualQaReview,
             "stopped_visual_unverified" => Self::StoppedVisualUnverified,
@@ -2637,12 +2628,12 @@ impl UploadGuidanceCode {
                 .map(str::to_owned)
         };
         Some(match self {
-            Self::CauRegistered => {
-                "4アングル確認とアップロード準備 (CAU) が完了しています（VRChatのアップロード権限取得後にUnityから送信できます）。".to_owned()
+            Self::UploadReady => {
+                "4アングル確認と送信準備が完了しています。送信は、VRChat SDKの公式画面でご本人が「Build & Publish」を押して行います。".to_owned()
             }
             Self::UploadConfirmed => "VRChatへのアップロードを確認済みです。".to_owned(),
             Self::ReviewReadyApprove => {
-                "4アングル画像を確認し、問題なければ「着せ替えを確認」でアップロード準備完了へ進めます。".to_owned()
+                "4アングル画像を確認し、問題なければ「着せ替えを確認」で送信準備完了へ進めます。".to_owned()
             }
             Self::ReviewHistoricalUnity => {
                 "過去アップロード後に構成が変わっています。Unityで内容を確認してください。".to_owned()
@@ -2651,7 +2642,7 @@ impl UploadGuidanceCode {
                 "4アングル画像が揃っていません。「このコーデで再編集」から作り直すか、不要なら「Upload対象から外す」を押してください。".to_owned()
             }
             Self::PendingRunSaved => {
-                "「保存済みを実行」で4アングル試着とアップロード準備 (CAU) を作成できます。".to_owned()
+                "「保存済みを実行」で4アングル試着と送信用のPrefabを作成できます。".to_owned()
             }
             Self::CompatUnconfirmedReedit => {
                 "試着確認が未チェックです。「このコーデで再編集」で選び直すか「予約を取り消す」で取り消してください。".to_owned()
@@ -2667,9 +2658,6 @@ impl UploadGuidanceCode {
             }
             Self::StoppedPrefabMissing => {
                 "作成済みのアバターデータが見つからないか変更されています。元のファイルを残したまま、Unityで確認するか「このコーデで再編集」で作り直してください。".to_owned()
-            }
-            Self::StoppedCauMissing => {
-                "アップロード用の設定ファイル (CAU) が見つかりません。アップロード前にUnityで確認するか「このコーデで再編集」をお試しください。".to_owned()
             }
             Self::StoppedHistoricalChanged => {
                 "以前のアップロード後に構成や依存が変わっています。アップロード前にUnityで内容を確認してください。".to_owned()
@@ -3150,8 +3138,8 @@ fn upload_state_tone(state: Option<&str>) -> theme::Tone {
     match state.unwrap_or_default() {
         "stopped" | "compatibility_unconfirmed" => theme::Tone::Danger,
         "output_missing" | "upload_review_required" => theme::Tone::Warning,
-        "cau_registered" => theme::Tone::Accent,
-        "upload_confirmed_cau" | "upload_confirmed_manual" => theme::Tone::Success,
+        "upload_ready" => theme::Tone::Accent,
+        "upload_confirmed" => theme::Tone::Success,
         "dismissed" | "cancelled" => theme::Tone::Neutral,
         _ => theme::Tone::Neutral,
     }
@@ -3280,7 +3268,7 @@ fn render_vrchat_sdk_login_steps(ui: &mut egui::Ui) {
         "1. Unityのメニューで「VRChat SDK」→「Show Control Panel」を開く",
         "2. 「Authentication」タブでVRChatアカウントにログインする",
         "3. 「Build & Test」またはSDK AutoFixを確認して警告を解消する",
-        "4. KaihenFactoryへ戻り、「Unity (CAU) を開く」からCAUの設定を確認してUploadする",
+        "4. KaihenFactoryへ戻り、「VRChat SDKで開く」を押し、SDKのBuilderで内容を確認して、ご本人が「Build & Publish」を押す",
     ] {
         ui.label(egui::RichText::new(step).small().color(theme::MUTED_FOREGROUND));
     }
@@ -3334,7 +3322,7 @@ fn compute_cached_flags(
         flags.upload_counts = [
             gallery.pending_count,
             gallery.action_required.len() + gallery.rendered_review_required_count,
-            gallery.cau_registered_count,
+            gallery.upload_ready_count,
             gallery.confirmed_count,
         ];
         flags.tryon_rendered_count = gallery.rendered.len();
@@ -3342,7 +3330,7 @@ fn compute_cached_flags(
         flags.upload_counts = [
             overview_count(catalog, "upload_group", "pending"),
             overview_count(catalog, "upload_group", "attention"),
-            overview_count(catalog, "upload_group", "cau_registered"),
+            overview_count(catalog, "upload_group", "upload_ready"),
             overview_count(catalog, "upload_group", "confirmed"),
         ];
         flags.tryon_rendered_count = overview_count(catalog, "upload_group", "tryon_rendered");
@@ -4005,7 +3993,6 @@ impl InputWatch {
             ".kaihenfactory/results",
             ".kaihenfactory/events",
             "Assets/KaihenFactory/Prefabs",
-            "Assets/Uploader/KaihenFactory",
         ]
         .iter()
         .map(|p| project.join(p))
@@ -4391,7 +4378,7 @@ struct ProposalTryonPlan {
     saved_message: String,
     center_tab: &'static str,
     opens_unity_review: bool,
-    registers_cau_selection: bool,
+    registers_upload_selection: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4579,7 +4566,7 @@ fn comparison_visibility_label(request: Option<&Value>, upload: &Value) -> Strin
         .filter(|s| !s.trim().is_empty())
         .or_else(|| upload["visibility"].as_str())
         .unwrap_or("");
-    cau_review_visibility_label(raw)
+    review_visibility_label(raw)
 }
 
 fn comparison_adjustments_label(request: Option<&Value>) -> String {
@@ -4658,9 +4645,9 @@ fn comparison_status_label(upload: &Value) -> String {
         "stopped" => "作成停止",
         "compatibility_unconfirmed" => "試着確認待ち",
         "output_missing" => "出力要確認",
-        "cau_registered" => "CAU準備完了",
+        "upload_ready" => "送信準備完了",
         "upload_review_required" => "外観要確認",
-        "upload_confirmed_cau" | "upload_confirmed_manual" => "アップロード済み",
+        "upload_confirmed" => "アップロード済み",
         _ => "状態不明",
     }
     .to_owned()
@@ -5197,7 +5184,7 @@ fn request_default_expression_preset_id(req: &Value) -> Option<String> {
 
 /// Item 212: persists only the chosen default expression into the saved request
 /// using the existing BlendShape/Toggle override format. Other overrides are
-/// preserved; output Prefabs, CAU settings, and history are never touched.
+/// preserved; output Prefabs and history are never touched.
 fn apply_expression_preset_to_request(
     request: &mut Value,
     preset: &ExpressionPresetView,
@@ -5520,7 +5507,7 @@ fn render_gallery_expression_row(
             }
             ui.label(
                 egui::RichText::new(
-                    "プレビュー切替だけでは出力済みPrefab・CAU送信設定・履歴は変更されません。",
+                    "プレビュー切替だけでは出力済みPrefab・履歴は変更されません。",
                 )
                 .small()
                 .color(theme::MUTED_FOREGROUND),
@@ -5818,10 +5805,10 @@ fn detect_review_watch_state(
     lock_exists: bool,
 ) -> (ReviewWatchState, String) {
     let lower = log_tail.to_ascii_lowercase();
-    if lower.contains("kaihenfactory: loaded") && lower.contains("selected cau_registered setting") {
+    if lower.contains("kaihenfactory: loaded") && lower.contains("selected upload_ready avatar") {
         return (
             ReviewWatchState::Ready,
-            "選択したCAU設定をUnityへ読み込みました。VRChat SDK Control PanelのログインとCAU設定を確認してください。".into(),
+            "選択したアバターをUnityに配置しました。VRChat SDK Control Panelで内容を確認し、ご本人が「Build & Publish」を押してください。".into(),
         );
     }
     if elapsed >= Duration::from_secs(REVIEW_WATCH_TIMEOUT_SECS) {
@@ -6208,7 +6195,6 @@ impl App {
         let proj = self.workspace_path(1);
         self.cached_flags = compute_cached_flags(&self.catalog, &self.root, &proj, &self.config, self.ready);
         let prev_vpm = self.setup_diag.vpm_ok;
-        let prev_pm = self.setup_diag.cau_playmode_ok;
         let mut diag = collect_local_setup_diagnostics(
             &self.root,
             &self.paths,
@@ -6217,9 +6203,6 @@ impl App {
         );
         if diag.vpm_ok.is_none() {
             diag.vpm_ok = prev_vpm;
-        }
-        if diag.cau_playmode_ok.is_none() {
-            diag.cau_playmode_ok = prev_pm;
         }
         self.setup_diag = diag;
     }
@@ -8148,7 +8131,7 @@ impl App {
             saved_message,
             center_tab: "gallery",
             opens_unity_review: false,
-            registers_cau_selection: false,
+            registers_upload_selection: false,
         })
     }
 
@@ -8294,7 +8277,7 @@ impl App {
                 cause: None,
                 failed: false,
             },
-            "cau_registered" | "upload_confirmed_cau" | "upload_confirmed_manual" | "pending" => {
+            "upload_ready" | "upload_confirmed" | "pending" => {
                 TrayEntryView {
                     title,
                     status_label: label,
@@ -8472,7 +8455,7 @@ impl App {
                         idle && has_catalog && pending_count > 0,
                         theme::primary_button("まとめてバッチ試着を開始"),
                     )
-                    .on_hover_text("トレイの未実行案を1つのバッチで順番に4アングル試着します（Unity (CAU) は自動で開きません）。")
+                    .on_hover_text("トレイの未実行案を1つのバッチで順番に4アングル試着します（Unityは自動で開きません）。")
                     .on_disabled_hover_text("同期・処理完了後、または未実行の案がある場合に開始できます。")
                     .clicked()
                 {
@@ -8487,7 +8470,7 @@ impl App {
                 }
             });
             ui.label(
-                egui::RichText::new("追加した案をまとめて順番に試着し、結果を横並びで比較できます。比較しただけではCAU送信対象になりません。")
+                egui::RichText::new("追加した案をまとめて順番に試着し、結果を横並びで比較できます。比較しただけでは送信対象になりません。")
                     .small()
                     .color(theme::MUTED_FOREGROUND),
             );
@@ -8709,7 +8692,7 @@ impl App {
             .ok_or("採用する試着結果がカタログに見つかりません。再同期してから選び直してください。")?;
         let state = row["state"].as_str().unwrap_or("");
         let can_approve = row["can_approve_visual"].as_bool() == Some(true);
-        if !(can_approve || state == "cau_registered") {
+        if !(can_approve || state == "upload_ready") {
             return Err(format_upload_guidance(&row, true)
                 .unwrap_or_else(|| "この案はまだ採用できる状態ではありません。".to_owned()));
         }
@@ -8735,14 +8718,14 @@ impl App {
             Ok((
                 true,
                 format!(
-                    "「{title}」を採用し、外観OKとしてCAU準備を開始しています（他の案は送信対象に含めません）。"
+                    "「{title}」を採用し、外観OKとして送信準備を開始しています（他の案は送信対象に含めません）。"
                 ),
             ))
         } else {
             Ok((
                 false,
                 format!(
-                    "「{title}」をCAU準備完了の送信対象として採用しました（他の案は送信対象に含めません）。"
+                    "「{title}」を送信準備完了の送信対象として採用しました（他の案は送信対象に含めません）。"
                 ),
             ))
         }
@@ -8818,7 +8801,7 @@ impl App {
             self.catalog.requests.push(request);
         }
         Ok(format!(
-            "「{}」を既定の表情に保存しました（次回の生成から既存のBlendShape/Toggle調整として適用されます。出力済みPrefab・CAU送信設定・履歴は変更していません）。",
+            "「{}」を既定の表情に保存しました（次回の生成から既存のBlendShape/Toggle調整として適用されます。出力済みPrefab・履歴は変更していません）。",
             preset.display_name
         ))
     }
@@ -9144,7 +9127,6 @@ impl App {
             "upload_mode": if self.update_target.is_some() { "update" } else { "new" },
             "fit_mode": fit_mode_str,
             "update_from_selection_id": self.update_target,
-            "upload_setting_id": null,
             "blueprint_id": null,
             "overrides": overrides,
             "decision": "accepted",
@@ -9277,22 +9259,6 @@ fn format_check_setup_output(output: &str) -> String {
                 lines.push("次の操作: 「足りない準備を自動修復」で Unity プロジェクトへ導入するか、BLM内のMochiFitterパッケージをUnityへインポートしてください。変換時は「もちふぃった～プロファイル」から変換元・変換先プロファイルを適用します。".to_owned());
             } else if !mf_installed {
                 lines.push("次の操作: 公式BOOTH Library ManagerでMochiFitterをダウンロードし、「足りない準備を自動修復」またはUnityへ手動インポートで導入してから、変換時にプロファイルを適用してください。".to_owned());
-            }
-            if let Some(pm) = v.get("cau_playmode_settings").and_then(Value::as_object) {
-                let disabled = pm.get("reload_domain_disabled").and_then(Value::as_bool) == Some(true);
-                let found = pm.get("editor_settings_found").and_then(Value::as_bool) == Some(true);
-                let repaired = pm.get("repaired").and_then(Value::as_bool) == Some(true);
-                lines.push(if disabled {
-                    if repaired {
-                        "アップロード設定 (Reload Domain無効): OK（自動修復済み）".to_owned()
-                    } else {
-                        "アップロード設定 (Reload Domain無効): OK".to_owned()
-                    }
-                } else if found {
-                    "▲ アップロード設定: Reload Domainが有効（Unityを閉じて「足りない準備を自動修復」または「再同期」で修復可）".to_owned()
-                } else {
-                    "アップロード設定: EditorSettings.asset 未検出".to_owned()
-                });
             }
             if let Some(up) = v.get("unipeek").and_then(Value::as_object) {
                 let up_avail = up.get("available").and_then(Value::as_bool) == Some(true);
@@ -10189,8 +10155,8 @@ impl App {
             match row["state"].as_str().unwrap_or("") {
                 "upload_review_required" => 0,
                 "stopped" | "compatibility_unconfirmed" | "output_missing" => 0,
-                "cau_registered" => 1,
-                "upload_confirmed_cau" | "upload_confirmed_manual" => 2,
+                "upload_ready" => 1,
+                "upload_confirmed" => 2,
                 "pending" => 3,
                 _ => 4,
             }
@@ -11277,13 +11243,12 @@ impl App {
                             .and_then(|row| row["state"].as_str())
                             .unwrap_or("");
                         let legal_boundary = active_row.is_some()
-                            && (active_state == "cau_registered"
+                            && (active_state == "upload_ready"
                                 || ((!self.setup_diag.unity_editor_found
                                     || !self.setup_diag.unity_license_active)
                                     && matches!(
                                         active_state,
-                                        "upload_confirmed_cau"
-                                            | "upload_confirmed_manual"
+                                        "upload_confirmed"
                                             | "pending"
                                             | "upload_review_required"
                                             | "compatibility_unconfirmed"
@@ -11524,7 +11489,7 @@ impl App {
                                     let (qa_summary, qa_tone, qa_open) =
                                         plain_visual_qa_status(row);
                                     let qa_lines = plain_visual_qa_lines(row);
-                                    theme::card_frame(st == "cau_registered").show(ui, |ui| {
+                                    theme::card_frame(st == "upload_ready").show(ui, |ui| {
                                         ui.set_max_width(ui.available_width());
                                         ui.label(egui::RichText::new(&card_title).strong());
                                         let status_label = strip_raw_qa_tags(
@@ -11728,7 +11693,7 @@ impl App {
                                                         ),
                                                     )
                                                     .on_hover_text(
-                                                        "4アングル・顔・表情のプレビューに問題がないことを確認し、CAU準備完了へ進めます。",
+                                                        "4アングル・顔・表情のプレビューに問題がないことを確認し、送信準備完了へ進めます。",
                                                     )
                                                     .clicked()
                                                 {
@@ -11736,7 +11701,7 @@ impl App {
                                                 }
                                             }
                                         }
-                                        if st == "cau_registered" {
+                                        if st == "upload_ready" {
                                             theme::badge(ui, theme::Tone::Warning, "送信は取り消せません");
                                             if let Some(id) = &sel_id {
                                                 ui.label(
@@ -11750,7 +11715,7 @@ impl App {
                                                     .add_enabled(
                                                         idle,
                                                         theme::primary_button(
-                                                            "VRChatに送る",
+                                                            "VRChat SDKで開く",
                                                         ),
                                                     )
                                                     .clicked()
@@ -11759,7 +11724,7 @@ impl App {
                                                 }
                                                 ui.label(
                                                     egui::RichText::new(
-                                                        "Unity (CAU) の起動と送信は公式画面でご本人が操作します。送信後は「送信結果を再照合」を押すと、再送せずに結果を確認して次へ進めます。",
+                                                        "Unityで開くところまでがKaihenFactoryです。送信はVRChat SDKの公式画面でご本人が「Build & Publish」を押します。送信後はUnityで記録してから「送信結果を再照合」を押してください。",
                                                     )
                                                     .small()
                                                     .color(theme::MUTED_FOREGROUND),
@@ -11776,7 +11741,7 @@ impl App {
                                             }
                                         } else if matches!(
                                             st,
-                                            "upload_confirmed_cau" | "upload_confirmed_manual"
+                                            "upload_confirmed"
                                         ) {
                                             ui.label(
                                                 egui::RichText::new(
@@ -12162,9 +12127,9 @@ impl App {
                             .join("\n");
                         let final_status = if notice.is_empty() {
                             if status.success() {
-                                "Unity (CAU) を起動しました。".into()
+                                "Unityを起動しました。".into()
                             } else {
-                                "CAU準備完了のアバターがありません。".into()
+                                "送信準備完了のアバターがありません。".into()
                             }
                         } else {
                             sanitize_user_message(&notice)
@@ -12511,7 +12476,7 @@ impl App {
                 theme::badge(
                     ui,
                     if self.cached_flags.upload_counts[2] > 0 { theme::Tone::Accent } else { theme::Tone::Neutral },
-                    &format!("CAU準備完了 {}", self.cached_flags.upload_counts[2]),
+                    &format!("送信準備完了 {}", self.cached_flags.upload_counts[2]),
                 );
                 theme::badge(
                     ui,
@@ -13145,7 +13110,7 @@ impl App {
                     let disabled_reason = self.action_disabled_reason();
                     let resume_saved_label = "保存済みを実行";
                     if ui.add_enabled(action_available, theme::primary_button("4アングル試着を作成"))
-                        .on_hover_text("選択を保存して4アングル試着とCAU準備を作成します（アップロードは本人がUnityで開始します）。")
+                        .on_hover_text("選択を保存して4アングル試着と送信用のPrefabを作成します（送信は本人がVRChat SDKの公式画面で行います）。")
                         .on_disabled_hover_text(disabled_reason.as_deref().unwrap_or("作成条件を満たしていません"))
                         .clicked()
                     {
@@ -13173,7 +13138,7 @@ impl App {
                         ui.label(egui::RichText::new(reason).small().color(theme::MUTED_FOREGROUND));
                     } else {
                         ui.label(
-                            egui::RichText::new("✓ 準備完了：4アングル試着とCAU設定を作成できます")
+                            egui::RichText::new("✓ 準備完了：4アングル試着と送信用のPrefabを作成できます")
                                 .small()
                                 .color(theme::SUCCESS_FG),
                         );
@@ -13207,7 +13172,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    "Face Emoの自動設定は実験的な任意機能です。使わなくても素体・衣装・試着・CAU準備・公式画面での送信は進められます。",
+                                    "Face Emoの自動設定は実験的な任意機能です。使わなくても素体・衣装・試着・送信準備・公式画面での送信は進められます。",
                                 )
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
@@ -13578,7 +13543,7 @@ impl App {
                             .any(|k| self.item_needs_explicit_confirmation(k));
                         if avatar_only {
                             ui.label(
-                                egui::RichText::new("Step 3 · 衣装なしでも4アングル試着・CAU準備を作成できます。")
+                                egui::RichText::new("Step 3 · 衣装なしでも4アングル試着と送信用のPrefabを作成できます。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
@@ -14949,14 +14914,14 @@ impl App {
                         let mut comparison_duplicate_requested: Option<String> = None;
                         let mut comparison_adopt_requested: Option<String> = None;
 
-                        // Item 188: persistent Unity (CAU) launch watch with elapsed time and safe recovery.
+                        // Item 188: persistent Unity launch watch with elapsed time and safe recovery.
                         if let Some(watch) = self.review_watch.clone() {
                             let elapsed = Instant::now().saturating_duration_since(watch.started_at);
                             let (state_label, tone) = match watch.state {
                                 ReviewWatchState::Launching => ("起動待ち / Package Resolver確認中", theme::Tone::Accent),
                                 ReviewWatchState::PackageResolverStalled => ("Package Resolver停止の疑い", theme::Tone::Warning),
                                 ReviewWatchState::Timeout => ("起動タイムアウト", theme::Tone::Danger),
-                                ReviewWatchState::Ready => ("CAU設定読み込み完了", theme::Tone::Success),
+                                ReviewWatchState::Ready => ("SDKへの受け渡し完了", theme::Tone::Success),
                                 ReviewWatchState::Exited => ("Unity起動未確認", theme::Tone::Warning),
                             };
                             theme::card_frame(false).show(ui, |ui| {
@@ -14964,7 +14929,7 @@ impl App {
                                     theme::badge(ui, tone, state_label);
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "Unity (CAU) 起動状況 · 経過 {}",
+                                            "Unity 起動状況 · 経過 {}",
                                             format_duration_jp(elapsed)
                                         ))
                                         .strong(),
@@ -14989,7 +14954,7 @@ impl App {
                                         review_watch_recheck_requested = true;
                                     }
                                     if ui.add_enabled(idle && !watch.selection_ids.is_empty(), egui::Button::new("安全に再試行"))
-                                        .on_hover_text("Unityを強制終了せず、既存のガードで開ける状態か再確認してからUnity (CAU)をもう一度起動します。")
+                                        .on_hover_text("Unityを強制終了せず、既存のガードで開ける状態か再確認してからUnityをもう一度起動します。")
                                         .on_disabled_hover_text("処理の完了後、または対象が選択されている場合に再試行できます。")
                                         .clicked()
                                     {
@@ -15009,18 +14974,18 @@ impl App {
                                 ui.horizontal_wrapped(|ui| {
                                     if self.cached_flags.upload_counts[3] > 0 {
                                         theme::badge(ui, theme::Tone::Success, "✓ VRChat反映済みあり");
-                                        ui.label("4アングル試着・アップロード準備 (CAU)・履歴を確認できます。");
+                                        ui.label("4アングル試着・送信準備・履歴を確認できます。");
                                     } else if self.cached_flags.upload_counts[2] > 0 {
-                                        theme::badge(ui, theme::Tone::Success, "✓ 試着 & アップロード準備完了");
-                                        ui.label("4アングル試着の確認とアップロード準備 (CAU) が完了しています。「Unity (CAU) を開く」からUnityでログインし、Uploadを押すだけでVRChatへ送信できます。");
+                                        theme::badge(ui, theme::Tone::Success, "✓ 試着 & 送信準備完了");
+                                        ui.label("4アングル試着の確認と送信準備が完了しています。「VRChat SDKで開く」でUnityを起動し、SDKの公式画面でログインして、ご本人が「Build & Publish」を押してください。");
                                     } else if self.cached_flags.tryon_rendered_count > 0 {
                                         theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                        ui.label("下の4アングル試着を確認し、問題なければ「着せ替えを確認」を押すとアップロード準備へ進みます。");
+                                        ui.label("下の4アングル試着を確認し、問題なければ「着せ替えを確認」を押すと送信準備へ進みます。");
                                     }
                                     if self.cached_flags.upload_counts[2] > 0 {
                                         if ui
-                                            .add_enabled(self.ready && idle, egui::Button::new("Unity (CAU) を開く"))
-                                            .on_hover_text("アップロード準備完了のアバターを確認・アップロードするため、Unity Editor を開きます。")
+                                            .add_enabled(self.ready && idle, egui::Button::new("VRChat SDKで開く"))
+                                            .on_hover_text("送信準備完了のアバターをUnityに配置し、VRChat SDKの画面を開きます。送信はしません。")
                                             .on_disabled_hover_text("同期または処理の完了後に実行できます。")
                                             .clicked()
                                         {
@@ -15029,7 +14994,7 @@ impl App {
                                     }
                                     if ui
                                         .add_enabled(self.ready && idle, egui::Button::new("送信結果を再照合"))
-                                        .on_hover_text("VRChat の送信結果と CAU の完了記録を、保存済みコーデへ再送なしで照合し直します。")
+                                        .on_hover_text("Unityで記録した送信結果を、保存済みコーデへ再送なしで照合し直します。")
                                         .on_disabled_hover_text("同期または処理の完了後に実行できます。")
                                         .clicked()
                                     {
@@ -15038,7 +15003,7 @@ impl App {
                                 });
                                 if self.cached_flags.upload_counts[2] > 0 {
                                     ui.label(
-                                        egui::RichText::new("VRChat SDKへ未ログインの場合: Unityで「VRChat SDK」→「Show Control Panel」を開き、「Authentication」でログインしてからSDK AutoFix/Builderを確認し、CAUのStart Uploadへ進んでください。")
+                                        egui::RichText::new("VRChat SDKへ未ログインの場合: Unityで「VRChat SDK」→「Show Control Panel」を開き、「Authentication」でログインしてからSDK AutoFix/Builderを確認し、ご本人が「Build & Publish」を押してください。")
                                             .small()
                                             .color(theme::MUTED_FOREGROUND),
                                     );
@@ -15389,7 +15354,7 @@ self.status_detail.clear();
                         } else {
                             let img_size = ((ui.available_width() - 56.0) / 4.0).clamp(112.0, 176.0);
                             for row in &rendered_rows {
-                                theme::card_frame(row["state"].as_str() == Some("cau_registered")).show(ui, |ui| {
+                                theme::card_frame(row["state"].as_str() == Some("upload_ready")).show(ui, |ui| {
                                     let card_title = upload_card_display_name(row, "試着アバター");
                                     ui.add(egui::Label::new(egui::RichText::new(&card_title).strong()).truncate())
                                         .on_hover_text(&card_title);
@@ -15485,14 +15450,14 @@ self.status_detail.clear();
                                         }
                                     }
 
-                                    if row["state"].as_str() == Some("cau_registered") {
+                                    if row["state"].as_str() == Some("upload_ready") {
                                         if let Some(id) = row["selection_id"].as_str() {
                                             let selected = self.review_selected_ids.iter().any(|x| x == id);
                                             ui.add_space(theme::SPACE_1);
                                             ui.horizontal_wrapped(|ui| {
                                                 let label = if selected { "送信対象から外す" } else { "送信対象に選択" };
                                                 if ui.add_enabled(idle, egui::Button::new(label))
-                                                    .on_hover_text("このコーデだけをVRChat送信対象としてUnity (CAU) へ渡す準備をします。")
+                                                    .on_hover_text("このコーデを、VRChat SDKで開く対象に選びます。")
                                                     .clicked()
                                                 {
                                                     review_selection_toggle = Some(id.to_owned());
@@ -15532,7 +15497,7 @@ self.status_detail.clear();
                                     ui.horizontal_wrapped(|ui| {
                                         if can_approve_visual {
                                             if ui.add_enabled(idle, theme::primary_button("着せ替えを確認"))
-                                                .on_hover_text("4アングル画像に問題がないことを確認し、CAU準備完了へ進めます。")
+                                                .on_hover_text("4アングル画像に問題がないことを確認し、送信準備完了へ進めます。")
                                                 .on_disabled_hover_text("他の処理が終わってから承認できます。")
                                                 .clicked()
                                             {
@@ -15543,7 +15508,7 @@ self.status_detail.clear();
                                         }
                                         if matches!(
                                             row["state"].as_str(),
-                                            Some("cau_registered" | "upload_confirmed_cau" | "upload_confirmed_manual")
+                                            Some("upload_ready" | "upload_confirmed")
                                         ) {
                                             if let Some(req) = found_req {
                                                 if ui.add_enabled(idle && has_catalog, egui::Button::new("同じアバターで次の服を着る"))
@@ -15568,7 +15533,7 @@ self.status_detail.clear();
                                         }
                                         if can_dismiss {
                                             if ui.add_enabled(idle, egui::Button::new("Upload対象から外す"))
-                                                .on_hover_text("生成済みアバターや履歴は残したままCAU対象から外します。")
+                                                .on_hover_text("生成済みアバターや履歴は残したまま送信対象から外します。")
                                                 .on_disabled_hover_text("他の処理が終わってから除外できます。")
                                                 .clicked()
                                             {
@@ -15685,7 +15650,7 @@ self.status_detail.clear();
                                             ui.horizontal_wrapped(|ui| {
                                                 if matches!(
                                                     row["state"].as_str(),
-                                                    Some("cau_registered" | "upload_confirmed_cau" | "upload_confirmed_manual")
+                                                    Some("upload_ready" | "upload_confirmed")
                                                 ) {
                                                     if let Some(req) = found_req {
                                                         if ui.add_enabled(idle && has_catalog, egui::Button::new("同じアバターで次の服を着る"))
@@ -15756,7 +15721,7 @@ self.status_detail.clear();
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(egui::RichText::new("比較スタジオ").strong());
                                     ui.label(
-                                        egui::RichText::new("「これを採用」で選んだ1案だけを外観OK→CAU準備へ進めます（比較しただけでは送信対象になりません）。")
+                                        egui::RichText::new("「これを採用」で選んだ1案だけを外観OK→送信準備へ進めます（比較しただけでは送信対象になりません）。")
                                             .small()
                                             .color(theme::MUTED_FOREGROUND),
                                     );
@@ -16085,7 +16050,7 @@ self.status_detail.clear();
                                 watch.last_log_mtime = None;
                             }
                             self.poll_review_watch(ctx);
-                            self.set_status_idle("Unity (CAU) の起動状況を再確認しました。");
+                            self.set_status_idle("Unityの起動状況を再確認しました。");
                         }
                         if review_watch_retry_requested {
                             if let Some(watch) = self.review_watch.clone() {
@@ -16104,7 +16069,7 @@ self.status_detail.clear();
                                                 current.state = ReviewWatchState::Launching;
                                                 current.detail = "Unity Editorの起動を再試行しています（既存プロセスは強制終了しません）。".into();
                                             }
-                                            self.set_status_running("Unity (CAU) を安全に再試行中…");
+                                            self.set_status_running("Unityを安全に再試行中…");
                                         }
                                         Err(e) => self.set_status_error(e),
                                     }
@@ -16317,7 +16282,7 @@ self.status_detail.clear();
                                                     match readiness {
                                                         ProposalReadiness::Actionable => {
                                                             if ui.add_enabled(idle && has_catalog, egui::Button::new("このコーデで試着する"))
-                                                                .on_hover_text("提案内容を保存して4アングル試着を作成します（Unity (CAU) は自動で開きません）。")
+                                                                .on_hover_text("提案内容を保存して4アングル試着を作成します（Unityは自動で開きません）。")
                                                                 .on_disabled_hover_text("同期または処理の完了後に実行できます。")
                                                                 .clicked()
                                                             {
@@ -16338,7 +16303,7 @@ self.status_detail.clear();
                                                                     .color(theme::WARNING_FG),
                                                             );
                                                             if ui.add_enabled(idle && has_catalog, egui::Button::new("対応を確認して試着"))
-                                                                .on_hover_text("未確認の対応を明示的に確認済みとして保存し、4アングル試着を作成します（Unity (CAU) は自動で開きません）。")
+                                                                .on_hover_text("未確認の対応を明示的に確認済みとして保存し、4アングル試着を作成します（Unityは自動で開きません）。")
                                                                 .on_disabled_hover_text("同期または処理の完了後に実行できます。")
                                                                 .clicked()
                                                             {
@@ -16640,14 +16605,14 @@ self.status_detail.clear();
                         if targets.len() > 1 {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "複数件 ({}件) を明示的に選択しています。UnityのCAUで開始する前に、対象件数を確認してください。",
+                                    "複数件 ({}件) を明示的に選択しています。VRChat SDKで1件ずつ送信します。対象件数を確認してください。",
                                     targets.len()
                                 ))
                                 .color(theme::WARNING_FG),
                             );
                         } else {
                             ui.label(
-                                egui::RichText::new("選択した1件だけをUnity (CAU) へ渡します。")
+                                egui::RichText::new("選択した1件だけをUnityに配置します。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
@@ -16721,16 +16686,16 @@ self.status_detail.clear();
                             ui.add_space(theme::SPACE_1);
                         }
                         ui.label(
-                            egui::RichText::new("Unityで4アングル画像・設定・公開範囲を確認し、CAUのStart Uploadはご本人が操作してください。")
+                            egui::RichText::new("Unityで4アングル画像・設定・公開範囲を確認し、VRChat SDKの「Build & Publish」はご本人が押してください。KaihenFactoryは送信しません。")
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
                         );
                         render_vrchat_sdk_login_steps(ui);
                         ui.add_space(theme::SPACE_2);
                         let label = if targets.len() == 1 {
-                            "この1件を確認してUnity (CAU) を開く".to_owned()
+                            "この1件を確認してVRChat SDKで開く".to_owned()
                         } else {
-                            format!("この{}件を確認してUnity (CAU) を開く", targets.len())
+                            format!("この{}件を確認してVRChat SDKで開く", targets.len())
                         };
                         if ui
                             .add_enabled(can_launch, theme::primary_button(&label))
@@ -16787,10 +16752,10 @@ self.status_detail.clear();
                         Ok(()) => {
                             self.review_confirm_open = false;
                             let msg = if ids.len() == 1 {
-                                "選択した1件を確認してUnity (CAU) を起動中…".to_owned()
+                                "選択した1件を確認してUnityを起動中…".to_owned()
                             } else {
                                 format!(
-                                    "選択した{}件を確認してUnity (CAU) を起動中…",
+                                    "選択した{}件を確認してUnityを起動中…",
                                     ids.len()
                                 )
                             };
@@ -17215,8 +17180,8 @@ mod tests {
         catalog.uploads = vec![
             json!({"state": "pending"}),
             json!({"state": "stopped"}),
-            json!({"state": "cau_registered"}),
-            json!({"state": "upload_confirmed_cau"}),
+            json!({"state": "upload_ready"}),
+            json!({"state": "upload_confirmed"}),
         ];
         catalog.issues = vec![
             json!({"state": "open"}),
@@ -17225,7 +17190,7 @@ mod tests {
         catalog.overview = vec![
             json!({"metric": "upload_group", "category": "pending", "count": 1}),
             json!({"metric": "upload_group", "category": "attention", "count": 1}),
-            json!({"metric": "upload_group", "category": "cau_registered", "count": 1}),
+            json!({"metric": "upload_group", "category": "upload_ready", "count": 1}),
             json!({"metric": "upload_group", "category": "confirmed", "count": 1}),
             json!({"metric": "issue_state", "category": "open", "count": 1}),
             json!({"metric": "issue_kind", "category": "warning", "count": 0}),
@@ -17410,7 +17375,7 @@ mod tests {
             "state": "upload_review_required",
             "display_status_label": "外観要確認"
         })));
-        assert!(!is_blocking_action_required_upload(&json!({"state": "cau_registered"})));
+        assert!(!is_blocking_action_required_upload(&json!({"state": "upload_ready"})));
         assert!(!is_blocking_action_required_upload(&json!({"state": "pending"})));
         assert!(!is_blocking_action_required_upload(&json!({"state": "cancelled"})));
         assert!(!is_blocking_action_required_upload(&json!({"state": "dismissed"})));
@@ -17457,7 +17422,7 @@ mod tests {
             "fit_mode": "native"
         });
 
-        app.restore_selection_for_reedit(&old_req, Some("cau_registered")).unwrap();
+        app.restore_selection_for_reedit(&old_req, Some("upload_ready")).unwrap();
         assert_eq!(app.superseding_selection_id, None);
 
         app.restore_selection_for_reedit(&old_req, Some("compatibility_unconfirmed")).unwrap();
@@ -17613,48 +17578,6 @@ KaihenFactory 0.1.0 | task: check-setup
             !formatted.contains("KAIHEN_PROGRESS:"),
             "progress lines must stay in the live task status, not the final summary: {formatted}"
         );
-    }
-
-    #[test]
-    fn format_check_setup_output_surfaces_cau_playmode_settings() {
-        let raw_warn = r#"{
-  "unity_editor": "C:/Unity/Editor/Unity.exe",
-  "platform_support": {"windows": true, "quest": false, "ios": false},
-  "vpm_missing": [],
-  "vpm_ok": true,
-  "mochifitter_core_installed": true,
-  "cau_playmode_settings": {
-    "editor_settings_found": true,
-    "enter_play_mode_options_enabled": 0,
-    "enter_play_mode_options": 0,
-    "reload_domain_disabled": false,
-    "repaired": false,
-    "ok": false
-  },
-  "ok": true
-}"#;
-        let formatted_warn = format_check_setup_output(raw_warn);
-        assert!(formatted_warn.contains("Reload Domainが有効"));
-        assert!(formatted_warn.contains("再同期"));
-
-        let raw_ok = r#"{
-  "unity_editor": "C:/Unity/Editor/Unity.exe",
-  "platform_support": {"windows": true, "quest": false, "ios": false},
-  "vpm_missing": [],
-  "vpm_ok": true,
-  "mochifitter_core_installed": true,
-  "cau_playmode_settings": {
-    "editor_settings_found": true,
-    "enter_play_mode_options_enabled": 1,
-    "enter_play_mode_options": 3,
-    "reload_domain_disabled": true,
-    "repaired": false,
-    "ok": true
-  },
-  "ok": true
-}"#;
-        let formatted_ok = format_check_setup_output(raw_ok);
-        assert!(formatted_ok.contains("アップロード設定 (Reload Domain無効): OK"));
     }
 
     #[test]
@@ -18063,7 +17986,7 @@ KaihenFactory 0.1.0 | task: check-setup
         catalog.uploads = vec![
             json!({
                 "selection_id": "11111111-1111-4111-8111-111111111111",
-                "state": "cau_registered",
+                "state": "upload_ready",
                 "has_complete_previews": true,
                 "preview_status": "rendered",
                 "can_approve_visual": false,
@@ -18138,7 +18061,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let flags = compute_cached_flags(&catalog, tmp.path(), tmp.path(), &json!({}), true);
         assert_eq!(flags.tryon_rendered_count, 2);
         assert_eq!(flags.upload_counts[1], 3); // 2 action_required + 1 rendered visual review
-        assert_eq!(flags.upload_counts[2], 1); // 1 cau_registered
+        assert_eq!(flags.upload_counts[2], 1); // 1 upload_ready
 
         // Legacy guidance copy is aligned to actual button labels.
         let legacy_msg = format_upload_guidance(&catalog.uploads[2], true).unwrap();
@@ -18473,12 +18396,9 @@ KaihenFactory 0.1.0 | task: check-setup
         let unity = tempfile::tempdir().unwrap();
         let root = unity.path();
         let sel_id = "11111111-1111-4111-8111-111111111111";
-        let setting = format!("Assets/Uploader/KaihenFactory/{sel_id}.asset");
         let prefab_meta = format!("Assets/KaihenFactory/Prefabs/{sel_id}.prefab.meta");
         let files = [
             prefab_meta.clone(),
-            setting.clone(),
-            format!("{setting}.meta"),
             "Assets/Shared/Tex.png".to_owned(),
             "Packages/manifest.json".to_owned(),
             "Packages/packages-lock.json".to_owned(),
@@ -18508,7 +18428,6 @@ KaihenFactory 0.1.0 | task: check-setup
                 "event_id": "upload-1",
                 "event_type": "upload",
                 "selection_id": sel_id,
-                "upload_setting_id": setting,
                 "upload_result": "success",
                 "platform": "windows",
                 "blueprint_id": "avtr_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -18638,7 +18557,7 @@ KaihenFactory 0.1.0 | task: check-setup
                 "selection_id": "11111111-1111-4111-8111-111111111111",
                 "display_name": "Aster / Dress A (WINDOWS)",
                 "avatar_name": "Aster",
-                "state": "upload_confirmed_cau",
+                "state": "upload_confirmed",
                 "platform": "windows",
                 "has_complete_previews": true,
                 "preview_status": "rendered",
@@ -18650,7 +18569,7 @@ KaihenFactory 0.1.0 | task: check-setup
                 "selection_id": "33333333-3333-4333-8333-333333333333",
                 "display_name": "Aster / Dress B (WINDOWS)",
                 "avatar_name": "Aster",
-                "state": "cau_registered",
+                "state": "upload_ready",
                 "platform": "windows",
                 "has_complete_previews": true,
                 "preview_status": "rendered",
@@ -18719,7 +18638,7 @@ KaihenFactory 0.1.0 | task: check-setup
             ]
         );
 
-        // Verify Gallery tab renders explicit "Unity (CAU) を開く" button when CAU-ready uploads exist.
+        // Verify Gallery tab renders explicit "VRChat SDKで開く" button when upload-ready avatars exist.
         let root = tempfile::tempdir().unwrap();
         let ws_parent = root.path().join("ws");
         let proj = ws_parent.join("KaihenFactory/default");
@@ -18743,7 +18662,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.catalog.uploads = vec![json!({
             "selection_id": "11111111-1111-4111-8111-111111111111",
             "avatar_name": "Ready Avatar",
-            "state": "cau_registered",
+            "state": "upload_ready",
             "has_complete_previews": true,
             "preview_status": "rendered"
         })];
@@ -18761,13 +18680,13 @@ KaihenFactory 0.1.0 | task: check-setup
         );
         let update = output.platform_output.accesskit_update.expect("accesskit update");
         assert!(
-            update.nodes.iter().any(|(_, node)| node.label() == Some("Unity (CAU) を開く")),
-            "Gallery milestone banner must show explicit Unity (CAU) を開く button when CAU-ready avatars exist"
+            update.nodes.iter().any(|(_, node)| node.label() == Some("VRChat SDKで開く")),
+            "Gallery milestone banner must show explicit VRChat SDKで開く button when upload-ready avatars exist"
         );
 
         // Verify open-review task completion surfaces KAIHEN_REVIEW_NOTICE and restores ready state.
         let mut log = tempfile::NamedTempFile::new_in(root.path().join("logs")).unwrap();
-        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。").unwrap();
+        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。").unwrap();
         log.as_file_mut().flush().unwrap();
         #[cfg(target_os = "windows")]
         let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
@@ -18788,7 +18707,7 @@ KaihenFactory 0.1.0 | task: check-setup
         }
         assert!(app.child.is_none());
         assert!(app.ready);
-        assert_eq!(app.status, "確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。");
+        assert_eq!(app.status, "確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。");
     }
 
     #[test]
@@ -18799,11 +18718,10 @@ KaihenFactory 0.1.0 | task: check-setup
         let upload_row = |id: &str, name: &str, guid: &str| {
             json!({
                 "selection_id": id,
-                "state": "cau_registered",
+                "state": "upload_ready",
                 "platform": "windows",
                 "avatar_name": name,
                 "visibility": "private",
-                "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{id}.asset"),
                 "output_prefab_guid": guid,
                 "has_complete_previews": true,
                 "preview_status": "rendered",
@@ -18869,8 +18787,8 @@ KaihenFactory 0.1.0 | task: check-setup
         let mut stale = build_catalog();
         stale.uploads[1]["state"] = json!("dismissed");
         assert!(build_review_confirmation(&stale, std::slice::from_ref(&old1)).is_err());
-        stale.uploads[1]["state"] = json!("cau_registered");
-        stale.uploads[1]["upload_setting_id"] = json!("Assets/Uploader/KaihenFactory/wrong.asset");
+        stale.uploads[1]["state"] = json!("upload_ready");
+        stale.uploads[1]["output_prefab_guid"] = json!("");
         assert!(build_review_confirmation(&stale, std::slice::from_ref(&old1)).is_err());
 
         // Confirmation modal shows preview image slot, rule-based name (not UUID primary),
@@ -18934,7 +18852,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(texts.iter().any(|l| l == "Avatar New / Dress A (WINDOWS)"), "{texts:?}");
         assert!(texts.iter().any(|l| l == "公開範囲: 非公開 (private)"), "{texts:?}");
         assert!(texts.iter().any(|l| l == "画像なし"), "preview image slot must be shown");
-        assert!(texts.iter().any(|l| l == "この1件を確認してUnity (CAU) を開く"));
+        assert!(texts.iter().any(|l| l == "この1件を確認してVRChat SDKで開く"));
         assert!(!texts.iter().any(|l| l.contains(&new_id)));
 
         app.review_selected_ids = vec![new_id.clone(), old1.clone()];
@@ -18942,7 +18860,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let texts = visible_texts(&output);
         assert!(texts.iter().any(|l| l == "送信対象: 2件"), "{texts:?}");
         assert!(texts.iter().any(|l| l.contains("複数件 (2件) を明示的に選択しています")), "{texts:?}");
-        assert!(texts.iter().any(|l| l == "この2件を確認してUnity (CAU) を開く"));
+        assert!(texts.iter().any(|l| l == "この2件を確認してVRChat SDKで開く"));
         assert!(!texts.iter().any(|l| l.contains("Avatar Old2")));
 
         app.review_selected_ids.clear();
@@ -18950,7 +18868,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let texts = visible_texts(&output);
         assert!(texts.iter().any(|l| l == "送信対象を確認できません"), "{texts:?}");
         assert!(texts.iter().any(|l| l.contains("送信対象が選択されていません")), "{texts:?}");
-        assert!(!texts.iter().any(|l| l.contains("確認してUnity (CAU) を開く")));
+        assert!(!texts.iter().any(|l| l.contains("確認してVRChat SDKで開く")));
     }
 
     #[test]
@@ -20115,13 +20033,12 @@ KaihenFactory 0.1.0 | task: check-setup
         let mut diag = SetupDiagnostics::default();
         update_setup_diagnostics_from_output(
             &mut diag,
-            r#"{"unity_editor":"C:/Unity.exe","platform_support":{"windows":true,"quest":true,"ios":false},"vrc_get_available":true,"unity_hub_available":true,"unity_license_likely_active":true,"booth_manager_available":true,"workspace_initialized":true,"vpm_ok":true,"cau_playmode_settings":{"reload_domain_disabled":true},"mochifitter_core_installed":false,"unipeek":{"available":false}}"#,
+            r#"{"unity_editor":"C:/Unity.exe","platform_support":{"windows":true,"quest":true,"ios":false},"vrc_get_available":true,"unity_hub_available":true,"unity_license_likely_active":true,"booth_manager_available":true,"workspace_initialized":true,"vpm_ok":true,"mochifitter_core_installed":false,"unipeek":{"available":false}}"#,
         );
         assert!(diag.unity_editor_found);
         assert!(diag.quest_support);
         assert!(diag.vrc_get_available);
         assert_eq!(diag.vpm_ok, Some(true));
-        assert_eq!(diag.cau_playmode_ok, Some(true));
 
         let cat = Catalog::default();
         assert!(!catalog_has_public_warning(&cat));
@@ -21141,7 +21058,7 @@ KaihenFactory 0.1.0 | task: check-setup
     }
 
     #[test]
-    fn item208_proposal_readiness_and_tryon_boundaries_start_create_avatar_without_cau_auto() {
+    fn item208_proposal_readiness_and_tryon_boundaries_start_create_avatar_without_auto_review() {
         let actionable = ux_batch_proposal_payload("11111111-1111-4111-8111-111111111111", "confirmed", true, true, false, false, "native");
         assert_eq!(proposal_readiness(&actionable), ProposalReadiness::Actionable);
         let prepared = ux_batch_proposal_payload("22222222-2222-4222-8222-222222222222", "convertible", true, false, true, true, "mochifitter");
@@ -21159,8 +21076,8 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(plan.args, create_avatar_task_args(Some(plan.selection_id.as_str())));
         assert!(!plan.args.iter().any(|a| a == "--review" || a == "--unity-only"));
         assert_eq!(plan.center_tab, "gallery");
-        assert!(!plan.opens_unity_review, "try-on start must not auto-open Unity review/CAU");
-        assert!(!plan.registers_cau_selection, "try-on start must not auto-register CAU selection");
+        assert!(!plan.opens_unity_review, "try-on start must not auto-open Unity review");
+        assert!(!plan.registers_upload_selection, "try-on start must not auto-register an upload selection");
         assert!(app.child.is_none(), "planning helper must not spawn a task");
         assert!(app.review_selected_ids.is_empty());
         let req_path = Path::new(&app.project_root())
@@ -21187,7 +21104,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let root = tempfile::tempdir().unwrap();
         let mut app = ux_batch_proposal_app(root.path());
         let plan = app.plan_proposal_tryon(&prepared, false).unwrap();
-        assert!(!plan.opens_unity_review && !plan.registers_cau_selection);
+        assert!(!plan.opens_unity_review && !plan.registers_upload_selection);
         let req_path = Path::new(&app.project_root())
             .join(".kaihenfactory/requests")
             .join(format!("{}.json", plan.selection_id));
@@ -21209,7 +21126,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(app.items.len(), 0, "failed unproven click must not load the draft");
         assert_eq!(fs::read_dir(Path::new(&app.project_root()).join(".kaihenfactory/requests")).unwrap().count(), before);
         let plan = app.plan_proposal_tryon(&unproven, true).unwrap();
-        assert!(!plan.opens_unity_review && !plan.registers_cau_selection);
+        assert!(!plan.opens_unity_review && !plan.registers_upload_selection);
         let req_path = Path::new(&app.project_root())
             .join(".kaihenfactory/requests")
             .join(format!("{}.json", plan.selection_id));
@@ -21346,7 +21263,7 @@ KaihenFactory 0.1.0 | task: check-setup
             "can_approve_visual": true,
             "can_dismiss": true,
             "can_cancel": false,
-            "action_hint": "問題なければ「外観OK」でCAU準備完了へ進めます。",
+            "action_hint": "問題なければ「外観OK」で送信準備完了へ進めます。",
             "action_guidance_code": "review_ready_approve"
         })
     }
@@ -22005,10 +21922,10 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(labels.iter().any(|l| l.contains("Authentication")), "missing SDK auth step: {labels:?}");
         assert!(labels.iter().any(|l| l == "着せ替えを確認"), "missing visual approval CTA: {labels:?}");
 
-        // CAU-ready compact banner also explains SDK login steps without opening Unity.
+        // Upload-ready compact banner also explains SDK login steps without opening Unity.
         app.catalog.uploads = vec![json!({
             "selection_id": "11111111-2222-4333-8444-555555555555",
-            "state": "cau_registered",
+            "state": "upload_ready",
             "has_complete_previews": true,
             "preview_status": "rendered",
             "can_approve_visual": false
@@ -22018,7 +21935,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let labels = ux_tree_labels(&update);
         assert!(
             labels.iter().any(|l| l.contains("VRChat SDKへ未ログインの場合") && l.contains("Show Control Panel") && l.contains("Authentication")),
-            "missing CAU-ready SDK login banner: {labels:?}"
+            "missing upload-ready SDK login banner: {labels:?}"
         );
     }
 
@@ -22064,11 +21981,11 @@ KaihenFactory 0.1.0 | task: check-setup
         let (state, detail) = detect_review_watch_state(
             Duration::from_secs(12),
             Duration::from_secs(12),
-            "KaihenFactory: Loaded 1 selected cau_registered setting(s)\n",
+            "KaihenFactory: Loaded 1 selected upload_ready avatar(s)\n",
             true,
         );
         assert_eq!(state, ReviewWatchState::Ready);
-        assert!(detail.contains("CAU"), "detail: {detail}");
+        assert!(detail.contains("Build & Publish"), "detail: {detail}");
 
         let (state, detail) = detect_review_watch_state(
             Duration::from_secs(11),
@@ -22103,7 +22020,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l == "Package Resolver停止の疑い"), "missing stalled badge: {labels:?}");
-        assert!(labels.iter().any(|l| l.contains("Unity (CAU) 起動状況") && l.contains("経過")), "missing elapsed status: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("Unity 起動状況") && l.contains("経過")), "missing elapsed status: {labels:?}");
         assert!(labels.iter().any(|l| l.contains("強制終了しません")), "missing no-kill note: {labels:?}");
         assert!(labels.iter().any(|l| l == "状態を再確認"), "missing recheck button: {labels:?}");
         let retry_id = ux_find_clickable(&update, "安全に再試行");
@@ -22125,7 +22042,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         let recheck_id = ux_find_clickable(&update, "状態を再確認");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, recheck_id, None);
-        assert_eq!(app.status, "Unity (CAU) の起動状況を再確認しました。");
+        assert_eq!(app.status, "Unityの起動状況を再確認しました。");
         assert_eq!(app.captured_tasks.len(), 1, "recheck must not spawn any task");
 
         // Completing open-review with launch notice starts the watch with the requested ids.
@@ -22137,7 +22054,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let mut app2 = ux_ready_gallery_app(root2.path(), ctx2.clone());
         app2.review_watch_frozen = true;
         let mut log = tempfile::NamedTempFile::new_in(root2.path().join("logs")).unwrap();
-        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。").unwrap();
+        writeln!(log, "KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。").unwrap();
         log.as_file_mut().flush().unwrap();
         #[cfg(target_os = "windows")]
         let child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
@@ -22230,7 +22147,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app
     }
 
-    fn ux_assert_no_cau_submission_artifacts(project_root: &Path) {
+    fn ux_assert_no_submission_artifacts(project_root: &Path) {
         for dir in [
             project_root.to_path_buf(),
             project_root.join("Library/KaihenFactory"),
@@ -22242,12 +22159,8 @@ KaihenFactory 0.1.0 | task: check-setup
             );
         }
         assert!(
-            !project_root.join("Assets/Uploader").exists(),
-            "comparison/tray actions must not create CAU upload targets"
-        );
-        assert!(
-            !project_root.join("Assets/Uploader/KaihenFactory").exists(),
-            "comparison/tray actions must not create Assets/Uploader/KaihenFactory"
+            !project_root.join("Assets/KaihenFactory/Review").exists(),
+            "comparison/tray actions must not create the SDK upload Scene"
         );
     }
 
@@ -22365,7 +22278,7 @@ KaihenFactory 0.1.0 | task: check-setup
                 "tray entry {idx} must keep its own selection_id"
             );
         }
-        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+        ux_assert_no_submission_artifacts(Path::new(&app.project_root()));
 
         // Simulate results: entry 2 failed (stopped + Japanese issue cause), others succeeded.
         let failed_id = batch_ids[1].clone();
@@ -22398,8 +22311,8 @@ KaihenFactory 0.1.0 | task: check-setup
                 "selection_id": batch_ids[2],
                 "avatar_name": "Look 3",
                 "display_name": "Look 3",
-                "state": "cau_registered",
-                "display_status_label": "CAU準備完了",
+                "state": "upload_ready",
+                "display_status_label": "送信準備完了",
                 "can_approve_visual": false,
                 "has_complete_previews": true,
                 "preview_status": "rendered",
@@ -22453,7 +22366,7 @@ KaihenFactory 0.1.0 | task: check-setup
         );
         assert_eq!(
             app.tray_entry_view(&app.tryon_tray[2]).status_label,
-            "CAU準備完了"
+            "送信準備完了"
         );
 
         let retry_id = ux_find_clickable(&update, "この案だけ再試行");
@@ -22482,7 +22395,7 @@ KaihenFactory 0.1.0 | task: check-setup
             app.tryon_tray[2].selection_id.as_deref(),
             Some(batch_ids[2].as_str())
         );
-        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+        ux_assert_no_submission_artifacts(Path::new(&app.project_root()));
     }
 
     fn ux_item210_request(
@@ -22588,8 +22501,8 @@ KaihenFactory 0.1.0 | task: check-setup
                 "selection_id": id2,
                 "avatar_name": "Look Two",
                 "display_name": "Look Two",
-                "state": "cau_registered",
-                "display_status_label": "CAU準備完了",
+                "state": "upload_ready",
+                "display_status_label": "送信準備完了",
                 "can_approve_visual": false,
                 "has_complete_previews": true,
                 "preview_status": "rendered",
@@ -22750,7 +22663,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(app.active_proposal_id.as_deref(), Some(new_id.as_str()));
         assert_eq!(app.overrides_draft.len(), 1);
         assert_eq!(app.platforms, [true, true, false]);
-        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+        ux_assert_no_submission_artifacts(Path::new(&app.project_root()));
 
         // Adopt exactly one candidate -> one approve-avatar-visual task and exclusive target.
         let update = ux_accesskit_run(&mut app, Vec::new());
@@ -22777,7 +22690,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l == "採用中"));
-        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+        ux_assert_no_submission_artifacts(Path::new(&app.project_root()));
 
         // Fewer than two rendered candidates hides the studio; normal 4-angle UI stays.
         app.catalog.uploads.truncate(1);
@@ -23004,7 +22917,7 @@ KaihenFactory 0.1.0 | task: check-setup
             (project.join(format!(".kaihenfactory/previews/{sid}/expression_1.png")), b"expr-sentinel".to_vec()),
             (project.join(format!(".kaihenfactory/previews/{sid}/face.png")), b"face-sentinel".to_vec()),
             (project.join("Assets/KaihenFactory/Generated/output.prefab"), b"prefab-sentinel".to_vec()),
-            (project.join(format!("Assets/Uploader/KaihenFactory/{sid}.asset")), b"cau-sentinel".to_vec()),
+            (project.join("Assets/KaihenFactory/Review/KaihenFactory-Upload.unity"), b"scene-sentinel".to_vec()),
             (project.join(".kaihenfactory/events/events.ndjson"), b"history-sentinel".to_vec()),
         ];
         for (path, bytes) in &protected_files {
@@ -23126,7 +23039,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(labels.iter().any(|l| l == "選択中の表情: Wink"), "selected preview text must follow switch: {labels:?}");
         let adopt_id = ux_find_clickable(&update, "この表情を既定にする");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, adopt_id, None);
-        assert!(app.captured_tasks.is_empty(), "choosing default expression must not launch Unity/CAU/history tasks");
+        assert!(app.captured_tasks.is_empty(), "choosing default expression must not launch Unity or history tasks");
         let saved: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
         assert_eq!(saved["default_expression_preset_id"], "mode_wink");
         assert_eq!(saved["default_expression_display_name"], "Wink");
@@ -23139,7 +23052,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(app.catalog.requests[0]["default_expression_preset_id"], "mode_wink");
         assert_eq!(fs::read(&result_path).unwrap(), b"result-sentinel");
         assert_eq!(fs::read(&history_path).unwrap(), b"history-sentinel");
-        ux_assert_no_cau_submission_artifacts(Path::new(&app.project_root()));
+        ux_assert_no_submission_artifacts(Path::new(&app.project_root()));
 
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
@@ -23285,7 +23198,7 @@ KaihenFactory 0.1.0 | task: check-setup
         );
         for absent in [
             "試着ギャラリー 0",
-            "CAU準備完了 0",
+            "送信準備完了 0",
             "要確認 0",
             "環境・詳細 ▾",
             "Vaultを開く",
@@ -23533,10 +23446,9 @@ KaihenFactory 0.1.0 | task: check-setup
 
         // Official upload framing keeps Item 201 explicit confirmation modal before opening review.
         let mut ready_row = item212_expression_row(sid);
-        ready_row["state"] = json!("cau_registered");
-        ready_row["display_status_label"] = json!("CAU準備完了");
+        ready_row["state"] = json!("upload_ready");
+        ready_row["display_status_label"] = json!("送信準備完了");
         ready_row["can_approve_visual"] = json!(false);
-        ready_row["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
         ready_row["output_prefab_guid"] = json!("c".repeat(32));
         app.catalog.uploads = vec![ready_row];
         app.refresh_cached_flags();
@@ -23544,12 +23456,12 @@ KaihenFactory 0.1.0 | task: check-setup
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l == "送信は取り消せません。新規は非公開で保存されます。"));
         assert!(labels.iter().any(|l| l == "送信結果を再照合"));
-        let send_id = ux_find_clickable(&update, "VRChatに送る");
+        let send_id = ux_find_clickable(&update, "VRChat SDKで開く");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open);
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let confirm_id = ux_find_clickable(&update, "この1件を確認してUnity (CAU) を開く");
+        let confirm_id = ux_find_clickable(&update, "この1件を確認してVRChat SDKで開く");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, confirm_id, None);
         assert_eq!(app.captured_tasks.last().unwrap().0, "open-review");
         assert_eq!(
@@ -24201,15 +24113,14 @@ KaihenFactory 0.1.0 | task: check-setup
         let req_path = project_root.join(".kaihenfactory/requests").join(format!("{sid}.json"));
         let res_path = project_root.join(".kaihenfactory/results").join(format!("{sid}.json"));
         fs::write(&req_path, serde_json::to_string_pretty(&req).unwrap()).unwrap();
-        fs::write(&res_path, serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed_cau"})).unwrap()).unwrap();
+        fs::write(&res_path, serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed"})).unwrap()).unwrap();
         let req_bytes = fs::read(&req_path).unwrap();
         let res_bytes = fs::read(&res_path).unwrap();
         app.catalog.requests = vec![req.clone()];
         let mut row = item212_expression_row(sid);
-        row["state"] = json!("cau_registered");
-        row["display_status_label"] = json!("CAU準備完了");
+        row["state"] = json!("upload_ready");
+        row["display_status_label"] = json!("送信準備完了");
         row["can_approve_visual"] = json!(false);
-        row["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
         row["output_prefab_guid"] = json!("c".repeat(32));
         app.catalog.uploads = vec![row];
         app.refresh_cached_flags();
@@ -24243,9 +24154,9 @@ KaihenFactory 0.1.0 | task: check-setup
         for expected in [
             "送信は取り消せません",
             "送信は取り消せません。新規は非公開で保存されます。",
-            "VRChatに送る",
+            "VRChat SDKで開く",
             "送信結果を再照合",
-            "Unity (CAU) の起動と送信は公式画面でご本人が操作します。送信後は「送信結果を再照合」を押すと、再送せずに結果を確認して次へ進めます。",
+            "Unityで開くところまでがKaihenFactoryです。送信はVRChat SDKの公式画面でご本人が「Build & Publish」を押します。送信後はUnityで記録してから「送信結果を再照合」を押してください。",
         ] {
             assert!(labels.iter().any(|l| l.contains(expected)), "irreversible boundary missing {expected:?}: {labels:?}");
         }
@@ -24258,7 +24169,7 @@ KaihenFactory 0.1.0 | task: check-setup
             app.captured_tasks
         );
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let send_id = ux_find_clickable(&update, "VRChatに送る");
+        let send_id = ux_find_clickable(&update, "VRChat SDKで開く");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, send_id, None);
         assert!(app.review_confirm_open, "irreversible publish must open Item 201 confirm modal first");
         assert_eq!(app.review_selected_ids, vec![sid.to_owned()]);
@@ -24266,7 +24177,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         // Physical verify boundary: never auto-claims verified; logs confirmation and prepares next draft.
         let mut confirmed_row = item212_expression_row(sid);
-        confirmed_row["state"] = json!("upload_confirmed_cau");
+        confirmed_row["state"] = json!("upload_confirmed");
         confirmed_row["display_status_label"] = json!("アップロード済み");
         confirmed_row["can_approve_visual"] = json!(false);
         app.catalog.uploads = vec![confirmed_row];
@@ -24281,7 +24192,7 @@ KaihenFactory 0.1.0 | task: check-setup
         );
         assert!(labels.iter().any(|l| l == "同じ素体で次の服を着る"));
         assert!(!labels.iter().any(|l| l == "✓ 着用確認を記録済み"));
-        assert_eq!(app.catalog.uploads[0]["state"], "upload_confirmed_cau", "must not auto-claim verified");
+        assert_eq!(app.catalog.uploads[0]["state"], "upload_confirmed", "must not auto-claim verified");
         let wear_id = ux_find_clickable(&update, "VRChatで実際に着用できたら記録");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, wear_id, None);
         assert!(
@@ -24327,7 +24238,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(event_count, 1, "repeated wear confirmation must not duplicate events");
 
         // Fail closed when the result is not an upload-confirmed state.
-        fs::write(&res_path, serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "cau_registered"})).unwrap()).unwrap();
+        fs::write(&res_path, serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_ready"})).unwrap()).unwrap();
         assert!(kaihen_runtime::actions::record_wear_confirmation(&project_root, sid).is_err());
         let event_count = fs::read_dir(&events_dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count();
         assert_eq!(event_count, 1, "failed wear confirmation must not add events");
@@ -24587,15 +24498,14 @@ KaihenFactory 0.1.0 | task: check-setup
         .unwrap();
         fs::write(
             project_root.join(".kaihenfactory/results").join(format!("{sid}.json")),
-            serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed_cau"})).unwrap(),
+            serde_json::to_string_pretty(&json!({"selection_id": sid, "state": "upload_confirmed"})).unwrap(),
         )
         .unwrap();
         app_b.catalog.requests = vec![request];
         let mut row_b = item212_expression_row(sid);
-        row_b["state"] = json!("cau_registered");
-        row_b["display_status_label"] = json!("CAU準備完了");
+        row_b["state"] = json!("upload_ready");
+        row_b["display_status_label"] = json!("送信準備完了");
         row_b["can_approve_visual"] = json!(false);
-        row_b["upload_setting_id"] = json!(format!("Assets/Uploader/KaihenFactory/{sid}.asset"));
         row_b["output_prefab_guid"] = json!("c".repeat(32));
         app_b.catalog.uploads = vec![row_b];
         app_b.refresh_cached_flags();
@@ -24613,7 +24523,7 @@ KaihenFactory 0.1.0 | task: check-setup
             &["Unity・依存ツールの自動修復と再診断を実行中..."],
         );
         let update_b = ux_accesskit_run(&mut app_b, Vec::new());
-        let send_id = ux_find_clickable(&update_b, "VRChatに送る");
+        let send_id = ux_find_clickable(&update_b, "VRChat SDKで開く");
         let ms_publish = ux_ack_measure_action(
             &mut app_b,
             send_id,
@@ -24629,7 +24539,7 @@ KaihenFactory 0.1.0 | task: check-setup
         );
 
         let mut confirmed_row = item212_expression_row(sid);
-        confirmed_row["state"] = json!("upload_confirmed_cau");
+        confirmed_row["state"] = json!("upload_confirmed");
         confirmed_row["display_status_label"] = json!("アップロード済み");
         confirmed_row["can_approve_visual"] = json!(false);
         app_b.catalog.uploads = vec![confirmed_row];
@@ -24755,7 +24665,7 @@ KaihenFactory 0.1.0 | task: check-setup
         );
 
         for code in [
-            "cau_registered",
+            "upload_ready",
             "upload_confirmed",
             "review_ready_approve",
             "review_historical_unity",
@@ -24766,7 +24676,6 @@ KaihenFactory 0.1.0 | task: check-setup
             "stopped_resume_saved",
             "dismissed",
             "stopped_prefab_missing",
-            "stopped_cau_missing",
             "stopped_historical_changed",
             "stopped_visual_qa_review",
             "stopped_visual_unverified",
@@ -24783,11 +24692,11 @@ KaihenFactory 0.1.0 | task: check-setup
         // Old brittle text is replaced cleanly from the structured code.
         let row = json!({
             "action_guidance_code": "review_ready_approve",
-            "action_hint": "問題なければ「外観OK」でCAU準備完了へ進めます。",
+            "action_hint": "問題なければ「外観OK」で送信準備完了へ進めます。",
         });
         let text = format_upload_guidance(&row, false).unwrap();
         assert!(text.contains("着せ替えを確認"), "{text}");
-        assert!(!text.contains("「外観OK」でCAU準備完了へ進めます。"), "{text}");
+        assert!(!text.contains("「外観OK」で送信準備完了へ進めます。"), "{text}");
 
         let row = json!({
             "action_guidance_code": "review_incomplete_reedit",
