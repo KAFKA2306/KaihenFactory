@@ -1272,7 +1272,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     rs_snap = json.loads(dump_proc.stdout)
 
                     self.assertEqual(set(rs_snap.keys()), set(py_snap.keys()))
-                    self.assertEqual(len(rs_snap), 20)
+                    self.assertEqual(len(rs_snap), 30)
                     for tbl in sorted(py_snap):
                         self.assertEqual(rs_snap[tbl]["table_type"], py_snap[tbl]["table_type"], f"{tbl} table_type")
                         self.assertEqual(rs_snap[tbl]["columns"], py_snap[tbl]["columns"], f"{tbl} schema")
