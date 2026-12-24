@@ -197,7 +197,11 @@ class LifecycleHygieneTests(unittest.TestCase):
         for path in files:
             path.write_text("owned", encoding="utf-8")
         meta = unity / "Assets" / "__KaihenInspect__.meta"
-        meta.write_text("owned-root-meta", encoding="utf-8")
+        meta.write_text(
+            "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n"
+            "folderAsset: yes\nDefaultImporter:\n  externalObjects: {}\n",
+            encoding="utf-8",
+        )
         marker = scratch / unitypackage.INSPECT_MARKER_NAME
         marker.write_text(
             json.dumps(
@@ -239,16 +243,23 @@ class LifecycleHygieneTests(unittest.TestCase):
             for path in files:
                 self.assertFalse(path.exists())
 
-            # Existing unmarked temporary assets are never deleted.
+            # Existing unmarked root assets are preserved during inspection.
             inspect_root.mkdir()
             user_file = inspect_root / "User.prefab"
             user_file.write_text("user", encoding="utf-8")
+            with unitypackage.stage_prefab_inspection_closures(
+                root / "booth", unity, [item], scratch_dir=scratch
+            ) as staged:
+                self.assertEqual(staged, {"existing": "Assets/Existing.prefab"})
+            self.assertTrue(user_file.is_file())
+            late_file = inspect_root / "Concurrent.prefab"
             with self.assertRaises(ValueError):
                 with unitypackage.stage_prefab_inspection_closures(
                     root / "booth", unity, [item], scratch_dir=scratch
                 ):
-                    pass
-            self.assertTrue(user_file.is_file())
+                    late_file.write_text("new user file", encoding="utf-8")
+            self.assertTrue(late_file.is_file())
+            late_file.unlink()
 
             # Marker recovery removes only ownership-recorded files.
             user_file.unlink()
@@ -259,11 +270,10 @@ class LifecycleHygieneTests(unittest.TestCase):
             extra = inspect_root / "User.prefab"
             extra.write_text("user", encoding="utf-8")
             marker_before = marker.read_text(encoding="utf-8")
-            with self.assertRaises(ValueError):
-                with unitypackage.stage_prefab_inspection_closures(
-                    root / "booth", unity, [item], scratch_dir=scratch
-                ):
-                    pass
+            with unitypackage.stage_prefab_inspection_closures(
+                root / "booth", unity, [item], scratch_dir=scratch
+            ) as staged:
+                self.assertEqual(staged, {"existing": "Assets/Existing.prefab"})
             self.assertTrue(extra.is_file())
             for path in files:
                 self.assertFalse(path.exists())
@@ -274,7 +284,11 @@ class LifecycleHygieneTests(unittest.TestCase):
             for path in files:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("owned", encoding="utf-8")
-            meta.write_text("owned-root-meta", encoding="utf-8")
+            meta.write_text(
+                "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n"
+                "folderAsset: yes\nDefaultImporter:\n  externalObjects: {}\n",
+                encoding="utf-8",
+            )
             marker.write_text(marker_before, encoding="utf-8")
             with mock.patch.object(
                 unitypackage, "_retry_unlink", side_effect=OSError("locked")

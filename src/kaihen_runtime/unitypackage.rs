@@ -2563,6 +2563,7 @@ pub struct InspectStagingGuard {
     marker_path: PathBuf,
     created_root: bool,
     created_root_meta: bool,
+    baseline_root_entries: HashSet<PathBuf>,
     created_dirs: Vec<PathBuf>,
     created_files: Vec<PathBuf>,
     pub staged_paths: HashMap<String, String>,
@@ -2590,14 +2591,18 @@ impl InspectStagingGuard {
             ));
         }
         cleanup_previous_inspect_staging(unity, &marker_path)?;
-        if inspect_root.exists()
-            && (!inspect_root.is_dir()
-                || fs::read_dir(&inspect_root)
-                    .map(|mut d| d.next().is_some())
-                    .unwrap_or(true))
-        {
-            return Err("Assets/__KaihenInspect__ に管理外の内容があります。上書きせず保持してください".into());
+        if inspect_root.exists() && !inspect_root.is_dir() {
+            return Err("Assets/__KaihenInspect__ がディレクトリではないため保持してください".into());
         }
+        let baseline_root_entries: HashSet<PathBuf> = if inspect_root.exists() {
+            fs::read_dir(&inspect_root)
+                .map_err(|e| e.to_string())?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            HashSet::new()
+        };
 
         let (guids, _) = installed(unity)?;
         let mut staged_paths = HashMap::new();
@@ -2625,6 +2630,7 @@ impl InspectStagingGuard {
             marker_path,
             created_root: !inspect_root.exists(),
             created_root_meta: !inspect_meta.exists(),
+            baseline_root_entries,
             created_dirs: Vec::new(),
             created_files: Vec::new(),
             staged_paths,
@@ -2890,8 +2896,12 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                     .flatten()
                     .map(|e| e.path())
                     .collect();
-                if !leftovers.is_empty() {
-                    for l in leftovers {
+                let new_leftovers: Vec<PathBuf> = leftovers
+                    .into_iter()
+                    .filter(|path| !self.baseline_root_entries.contains(path))
+                    .collect();
+                if !new_leftovers.is_empty() {
+                    for l in new_leftovers {
                         unknown.push(posix_rel(&l, &self.unity).unwrap_or_else(|_| l.to_string_lossy().into_owned()));
                     }
                 } else if self.created_root && !inspect_retry_remove(&self.inspect_root, true) {
@@ -2977,7 +2987,11 @@ mod inspect_staging_guard_tests {
             fs::write(path, b"owned").unwrap();
         }
         let meta = unity.join(INSPECT_ROOT_META_REL);
-        fs::write(&meta, b"root-meta").unwrap();
+        fs::write(
+            &meta,
+            b"fileFormatVersion: 2\nguid: 11111111111111111111111111111111\nfolderAsset: yes\n",
+        )
+        .unwrap();
         let dirs = vec![tag];
         let marker = scratch.join(INSPECT_MARKER_NAME);
         write_inspect_marker(&marker, unity, true, true, &files, &dirs).unwrap();
@@ -3002,24 +3016,42 @@ mod inspect_staging_guard_tests {
             assert!(!path.exists());
         }
 
-        // An unmarked, non-empty staging directory must fail closed and stay intact.
+        // Unmarked root content is preserved while run-scoped staging coexists.
         let (_temp2, unity2, scratch2, booth2, items2) = fixture();
         let inspect_root2 = unity2.join(INSPECT_ROOT_REL);
         fs::create_dir_all(&inspect_root2).unwrap();
         let user_file = inspect_root2.join("User.prefab");
         fs::write(&user_file, b"user").unwrap();
-        let err = InspectStagingGuard::stage(&booth2, &unity2, &items2, &scratch2)
-            .err()
-            .expect("unmanaged temporary assets must fail closed");
-        assert!(err.contains("管理外"), "{err}");
+        let guard2 = InspectStagingGuard::stage(&booth2, &unity2, &items2, &scratch2).unwrap();
+        assert_eq!(guard2.staged_paths.get("existing").map(String::as_str), Some("Assets/Existing.prefab"));
         assert!(user_file.is_file());
+        guard2.cleanup().expect("existing user assets must coexist with cleanup");
+        assert!(user_file.is_file());
+
+        let (_temp_late, unity_late, scratch_late, booth_late, items_late) = fixture();
+        let inspect_root_late = unity_late.join(INSPECT_ROOT_REL);
+        fs::create_dir_all(&inspect_root_late).unwrap();
+        let guard_late = InspectStagingGuard::stage(
+            &booth_late,
+            &unity_late,
+            &items_late,
+            &scratch_late,
+        )
+        .unwrap();
+        let concurrent_file = inspect_root_late.join("Concurrent.prefab");
+        fs::write(&concurrent_file, b"concurrent user file").unwrap();
+        assert!(guard_late.cleanup().is_err());
+        assert!(concurrent_file.is_file());
 
         // Marker recovery removes owned paths but never deletes unknown files.
         let (_temp3, unity3, scratch3, booth3, items3) = fixture();
         let (inspect_root3, files3, _marker3) = create_marker_fixture(&unity3, &scratch3);
         let extra = inspect_root3.join("User.prefab");
         fs::write(&extra, b"user").unwrap();
-        assert!(InspectStagingGuard::stage(&booth3, &unity3, &items3, &scratch3).is_err());
+        let guard3 = InspectStagingGuard::stage(&booth3, &unity3, &items3, &scratch3).unwrap();
+        guard3
+            .cleanup()
+            .expect("marker recovery must preserve unknown user files without blocking cleanup");
         assert!(extra.is_file());
         for path in &files3 {
             assert!(!path.exists());

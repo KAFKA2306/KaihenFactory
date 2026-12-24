@@ -1581,12 +1581,16 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
             raise ValueError("一時保存先のパスにリンクが含まれています: " + str(check_path))
 
     # Recover managed leftovers from an interrupted/partially cleaned prior run
-    # before deciding whether the directory contains unmanaged user assets.
+    # before staging into a run-scoped child directory. Unknown root entries stay
+    # untouched and retain the create-new collision checks below.
     _cleanup_previous_inspect_staging(unity, marker_path)
 
-    if inspect_root.exists():
-        if not inspect_root.is_dir() or any(inspect_root.iterdir()):
-            raise ValueError("Assets/__KaihenInspect__ に管理外の内容があります。上書きせず保持してください")
+    if inspect_root.exists() and not inspect_root.is_dir():
+        raise ValueError("Assets/__KaihenInspect__ がディレクトリではないため保持してください")
+    try:
+        baseline_root_entries = set(inspect_root.iterdir()) if inspect_root.exists() else set()
+    except OSError as exc:
+        raise ValueError("Assets/__KaihenInspect__ の既存内容を確認できないため保持してください") from exc
 
     created_root = not inspect_root.exists()
     created_root_meta = not inspect_meta.exists()
@@ -1626,8 +1630,9 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
                 unknown.append("Assets/__KaihenInspect__")
             else:
                 leftovers = list(inspect_root.iterdir())
-                if leftovers:
-                    unknown.extend(p.relative_to(unity).as_posix() for p in leftovers)
+                new_leftovers = [p for p in leftovers if p not in baseline_root_entries]
+                if new_leftovers:
+                    unknown.extend(p.relative_to(unity).as_posix() for p in new_leftovers)
                 elif created_root:
                     try:
                         inspect_root.rmdir()
@@ -1663,7 +1668,10 @@ def stage_prefab_inspection_closures(booth, unity, items, *, scratch_dir=None):
         by_pkg.setdefault((it["source"], it["sha256"]), []).append(it)
 
     if not by_pkg:
-        yield staged_paths
+        try:
+            yield staged_paths
+        finally:
+            _cleanup()
         return
 
     def _ensure_dir_chain(target_dir):
