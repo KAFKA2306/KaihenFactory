@@ -109,7 +109,9 @@ mise run request-outfit "Assets/<衣装>/Prefab/<衣装>.prefab" --unity "<Unity
   --source-character "<衣装の元の体>" --target-character "<合わせる体>"
 ```
 
-続けて `kaihenfactory.exe --task create-avatar --selection-id <予約のid>` で MochiFitter 変換と Prefab / CAU 設定を作ります。元の体と合わせる体の MochiFitter 対応データが BOOTH 保存先か Unity に無いと停止します。アップロードは Continuous Avatar Uploader で人が実行します。
+衣装を作った体そのものに着せる場合は、体の Prefab も `import-outfit` で取り込み、`--like` の代わりに `--avatar-prefab "Assets/<体>/<体>.prefab"` を指定し、`--source-character` と `--target-character` を省きます。変換なし（`native`）の予約になり、MochiFitter の対応データは要りません。
+
+続けて `kaihenfactory.exe --task create-avatar --selection-id <予約のid>` で MochiFitter 変換（別の体の場合）と Prefab / CAU 設定を作ります。元の体と合わせる体の MochiFitter 対応データが BOOTH 保存先か Unity に無いと停止します。アップロードは Continuous Avatar Uploader で人が実行します。
 
 ### ローカル LLM による微調整案生成（任意・開発/検証向け）
 
