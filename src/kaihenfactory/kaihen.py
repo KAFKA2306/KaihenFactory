@@ -3365,9 +3365,9 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             # Keep filesystem observation time for deterministic recently-added ordering
             # without widening the dbt staging schema.
             added_times = {}
-            ndjson = safe(sources, "products.ndjson")
-            if ndjson.is_file():
-                with ndjson.open("r", encoding="utf-8") as fh:
+            products_path = safe(sources, "products.ndjson")
+            if products_path.is_file():
+                with products_path.open("r", encoding="utf-8") as fh:
                     for line in fh:
                         try:
                             row = json.loads(line)

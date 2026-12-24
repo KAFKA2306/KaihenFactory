@@ -95,6 +95,22 @@ uv run --python 3.12 --no-project `
 - `mise run background-sync` / `mise run background-sync-install`: 0 トークン差分同期と Windows タスク登録
 - `mise run propose` / `mise run save-combination-rule`: 0 トークン提案・組合せルール保存
 
+### 自作衣装（BOOTH 外）の非公開試験
+
+Unity の Editor を閉じた状態で実行します。どちらも `writer.lock` を取り、既存のファイルは上書きしません。
+
+```powershell
+# 1. Prefab が参照する素材だけを .meta ごと取り込む（取り込み元は読み取りのみ）
+mise run import-outfit "<元プロジェクト>/Assets/<衣装>/Prefab/<衣装>.prefab" --unity "<Unityプロジェクト>"
+
+# 2. 体を引き継ぐ既存予約を指定して、非公開の新規アバター「KF試験_<衣装>_<体>_<連番>」を予約する
+mise run request-outfit "Assets/<衣装>/Prefab/<衣装>.prefab" --unity "<Unityプロジェクト>" `
+  --like "<selection_id>" --outfit "<衣装名>" --body "<体名>" `
+  --source-character "<衣装の元の体>" --target-character "<合わせる体>"
+```
+
+続けて `kaihenfactory.exe --task create-avatar --selection-id <予約のid>` で MochiFitter 変換と Prefab / CAU 設定を作ります。元の体と合わせる体の MochiFitter 対応データが BOOTH 保存先か Unity に無いと停止します。アップロードは Continuous Avatar Uploader で人が実行します。
+
 ### ローカル LLM による微調整案生成（任意・開発/検証向け）
 
 検査済み改変元 Prefab を使った採用済みコーデに対し、ループバック上の OpenAI 互換 API（外部送信禁止）から顔の BlendShape・表示切替・単一マテリアル色案を提案できます。
