@@ -17,6 +17,7 @@ from pathlib import Path
 from semver import Version
 
 import unity_lock
+from owned_avatar_sources import default_booth_library_db, refresh_owned_avatar_sources
 from unitypackage import (
     ConflictingDependencyCandidates,
     ImportDependencyError,
@@ -3146,6 +3147,8 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
         # A create-avatar invocation uses one public snapshot for planning and publication.
         # The local inputs still need refreshing because Unity and the user can change them.
         with ThreadPoolExecutor(max_workers=6 if public_inputs is None else 3) as pool:
+            # Owned-library and public-listing sources: always refreshed, status-gated in dbt.
+            owned_job = pool.submit(refresh_owned_avatar_sources, sources, default_booth_library_db())
             if public_inputs is None:
                 dictionary_job = pool.submit(public_dictionary, db_dir)
                 profile_job = pool.submit(extract_public, "mochifitter_profiles", mochifitter_rows, db_dir)
@@ -3165,6 +3168,8 @@ def refresh_locked(booth, unity, data, db_dir, target, public_inputs=None):
             mf_local_hash = mf_local_job.result()
             history_hashes, request_rows_list = history_job.result()
             source_hashes = [product_hash, asset_hash, mf_local_hash, *history_hashes]
+            _owned_statuses, owned_hashes = owned_job.result()
+            source_hashes.extend(owned_hashes)
             if public_inputs is None:
                 print("KAIHEN_PROGRESS: 公開辞書とローカル入力を合流中", flush=True)
                 dictionary, dictionary_error, compatibility_error = dictionary_job.result()
