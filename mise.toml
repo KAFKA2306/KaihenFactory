@@ -48,6 +48,14 @@ run_windows = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} backgroun
 description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} create-avatar"
 
+[tasks.import-outfit]
+description = "自作衣装Prefabと参照素材を.metaごとUnityへ取り込む（上書きしない）"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} python src/kaihenfactory/local_outfit.py import"
+
+[tasks.request-outfit]
+description = "取り込んだ自作衣装をMochiFitterで合わせる非公開の試験アバターを予約する"
+run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} python src/kaihenfactory/local_outfit.py request"
+
 [tasks.open-review]
 description = "CAU準備完了のアバター確認・アップロード用にUnity Editorを開く"
 run = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} open-review'
