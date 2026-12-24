@@ -2,7 +2,7 @@
 
 The Unity Editor cannot run in CI, so this test compiles the dependency-free
 KaihenReviewSelection.cs helper with the local .NET SDK and verifies the exact
-fail-closed handoff rules used by Batch.SelectPendingUploads before CAU starts.
+fail-closed handoff rules used by Batch.OpenSelectedForSdkUpload before anything is placed in the Scene.
 """
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ public static class Program {
             platform = platform,
             avatar_name = "Avatar " + id,
             visibility = "private",
-            upload_setting_id = "Assets/Uploader/KaihenFactory/" + id + ".asset",
             output_prefab_guid = guid,
         };
     }
@@ -55,7 +54,6 @@ public static class Program {
     static ReviewSelectionTarget Target(string id, string guid) {
         return new ReviewSelectionTarget {
             selection_id = id,
-            upload_setting_id = "Assets/Uploader/KaihenFactory/" + id + ".asset",
             output_prefab_guid = guid,
             avatar_name = "Avatar " + id,
             visibility = "private",
@@ -74,13 +72,13 @@ public static class Program {
 
     public static int Main() {
         var rows = new List<ReviewCatalogRow> {
-            Row(NewId, "cau_registered", GuidNew),
-            Row(Old1, "cau_registered", GuidOld1),
-            Row(Old2, "cau_registered", GuidOld2),
+            Row(NewId, "upload_ready", GuidNew),
+            Row(Old1, "upload_ready", GuidOld1),
+            Row(Old2, "upload_ready", GuidOld2),
         };
         var snapshot = rows.Select(r => r.selection_id + "|" + r.state + "|" + r.output_prefab_guid).ToArray();
 
-        // 3 pending: single explicit selection -> only the chosen 1 is passed to CAU.
+        // 3 pending: single explicit selection -> only the chosen 1 is passed on.
         var single = KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), rows, Sha);
         if (!single.SequenceEqual(new[] { NewId })) throw new Exception("single selection leaked another row");
@@ -98,7 +96,7 @@ public static class Program {
 
         // Invalid, duplicate, missing, or non-ready IDs fail closed.
         ExpectThrow(() => KaihenReviewSelection.Validate(
-            Manifest(Sha, new[] { new ReviewSelectionTarget { selection_id = "not-a-uuid", upload_setting_id = "Assets/Uploader/KaihenFactory/not-a-uuid.asset", output_prefab_guid = GuidNew } }), rows, Sha), "invalid id");
+            Manifest(Sha, new[] { new ReviewSelectionTarget { selection_id = "not-a-uuid", output_prefab_guid = GuidNew } }), rows, Sha), "invalid id");
         ExpectThrow(() => KaihenReviewSelection.Validate(
             new ReviewSelectionManifest { schema_version = 1, catalog_sha256 = Sha, selection_ids = new[] { NewId, NewId }, targets = new[] { Target(NewId, GuidNew), Target(NewId, GuidNew) } }, rows, Sha), "duplicate id");
         ExpectThrow(() => KaihenReviewSelection.Validate(
@@ -109,43 +107,41 @@ public static class Program {
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), dismissed, Sha), "dismissed id");
 
         // Output prefab changed under the same selection ID (overwritten target).
-        var overwritten = new List<ReviewCatalogRow> { Row(NewId, "cau_registered", GuidNew), Row(Old1, "cau_registered", GuidOld1), rows[2] };
+        var overwritten = new List<ReviewCatalogRow> { Row(NewId, "upload_ready", GuidNew), Row(Old1, "upload_ready", GuidOld1), rows[2] };
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(Old1, "dddddddddddddddddddddddddddddddd") }), overwritten, Sha), "overwritten output");
 
-        // Partially uploaded multi-platform setting is not auto-selected.
+        // Partially uploaded multi-platform avatar is not selectable.
         var partial = new List<ReviewCatalogRow> {
-            Row(NewId, "cau_registered", GuidNew, "windows"),
-            Row(NewId, "upload_confirmed_cau", GuidNew, "quest"),
+            Row(NewId, "upload_ready", GuidNew, "windows"),
+            Row(NewId, "upload_confirmed", GuidNew, "quest"),
         };
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), partial, Sha), "partial multi-platform");
 
-        // Manifest/target mismatch (setting path or missing target) fails closed.
-        var wrongSetting = Target(NewId, GuidNew);
-        wrongSetting.upload_setting_id = "Assets/Other/" + NewId + ".asset";
-        ExpectThrow(() => KaihenReviewSelection.Validate(Manifest(Sha, new[] { wrongSetting }), rows, Sha), "target setting mismatch");
+        // Manifest/target mismatch (output identity or missing target) fails closed.
+        ExpectThrow(() => KaihenReviewSelection.Validate(Manifest(Sha, new[] { Target(NewId, "") }), rows, Sha), "target missing output guid");
         ExpectThrow(() => KaihenReviewSelection.Validate(
             new ReviewSelectionManifest { schema_version = 1, catalog_sha256 = Sha, selection_ids = new[] { NewId }, targets = new ReviewSelectionTarget[0] }, rows, Sha), "missing target metadata");
 
         // Strict display metadata: missing, placeholder, or inconsistent values fail closed.
-        var uuidAvatar = Row(NewId, "cau_registered", GuidNew);
+        var uuidAvatar = Row(NewId, "upload_ready", GuidNew);
         uuidAvatar.avatar_name = NewId;
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { uuidAvatar }, Sha), "uuid avatar name");
-        var blankAvatar = Row(NewId, "cau_registered", GuidNew);
+        var blankAvatar = Row(NewId, "upload_ready", GuidNew);
         blankAvatar.avatar_name = "   ";
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { blankAvatar }, Sha), "blank avatar name");
-        var missingPlatform = Row(NewId, "cau_registered", GuidNew);
+        var missingPlatform = Row(NewId, "upload_ready", GuidNew);
         missingPlatform.platform = "";
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { missingPlatform }, Sha), "missing catalog platform");
-        var invalidVisibility = Row(NewId, "cau_registered", GuidNew);
+        var invalidVisibility = Row(NewId, "upload_ready", GuidNew);
         invalidVisibility.visibility = "";
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { invalidVisibility }, Sha), "missing catalog visibility");
-        var invalidVisibilityValue = Row(NewId, "cau_registered", GuidNew);
+        var invalidVisibilityValue = Row(NewId, "upload_ready", GuidNew);
         invalidVisibilityValue.visibility = "friends";
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { Target(NewId, GuidNew) }), new List<ReviewCatalogRow> { invalidVisibilityValue }, Sha), "invalid catalog visibility");
@@ -169,16 +165,16 @@ public static class Program {
         mismatchedPlatforms.platforms = new[] { "windows", "quest" };
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { mismatchedPlatforms }), rows, Sha), "target platform set mismatch");
-        var publicQuest = Row(NewId, "cau_registered", GuidNew, "quest");
+        var publicQuest = Row(NewId, "upload_ready", GuidNew, "quest");
         publicQuest.visibility = "public";
-        var inconsistentVisibility = new List<ReviewCatalogRow> { Row(NewId, "cau_registered", GuidNew, "windows"), publicQuest };
+        var inconsistentVisibility = new List<ReviewCatalogRow> { Row(NewId, "upload_ready", GuidNew, "windows"), publicQuest };
         var bothPlatforms = Target(NewId, GuidNew);
         bothPlatforms.platforms = new[] { "windows", "quest" };
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { bothPlatforms }), inconsistentVisibility, Sha), "cross-platform visibility mismatch");
-        var otherAvatar = Row(NewId, "cau_registered", GuidNew, "quest");
+        var otherAvatar = Row(NewId, "upload_ready", GuidNew, "quest");
         otherAvatar.avatar_name = "Another Avatar";
-        var inconsistentAvatar = new List<ReviewCatalogRow> { Row(NewId, "cau_registered", GuidNew, "windows"), otherAvatar };
+        var inconsistentAvatar = new List<ReviewCatalogRow> { Row(NewId, "upload_ready", GuidNew, "windows"), otherAvatar };
         ExpectThrow(() => KaihenReviewSelection.Validate(
             Manifest(Sha, new[] { bothPlatforms }), inconsistentAvatar, Sha), "cross-platform avatar mismatch");
 
