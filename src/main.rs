@@ -1936,7 +1936,6 @@ fn render_main_outfit_card(
     idle: bool,
     selected: bool,
 ) {
-    let is_owned = row.owner_product_key.is_some();
     theme::card_frame(selected).show(ui, |ui| {
         ui.set_width(248.0);
         if let Some(uri) = row.image_uri.as_deref().filter(|u| is_safe_booth_image_url(u)) {
@@ -1976,16 +1975,16 @@ fn render_main_outfit_card(
         }
         let reason_text = row.reason.clone();
         if let Some(reason) = reason_text {
-            egui::CollapsingHeader::new("理由を見る")
-                .id_salt(format!("main-reason-{}", row.item_product_id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(reason)
-                            .small()
-                            .color(theme::MUTED_FOREGROUND),
-                    );
-                });
+            if row.tier.is_none() {
+                ui.label(egui::RichText::new(reason).small().color(theme::WARNING_FG));
+            } else {
+                egui::CollapsingHeader::new("理由を見る")
+                    .id_salt(format!("main-reason-{}", row.item_product_id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(reason).small().color(theme::MUTED_FOREGROUND));
+                    });
+            }
         }
     });
 }
@@ -9626,18 +9625,21 @@ impl App {
             if item_id.is_empty() || !seen_ids.insert(item_id.clone()) {
                 continue;
             }
-            let raw_name = dict["item_name"].as_str().unwrap_or("").trim();
-            let cleaned = strip_internal_identifiers(raw_name);
-            let item_name = if cleaned.is_empty() || cleaned == "（ID省略）" {
-                "衣装".to_owned()
-            } else {
-                cleaned
-            };
             let local_match = self
                 .catalog
                 .products
                 .iter()
                 .find(|p| p.product_id.as_deref().map(str::trim) == Some(item_id.as_str()));
+            let raw_name = dict["item_name"].as_str().unwrap_or("").trim();
+            let cleaned = strip_internal_identifiers(raw_name);
+            let item_name = if cleaned.is_empty() || cleaned == "（ID省略）" {
+                local_match
+                    .map(|p| strip_internal_identifiers(&p.name))
+                    .filter(|name| !name.is_empty() && name != "（ID省略）")
+                    .unwrap_or_else(|| "衣装".to_owned())
+            } else {
+                cleaned
+            };
             let owner = local_match.filter(|p| p.can_item());
             let owner_product_key = owner.map(|p| p.product_key.clone());
             let owner_unavailable_reason = if owner_product_key.is_none() {
@@ -10427,9 +10429,6 @@ impl App {
                         self.completed_trial_selection_id = None;
                         self.main_focus = Some(MainFocus::Step2);
                     }
-                    if ui.add_enabled(idle && available, egui::Button::new("同じ服をもう一度試す")).clicked() {
-                        pending.choose_outfit = Some(outfit.product_key.clone());
-                    }
                 } else if ui.add_enabled(idle && available, theme::primary_button("この服を試す")).clicked() {
                     pending.choose_outfit = Some(outfit.product_key.clone());
                 }
@@ -11153,6 +11152,7 @@ impl App {
                                 ui.add_space(theme::SPACE_2);
                                 egui::CollapsingHeader::new(format!("対応未確認（{}）", unconfirmed.len()))
                                     .id_salt("main-unconfirmed")
+                                    .default_open(true)
                                     .show(ui, |ui| render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None));
                             }
                         }
@@ -23387,6 +23387,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(ux_clickable_count(&update, "服を選ぶ") == 1, "owned confirmed card must expose one CTA: {labels:?}");
         assert!(labels.iter().any(|l| l == "未所持の候補（1）"));
         assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.contains("対応していない")), "unconfirmed compatibility reason must be visible without opening a detail row: {labels:?}");
         assert!(
             labels.iter().any(|l| l.contains("購入ページのURLを確認できないため停止しています。")),
             "unsafe unowned URL must fail closed: {labels:?}"
