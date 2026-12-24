@@ -152,14 +152,31 @@ def next_trial_name(unity, outfit, body):
     return f"{stem}_{max(numbers, default=0) + 1:02d}"
 
 
-def request_outfit(unity, like_selection_id, prefab_path, outfit, body, source_character, target_character):
-    """Reserve a new private avatar, reusing the avatar side of an existing reservation."""
-    base_id = str(uuid.UUID(like_selection_id))
-    base = kaihen.read_json(safe(unity, f".kaihenfactory/requests/{base_id}.json"))
+def _prefab_guid(unity, prefab_path, label):
     meta = safe(unity, prefab_path + ".meta")
     if not safe(unity, prefab_path).is_file() or not meta.is_file():
-        raise ValueError("衣装Prefabが取り込まれていません。先に import を実行してください")
-    guid = meta_guid(meta.read_bytes())
+        raise ValueError(f"{label}Prefabが取り込まれていません。先に import を実行してください")
+    return meta_guid(meta.read_bytes())
+
+
+def request_outfit(unity, prefab_path, outfit, body, *, like=None, avatar_prefab=None,
+                   source_character="", target_character=""):
+    """Reserve a new private avatar on an existing reservation's body or on an avatar Prefab in Assets.
+
+    With no characters the outfit was made for this body and is attached as is (native).
+    """
+    if bool(like) == bool(avatar_prefab):
+        raise ValueError("--like と --avatar-prefab のどちらか一方を指定してください")
+    if bool(source_character) != bool(target_character):
+        raise ValueError("変換する場合は元の体と合わせる体の両方を指定してください")
+    fit_mode = "mochifitter" if source_character else "native"
+    if like:
+        base = kaihen.read_json(safe(unity, f".kaihenfactory/requests/{uuid.UUID(like)}.json"))
+    else:
+        avatar_guid = _prefab_guid(unity, avatar_prefab, "アバター")
+        base = {"avatar_package": None, "avatar_prefab_guid": avatar_guid,
+                "avatar_product_key": f"asset:{avatar_guid}", "avatar_display_name": body}
+    guid = _prefab_guid(unity, prefab_path, "衣装")
     selection_id = str(uuid.uuid4())
     avatar_keys = ("avatar_package", "avatar_prefab_guid", "avatar_product_key",
                    "mod_base_keep_objects", "mod_base_remove_objects", "strip_base_clothing")
@@ -178,14 +195,14 @@ def request_outfit(unity, like_selection_id, prefab_path, outfit, body, source_c
             "product_key": f"asset:{guid}",
             "package": None,
             "prefab_guid": guid,
-            "fit_mode": "mochifitter",
+            "fit_mode": fit_mode,
             "source_character": source_character,
             "target_character": target_character,
             "profile_id": "",
         }],
-        "fit_mode": "mochifitter",
+        "fit_mode": fit_mode,
         "compatibility_confirmed": True,
-        "compatibility_source": "mochifitter",
+        "compatibility_source": "mochifitter" if source_character else "manual",
         "platforms": ["windows"],
         "overrides": [],
         "upload_mode": "new",
@@ -208,11 +225,14 @@ def main(argv=None):
     importing.add_argument("prefab", type=Path)
     requesting = sub.add_parser("request", help="非公開の試験アバターを予約する")
     requesting.add_argument("prefab_path", help="取り込み先の Assets/... .prefab")
-    requesting.add_argument("--like", required=True, help="体を引き継ぐ既存予約の selection_id")
+    avatar = requesting.add_mutually_exclusive_group(required=True)
+    avatar.add_argument("--like", help="体を引き継ぐ既存予約の selection_id")
+    avatar.add_argument("--avatar-prefab", help="着せる体の Assets/... .prefab（取り込み済み）")
     requesting.add_argument("--outfit", required=True)
     requesting.add_argument("--body", required=True)
-    requesting.add_argument("--source-character", required=True, help="MochiFitter設定の元キャラ名")
-    requesting.add_argument("--target-character", required=True, help="MochiFitter設定の変換先名")
+    requesting.add_argument("--source-character", default="",
+                            help="MochiFitter設定の元キャラ名（同じ体用の衣装なら省略し、変換しない）")
+    requesting.add_argument("--target-character", default="", help="MochiFitter設定の変換先名")
     for command in (importing, requesting):
         command.add_argument("--unity", type=Path, required=True, help="取り込み先Unityプロジェクト")
     args = parser.parse_args(argv)
@@ -227,8 +247,10 @@ def main(argv=None):
             if args.command == "import":
                 result = import_outfit(args.prefab, unity)
             else:
-                result = request_outfit(unity, args.like, args.prefab_path, args.outfit, args.body,
-                                        args.source_character, args.target_character)
+                result = request_outfit(unity, args.prefab_path, args.outfit, args.body,
+                                        like=args.like, avatar_prefab=args.avatar_prefab,
+                                        source_character=args.source_character,
+                                        target_character=args.target_character)
     except (kaihen.WriterBusy, OSError, ValueError) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         return 2

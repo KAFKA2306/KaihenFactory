@@ -1217,8 +1217,8 @@ select
     '- **素体Prefab優先選択**: `_kisekae` / `_sotai` / `_basebody` / `_modifybase` の着せ替え用素体Prefabが同梱されている場合は優先選択し、存在しないアバターでは通常Prefabをベースに Renderer ノード単位で自動除去します（UIからオブジェクト単位で個別上書き保存が可能）。' || chr(10) ||
     '- **非衣装アクセサリ保護**: 衣装を含まない小物・ツール単独装着時や素体のみビルド時は、標準衣装を自動剥離しません。' || chr(10) || chr(10) ||
     '## 2. 0トークン 2段階Visual QA と Upload ゲート (`mart_uploads`)' || chr(10) || chr(10) ||
-    '- **Critical Fail (`visual_qa_status = ''failed''`)**: 元衣装・下着の有効残存、未バインド/Nullボーン、Missingマテリアル / `Hidden/InternalErrorShader` (マゼンタ検出)、4アングル描画欠損・空白、異常なバウンディングサイズ・接地ズレ・MochiFitter極端偏差 (`>0.35m` / `>45°`) はCAU登録を自動停止しアセットをロールバックします。' || chr(10) ||
-    '- **Minor Suspect Hold (`visual_qa_status = ''review_required''`)**: MochiFitter中等度偏差 (`>0.10m` / `>15°`)、胴体衣装に対する有効拡大胸囲シェイプの未調整、素体との見た目差分過小、描画はみ出し等の軽微疑義は Prefab + 4アングルプレビューを保存した上で状態を `外観要確認` (`upload_review_required`) に留め、GUIで4アングル画像を確認して **外観OK（確認済み）** を押すまでCAU一括選択から除外します。' || chr(10) ||
+    '- **Critical Fail (`visual_qa_status = ''failed''`)**: 元衣装・下着の有効残存、未バインド/Nullボーン、Missingマテリアル / `Hidden/InternalErrorShader` (マゼンタ検出)、4アングル描画欠損・空白、異常なバウンディングサイズ・接地ズレ・MochiFitter極端偏差 (`>0.35m` / `>45°`) は送信準備完了にせず、アセットをロールバックします。' || chr(10) ||
+    '- **Minor Suspect Hold (`visual_qa_status = ''review_required''`)**: MochiFitter中等度偏差 (`>0.10m` / `>15°`)、胴体衣装に対する有効拡大胸囲シェイプの未調整、素体との見た目差分過小、描画はみ出し等の軽微疑義は Prefab + 4アングルプレビューを保存した上で状態を `外観要確認` (`upload_review_required`) に留め、GUIで4アングル画像を確認して **外観OK（確認済み）** を押すまで送信対象から除外します。' || chr(10) ||
     '- **Pass (`visual_qa_status = ''passed''`)**: 全構造チェックおよび4アングル描画 (`front` / `diagonal` / `back` / `feet`) を満たしたものだけが `アップロード待ち` (`upload_ready`) に進みます。プレビュー未生成または `visual_qa_status` 未付与の旧版成果物はファイルを残したまま非破壊で `外観要確認` (`upload_review_required`) に降格し、再改変または除外を促します。' || chr(10) as content
 
 union all
