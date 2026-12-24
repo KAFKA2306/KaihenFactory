@@ -4552,8 +4552,7 @@ namespace KaihenFactory {
             var modBaseAppliedRemovals = new List<string>();
             try {
                 instance.name = outputName;
-                var manager = Components(instance, PipelineType).SingleOrDefault() ?? instance.AddComponent(
-                    TypeCache.GetTypesDerivedFrom<MonoBehaviour>().Single(t => t.FullName == PipelineType));
+                var manager = Components(instance, PipelineType).Single();
                 var serialized = new SerializedObject(manager);
                 var blueprint = serialized.FindProperty("blueprintId");
                 if (blueprint == null) throw new InvalidOperationException("Blueprint field missing");
@@ -5111,10 +5110,9 @@ namespace KaihenFactory {
             var items = job.item_guids.Select(Prefab).ToArray();
             var descriptors = Components(avatar, DescriptorType);
             var pipelines = Components(avatar, PipelineType);
-            // A base body may ship without a pipeline manager; the variant gets one, as the SDK panel would add it.
             if (descriptors.Length != 1 || descriptors[0].gameObject != avatar ||
-                pipelines.Length > 1 || pipelines.Any(p => p.gameObject != avatar))
-                throw new InvalidOperationException("Expected one root descriptor and at most one root pipeline manager");
+                pipelines.Length != 1 || pipelines[0].gameObject != avatar)
+                throw new InvalidOperationException("Expected one root descriptor and pipeline manager");
             foreach (var item in items)
                 if (Components(item, DescriptorType).Length != 0 || Components(item, PipelineType).Length != 0)
                     throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
