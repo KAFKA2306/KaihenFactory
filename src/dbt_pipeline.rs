@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn compiled_pipeline_loads_and_executes_on_empty_sources() {
         let pipeline = load_pipeline().expect("compiled pipeline must load");
-        assert_eq!(pipeline.models.len(), 20);
+        assert_eq!(pipeline.models.len(), 30);
         assert!(!pipeline.dbt_source_sha256.is_empty());
 
         let tmp = tempfile::tempdir().unwrap();
@@ -357,9 +357,18 @@ mod tests {
             "mochifitter_profiles",
             "free_candidates",
             "public_knowledge",
+            "booth_library_items",
+            "mochifitter_community_sheet",
+            "booth_item_demand",
+            "booth_profile_search",
         ] {
             fs::write(sources.join(format!("{name}.ndjson")), b"").unwrap();
         }
+        fs::write(
+            sources.join("owned_source_status.ndjson"),
+            b"{\"source\":\"booth_library_items\",\"ready\":false,\"error\":\"test\",\"row_count\":0,\"checked_on\":\"\"}\n",
+        )
+        .unwrap();
 
         let cfg = PipelineConfig {
             data_root: tmp.path().to_path_buf(),
@@ -369,7 +378,7 @@ mod tests {
             db_path: None,
         };
         let report = run_pipeline(&cfg).expect("rust duckdb-rs pipeline should succeed on empty sources");
-        assert_eq!(report.models_executed, 20);
+        assert_eq!(report.models_executed, 30);
         assert!(report.db_path.is_file());
         assert_eq!(report.tables.get("mart_products"), Some(&0));
         assert!(report.tables.get("mart_vault_files").copied().unwrap_or(0) > 0);
@@ -381,7 +390,7 @@ mod tests {
         assert!(vault_files.iter().any(|(p, _)| p == "index.md"));
 
         let snap = export_table_snapshots(&report.db_path).expect("snapshot export");
-        assert_eq!(snap.as_object().map(|m| m.len()), Some(20));
+        assert_eq!(snap.as_object().map(|m| m.len()), Some(30));
 
         let db = open_read_only(&report.db_path).expect("read-only dictionary connection");
         let rows = crate::kaihen_runtime::compatibility_dictionary::query_rows(&db)
