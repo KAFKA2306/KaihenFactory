@@ -9,8 +9,8 @@ use super::public_sources::{
     merge_public_inputs, PublicInputs, MOCHIFITTER_REV, VRCATALOGUE_REV,
 };
 use super::setup::{
-    check_platform_support_for_unity, current_cau_present, deploy, editor, find_unipeek_bin,
-    has_complete_previews, hidden_command, output_paths,
+    check_platform_support_for_unity, deploy, editor, find_unipeek_bin,
+    has_complete_previews, hidden_command, legacy_prefab_path,
 };
 use super::unity_lock::unity_project_is_open;
 use super::unitypackage::{list_prefabs, scan_unity_assets, InspectStagingGuard};
@@ -474,7 +474,7 @@ pub fn current_results(unity: &Path, directory: &Path) -> Result<Vec<Value>, Str
             return Err("Result missing selection_id".into());
         };
         validate_uuid_str(&id)?;
-        let (legacy, _) = output_paths(&id);
+        let legacy = legacy_prefab_path(&id);
         let relative = row
             .get("output_prefab_path")
             .and_then(Value::as_str)
@@ -500,14 +500,12 @@ pub fn current_results(unity: &Path, directory: &Path) -> Result<Vec<Value>, Str
                 }
             }
         }
-        let cau_present = current_cau_present(unity, row);
         let complete_previews = has_complete_previews(unity, row);
         if let Some(obj) = row.as_object_mut() {
             obj.insert(
                 "current_prefab_sha256".into(),
                 sha.map(Value::String).unwrap_or(Value::Null),
             );
-            obj.insert("current_cau_present".into(), Value::Bool(cau_present));
             obj.insert("has_complete_previews".into(), Value::Bool(complete_previews));
         }
     }
@@ -609,10 +607,6 @@ pub fn current_events(unity: &Path, directory: &Path) -> Result<Vec<Value>, Stri
                         .get("selection_id")
                         .and_then(Value::as_str)
                         .ok_or("Missing selection_id")?;
-                    let setting_id = row
-                        .get("upload_setting_id")
-                        .and_then(Value::as_str)
-                        .ok_or("Missing upload_setting_id")?;
                     let required = [
                         "Packages/manifest.json".to_owned(),
                         "Packages/packages-lock.json".to_owned(),
@@ -622,8 +616,6 @@ pub fn current_events(unity: &Path, directory: &Path) -> Result<Vec<Value>, Stri
                             "{}.meta",
                             super::actions::result_prefab_path(unity, sel_id, None)
                         ),
-                        setting_id.to_owned(),
-                        format!("{setting_id}.meta"),
                     ];
                     if recorded.len() != snap_arr.len()
                         || !required.iter().all(|r| recorded.contains_key(r))
@@ -1679,6 +1671,46 @@ fn query_json_rows(conn: &Connection, sql: &str) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// Same text as Unity's Batch writes for a public request.
+pub const PUBLIC_VISIBILITY_NOTE: &str = "Public requested. VRChat saves a new upload as Private; change the visibility yourself on VRChat after upload.";
+
+/// Rewrite receipts made for the retired third-party uploader, once.
+pub fn migrate_result_receipts(unity: &Path) -> Result<(), String> {
+    let directory = safe_rel(unity, ".kaihenfactory/results")?;
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        if !no_links(&path) {
+            return Err("Unsafe history file".into());
+        }
+        let mut row = read_json(&path)?;
+        if row.get("state").and_then(Value::as_str) != Some("cau_registered") {
+            continue;
+        }
+        let Some(object) = row.as_object_mut() else {
+            continue;
+        };
+        for key in ["upload_setting_id", "setting_sha256", "setting_meta_sha256"] {
+            object.remove(key);
+        }
+        object.insert("state".into(), Value::String("upload_ready".into()));
+        if object
+            .get("visibility_note")
+            .and_then(Value::as_str)
+            .is_some_and(|note| note.contains("CAU"))
+        {
+            object.insert("visibility_note".into(), Value::String(PUBLIC_VISIBILITY_NOTE.into()));
+        }
+        save_json(&path, &row)?;
+    }
+    Ok(())
+}
+
 pub fn refresh_locked(
     root: &Path,
     booth: &Path,
@@ -2097,6 +2129,7 @@ pub fn run_background_sync(root: &Path) -> Result<i32, String> {
         println!("noop: busy ({busy})");
         return Ok(0);
     }
+    migrate_result_receipts(&paths.unity)?;
     refresh_locked(
         root,
         &paths.booth,

@@ -1003,116 +1003,6 @@ pub fn check_platform_support_for_unity(root: &Path, unity: &Path) -> Value {
     }
 }
 
-pub fn inspect_cau_playmode_settings(unity: &Path) -> Result<Value, String> {
-    let path = safe_rel(unity, "ProjectSettings/EditorSettings.asset")?;
-    if !path.is_file() {
-        return Ok(json!({
-            "editor_settings_found": false,
-            "enter_play_mode_options_enabled": null,
-            "enter_play_mode_options": null,
-            "reload_domain_disabled": false,
-            "ok": false,
-            "warning": "ProjectSettings/EditorSettings.asset が見つかりません。Unity でプロジェクトを開いた後、Enter Play Mode Settings で 'Reload Domain' を無効化してください。",
-        }));
-    }
-    let raw = fs::read(&path).map_err(|e| e.to_string())?;
-    if raw.contains(&0u8) {
-        return Ok(json!({
-            "editor_settings_found": true,
-            "enter_play_mode_options_enabled": null,
-            "enter_play_mode_options": null,
-            "reload_domain_disabled": false,
-            "ok": false,
-            "warning": "ProjectSettings/EditorSettings.asset がテキストYAML形式ではないため自動検証できません。Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化してください。",
-        }));
-    }
-    let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
-    static ENABLED_RE: OnceLock<Regex> = OnceLock::new();
-    static OPTIONS_RE: OnceLock<Regex> = OnceLock::new();
-    let en_re = ENABLED_RE
-        .get_or_init(|| Regex::new(r"(?m)^[ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*(-?\d+)[ \t]*$").unwrap());
-    let opt_re = OPTIONS_RE
-        .get_or_init(|| Regex::new(r"(?m)^[ \t]*m_EnterPlayModeOptions:[ \t]*(-?\d+)[ \t]*$").unwrap());
-    let enabled_val: Option<i64> = en_re.captures(&text).and_then(|c| c[1].parse().ok());
-    let options_val: Option<i64> = opt_re.captures(&text).and_then(|c| c[1].parse().ok());
-    let reload_domain_disabled =
-        enabled_val == Some(1) && options_val.is_some_and(|v| (v & 1) != 0);
-    let warning = if reload_domain_disabled {
-        Value::Null
-    } else {
-        let en_disp = enabled_val.map_or_else(|| "None".to_owned(), |v| v.to_string());
-        let opt_disp = options_val.map_or_else(|| "None".to_owned(), |v| v.to_string());
-        Value::String(format!(
-            "アップロード準備 (CAU) でサムネイル撮影を行うには、Unity の Project Settings > Editor > Enter Play Mode Settings で 'Reload Domain' を無効化する必要があります (現在: m_EnterPlayModeOptionsEnabled={en_disp}, m_EnterPlayModeOptions={opt_disp})。画面上部の「環境・詳細」にある「足りない準備を自動修復」ボタンで安全に修復できます。"
-        ))
-    };
-    Ok(json!({
-        "editor_settings_found": true,
-        "enter_play_mode_options_enabled": enabled_val,
-        "enter_play_mode_options": options_val,
-        "reload_domain_disabled": reload_domain_disabled,
-        "ok": reload_domain_disabled,
-        "warning": warning,
-    }))
-}
-
-pub fn repair_cau_playmode_settings(unity: &Path) -> Result<bool, String> {
-    let path = safe_rel(unity, "ProjectSettings/EditorSettings.asset")?;
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let raw = fs::read(&path).map_err(|e| e.to_string())?;
-    if raw.contains(&0u8) {
-        return Ok(false);
-    }
-    let raw_text = String::from_utf8_lossy(&raw).into_owned();
-    if !raw_text.contains("EditorSettings:") {
-        return Ok(false);
-    }
-    let eol = if raw_text.contains("\r\n") { "\r\n" } else { "\n" };
-    let norm = raw_text.replace("\r\n", "\n");
-    let mut updated = norm.clone();
-
-    let enabled_re =
-        Regex::new(r"(?m)^([ \t]*m_EnterPlayModeOptionsEnabled:[ \t]*)(-?\d+)([ \t]*)$").unwrap();
-    let options_re =
-        Regex::new(r"(?m)^([ \t]*m_EnterPlayModeOptions:[ \t]*)(-?\d+)([ \t]*)$").unwrap();
-    let header_re = Regex::new(r"(?m)^([ \t]*EditorSettings:[ \t]*)$").unwrap();
-
-    if enabled_re.is_match(&updated) {
-        updated = enabled_re.replace(&updated, "${1}1${3}").into_owned();
-    } else if header_re.is_match(&updated) {
-        updated = header_re
-            .replace(&updated, "${1}\n  m_EnterPlayModeOptionsEnabled: 1")
-            .into_owned();
-    } else {
-        return Ok(false);
-    }
-
-    if let Some(cap) = options_re.captures(&updated) {
-        let cur: i64 = cap[2].parse().unwrap_or(0);
-        let new_opts = cur | 1;
-        updated = options_re
-            .replace(&updated, format!("${{1}}{new_opts}${{3}}"))
-            .into_owned();
-    } else {
-        updated = enabled_re
-            .replace(&updated, "${0}\n  m_EnterPlayModeOptions: 1")
-            .into_owned();
-    }
-
-    if updated == norm {
-        return Ok(false);
-    }
-    let final_text = if eol == "\r\n" {
-        updated.replace('\n', "\r\n")
-    } else {
-        updated
-    };
-    write_atomic(&path, final_text.as_bytes())?;
-    Ok(true)
-}
-
 pub fn find_unipeek_bin() -> Option<String> {
     if let Ok(configured) = std::env::var("KAIHEN_UNIPEEK_BIN") {
         let p = Path::new(&configured);
@@ -1138,14 +1028,14 @@ pub fn unipeek_status() -> Value {
 }
 
 pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Result<bool, String> {
-    eprintln!("KAIHEN_PROGRESS: (1/5) 準備状況を確認中...");
+    eprintln!("KAIHEN_PROGRESS: (1/4) 準備状況を確認中...");
     let (expected, conditional_expected) = vpm_package_specs(root)?;
     let manifest_path = safe_rel(unity, "Packages/vpm-manifest.json")?;
     if fix {
-        eprintln!("KAIHEN_PROGRESS: (2/5) VPM依存とUnityパッケージを自動修復中...");
-        deploy_with_progress(root, unity, data, &[], Some("(2/5)"))?;
+        eprintln!("KAIHEN_PROGRESS: (2/4) VPM依存とUnityパッケージを自動修復中...");
+        deploy_with_progress(root, unity, data, &[], Some("(2/4)"))?;
     } else {
-        eprintln!("KAIHEN_PROGRESS: (2/5) VPM依存の状態を確認中...");
+        eprintln!("KAIHEN_PROGRESS: (2/4) VPM依存の状態を確認中...");
     }
     let manifest = if manifest_path.is_file() {
         read_json(&manifest_path)?
@@ -1173,26 +1063,9 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         );
     }
 
-    eprintln!("KAIHEN_PROGRESS: (3/5) CAU PlayMode設定を確認中...");
-    let mut cau_playmode = inspect_cau_playmode_settings(unity)?;
-    let mut repaired_playmode = false;
-    if fix
-        && cau_playmode["editor_settings_found"].as_bool() == Some(true)
-        && cau_playmode["reload_domain_disabled"].as_bool() == Some(false)
-    {
-        repaired_playmode = repair_cau_playmode_settings(unity)?;
-        cau_playmode = inspect_cau_playmode_settings(unity)?;
-    }
-    cau_playmode["repaired"] = json!(repaired_playmode);
+    let warnings: Vec<Value> = Vec::new();
 
-    let mut warnings = Vec::new();
-    if cau_playmode["reload_domain_disabled"].as_bool() == Some(false) {
-        if let Some(w) = cau_playmode.get("warning").and_then(Value::as_str) {
-            warnings.push(Value::String(w.to_owned()));
-        }
-    }
-
-    eprintln!("KAIHEN_PROGRESS: (4/5) Unity Editorとプラットフォーム対応を確認中...");
+    eprintln!("KAIHEN_PROGRESS: (3/4) Unity Editorとプラットフォーム対応を確認中...");
     let (ed_path, ed_error, platform_support) = match editor(root, unity) {
         Ok(ed) => {
             let ps = check_platform_support(&ed);
@@ -1205,7 +1078,7 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         ),
     };
 
-    eprintln!("KAIHEN_PROGRESS: (5/5) MochiFitterと診断結果を確認中...");
+    eprintln!("KAIHEN_PROGRESS: (4/4) MochiFitterと診断結果を確認中...");
     let ors_ed = unity.join("Assets/OutfitRetargetingSystem/Editor");
     let mf_core = ors_ed.join("OutfitRetargetingSystem.dll").is_file()
         && ors_ed.join("Template.omochi").is_file()
@@ -1235,7 +1108,6 @@ pub fn run_check_setup(root: &Path, unity: &Path, data: &Path, fix: bool) -> Res
         "mochifitter_core_installed": mf_core,
         "mochifitter_core_downloaded": mf_downloaded,
         "mochifitter_status": mochifitter_status_label(mf_core, mf_downloaded),
-        "cau_playmode_settings": cau_playmode,
         "warnings": warnings,
         "unipeek": unipeek_status(),
         "ok": ok,
@@ -1314,31 +1186,10 @@ pub fn run_check_setup_preinit(root: &Path) -> Result<bool, String> {
     Ok(ok)
 }
 
-pub fn output_paths(id: &str) -> (String, String) {
-    (
-        format!("Assets/KaihenFactory/Prefabs/{id}.prefab"),
-        format!("Assets/Uploader/KaihenFactory/{id}.asset"),
-    )
-}
-
-pub fn current_cau_present(unity: &Path, row: &Value) -> bool {
-    let Some(id) = row.get("selection_id").and_then(Value::as_str) else {
-        return false;
-    };
-    if validate_uuid_str(id).is_err() {
-        return false;
-    }
-    let (_, expected) = output_paths(id);
-    if row.get("upload_setting_id").and_then(Value::as_str) != Some(expected.as_str()) {
-        return false;
-    }
-    let Ok(setting) = safe_rel(unity, &expected) else {
-        return false;
-    };
-    let Ok(meta) = safe_rel(unity, &format!("{expected}.meta")) else {
-        return false;
-    };
-    setting.is_file() && meta.is_file()
+/// Original UUID-based Prefab path, kept for existing projects. New Prefabs use
+/// the deterministic output name.
+pub fn legacy_prefab_path(id: &str) -> String {
+    format!("Assets/KaihenFactory/Prefabs/{id}.prefab")
 }
 
 pub fn has_complete_previews(unity: &Path, result: &Value) -> bool {
@@ -1380,12 +1231,10 @@ pub fn has_complete_previews(unity: &Path, result: &Value) -> bool {
 }
 
 pub const REVIEW_SELECTION_MANIFEST: &str = "review-selection.json";
-const REVIEW_SETTING_DIRECTORY: &str = "Assets/Uploader/KaihenFactory";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewTarget {
     pub selection_id: String,
-    pub upload_setting_id: String,
     pub output_prefab_guid: String,
     pub avatar_name: String,
     pub visibility: String,
@@ -1417,7 +1266,7 @@ pub fn parse_open_review_selection_args(args: &[String]) -> Result<Vec<String>, 
 }
 
 // Resolve an explicit review selection against the published catalog. This is
-// deliberately fail-closed: an empty, duplicate, missing, or non-CAU-ready
+// deliberately fail-closed: an empty, duplicate, missing, or not-ready
 // selection never falls back to "all pending uploads".
 pub fn resolve_review_selection_from_uploads(
     uploads: &[Value],
@@ -1465,25 +1314,18 @@ pub fn resolve_review_selection_from_uploads(
         }
         if rows
             .iter()
-            .any(|row| row.get("state").and_then(Value::as_str) != Some("cau_registered"))
+            .any(|row| row.get("state").and_then(Value::as_str) != Some("upload_ready"))
         {
             return Err(
                 "選択したコーデは送信対象ではなくなりました（取消・除外・上書き済み）。再同期して選び直してください。"
                     .into(),
             );
         }
-        let setting_path = format!("{REVIEW_SETTING_DIRECTORY}/{id}.asset");
         let mut output_guid: Option<String> = None;
         let mut platforms = BTreeSet::new();
         let mut visibility: Option<String> = None;
         let mut avatar_name: Option<String> = None;
         for row in rows {
-            if row.get("upload_setting_id").and_then(Value::as_str) != Some(setting_path.as_str()) {
-                return Err(
-                    "選択したコーデのCAU設定が一致しません。再同期して選び直してください。"
-                        .into(),
-                );
-            }
             let guid = row
                 .get("output_prefab_guid")
                 .and_then(Value::as_str)
@@ -1579,7 +1421,6 @@ pub fn resolve_review_selection_from_uploads(
         }
         targets.push(ReviewTarget {
             selection_id: id.clone(),
-            upload_setting_id: setting_path,
             output_prefab_guid: output_guid,
             avatar_name,
             visibility,
@@ -1613,7 +1454,6 @@ pub fn review_selection_manifest(
         .map(|target| {
             json!({
                 "selection_id": target.selection_id,
-                "upload_setting_id": target.upload_setting_id,
                 "output_prefab_guid": target.output_prefab_guid,
                 "avatar_name": target.avatar_name,
                 "visibility": target.visibility,
@@ -1673,20 +1513,15 @@ pub fn open_review(
             || result
                 .get("state")
                 .and_then(Value::as_str)
-                .is_some_and(|state| state != "cau_registered")
+                .is_some_and(|state| state != "upload_ready")
             || result
                 .get("output_prefab_guid")
                 .and_then(Value::as_str)
                 .filter(|guid| !guid.is_empty())
                 .is_some_and(|guid| guid != target.output_prefab_guid)
-            || result
-                .get("upload_setting_id")
-                .and_then(Value::as_str)
-                .filter(|setting| !setting.is_empty())
-                .is_some_and(|setting| setting != target.upload_setting_id)
             || !has_complete_previews(unity, &result)
         {
-            println!("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」でCAU準備完了一覧を更新してから選び直してください。");
+            println!("KAIHEN_REVIEW_NOTICE: 選択したアバターの結果または試着画像が変わりました。「再同期」で送信準備完了の一覧を更新してから選び直してください。");
             return Ok("stale_selection");
         }
     }
@@ -1717,7 +1552,7 @@ pub fn open_review(
     }
     cmd.spawn()
         .map_err(|e| format!("Failed to launch Unity Editor: {e}"))?;
-    println!("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認してからCAUを開始してください。");
+    println!("KAIHEN_REVIEW_NOTICE: 確認用にUnityを起動しました。外観と設定を確認し、送信はVRChat SDKの公式画面でご自身で「Build & Publish」を押してください。");
     Ok("launched")
 }
 

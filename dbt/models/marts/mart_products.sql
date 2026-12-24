@@ -16,7 +16,7 @@ successful as (
     where r.decision = 'accepted' and exists (
         select 1 from {{ ref('mart_uploads') }} u
         where u.selection_id = r.selection_id
-          and u.state in ('upload_confirmed_manual', 'upload_confirmed_cau')
+          and u.state = 'upload_confirmed'
     )
 ),
 prefab_enriched_by_pkg as (

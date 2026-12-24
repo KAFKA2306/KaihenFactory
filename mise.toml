@@ -45,7 +45,7 @@ run = "echo background-sync-install is supported on Windows via Task Scheduler"
 run_windows = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} background-sync-install'
 
 [tasks.create-avatar]
-description = "保存済みコーデからAvatarのPrefab VariantとCAU設定を作る（Uploadはしない）"
+description = "保存済みコーデからAvatarのPrefab Variantを作る（Uploadはしない）"
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} {{ vars.cli }} create-avatar"
 
 [tasks.import-outfit]
@@ -57,7 +57,7 @@ description = "取り込んだ自作衣装の非公開の試験アバターを�
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} python src/kaihenfactory/local_outfit.py request"
 
 [tasks.open-review]
-description = "CAU準備完了のアバター確認・アップロード用にUnity Editorを開く"
+description = "選んだアバターをUnityで開く（送信はVRChat SDKの公式画面で本人が行う）"
 run = '{{ vars.uv_run }} --with "semver==3.0.4" {{ vars.cli }} open-review'
 
 [tasks.cancel-avatar-request]

@@ -299,8 +299,8 @@ class RustEquivalenceTests(unittest.TestCase):
                 rs_init_proc.returncode, 0 if py_init_ok else 2, rs_init_proc.stderr
             )
             self.assertNotIn("KAIHEN_PROGRESS:", rs_init_proc.stdout)
-            for step in range(1, 6):
-                self.assertIn(f"KAIHEN_PROGRESS: ({step}/5)", rs_init_proc.stderr)
+            for step in range(1, 5):
+                self.assertIn(f"KAIHEN_PROGRESS: ({step}/4)", rs_init_proc.stderr)
             rs_init = json.loads(rs_init_proc.stdout)
             for key in (
                 "platform_support",
@@ -311,7 +311,6 @@ class RustEquivalenceTests(unittest.TestCase):
                 "booth_root_configured",
                 "workspace_initialized",
                 "mochifitter_core_installed",
-                "cau_playmode_settings",
                 "warnings",
                 "ok",
             ):
@@ -466,12 +465,10 @@ class RustEquivalenceTests(unittest.TestCase):
                     json.dumps(req_cancel), encoding="utf-8"
                 )
 
-                out_prefab, cau_setting = kaihen.output_paths(sel_approve)
+                out_prefab = kaihen.legacy_prefab_path(sel_approve)
                 for rel, body in (
                     (out_prefab, "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Out\n"),
                     (out_prefab + ".meta", f"fileFormatVersion: 2\nguid: {out_guid}\n"),
-                    (cau_setting, "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Name: CAU\n"),
-                    (cau_setting + ".meta", "fileFormatVersion: 2\nguid: 55555555555555555555555555555555\n"),
                 ):
                     p = unity / rel
                     p.parent.mkdir(parents=True, exist_ok=True)
@@ -491,10 +488,9 @@ class RustEquivalenceTests(unittest.TestCase):
                             "selection_id": sel_approve,
                             "attempt_id": str(uuid.uuid4()),
                             "request_hash": kaihen.request_hash(req_approve),
-                            "state": "cau_registered",
+                            "state": "upload_ready",
                             "output_prefab_path": out_prefab,
                             "output_prefab_guid": out_guid,
-                            "upload_setting_id": cau_setting,
                             "visual_qa_status": "passed",
                             "preview_status": "rendered",
                             "preview_paths": preview_paths,

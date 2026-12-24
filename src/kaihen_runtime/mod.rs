@@ -14,7 +14,7 @@ use actions::{
     recover_active_attempt, resolve_cancelled_issues, run_create_avatar, run_propose,
     save_combination_rule, validate_create_avatar_selection_ids,
 };
-use catalog_sync::{refresh_locked, run_background_sync};
+use catalog_sync::{migrate_result_receipts, refresh_locked, run_background_sync};
 use fs_guard::{resolve_paths, safe_rel, WriterBusy, WriterLock};
 use public_sources::PublicInputs;
 use setup::{
@@ -39,7 +39,7 @@ fn print_help() {
          \x20 propose                         Generate deterministic outfit proposals from owned assets & history\n\
          \x20 propose-edit <id> <instruction> Local AI proposal for a saved outfit (no Unity execution)\n\
          \x20 create-avatar [--review] [--selection-id <id>] [--unity-only]  Create saved avatar modifications (all or selected IDs)\n\
-         \x20 open-review --selection-id <id> [--selection-id <id> ...]  Open Unity Editor for the explicitly selected CAU-ready avatar(s)\n\
+         \x20 open-review --selection-id <id> [--selection-id <id> ...]  Open the selected avatar(s) in Unity; publish yourself in the VRChat SDK\n\
          \x20 cancel-avatar-request <id>      Cancel an unstarted avatar request\n\
          \x20 archive-stopped-requests       Cancel unstarted stopped reservations and keep them as history\n\
          \x20 dismiss-avatar-upload <id>      Exclude generated output from upload targets without deleting assets\n\
@@ -225,6 +225,7 @@ fn run_cli_task_inner(root: &Path, argv: &[String]) -> Result<i32, Result<Writer
             }
             Err(Err(e)) => return Err(Err(e)),
         };
+        migrate_result_receipts(&paths.unity).map_err(Err)?;
 
         if is_create {
             println!("KAIHEN_PROGRESS: 入力確認中...");
@@ -401,10 +402,7 @@ mod tests {
         validate_overrides, validate_target_path, validate_uuid_str,
     };
     use serde_json::{json, Value};
-    use setup::{
-        build_windows_task_xml, inspect_cau_playmode_settings, meta_bytes,
-        repair_cau_playmode_settings, run_check_setup_preinit,
-    };
+    use setup::{build_windows_task_xml, meta_bytes, run_check_setup_preinit};
     use std::collections::BTreeMap;
     use unitypackage::{import_prefabs, list_prefabs, PackageImportError, PlannedWrite};
 
@@ -829,23 +827,8 @@ mod tests {
         // Preinit check-setup works cleanly even without config.json
         let _ = run_check_setup_preinit(root).unwrap();
 
-        // EditorSettings.asset inspection + repair
         let unity = root.join("unity");
-        fs::create_dir_all(unity.join("ProjectSettings")).unwrap();
-        fs::write(
-            unity.join("ProjectSettings/EditorSettings.asset"),
-            "%YAML 1.1\n--- !u!159 &1\nEditorSettings:\n  m_EnterPlayModeOptionsEnabled: 0\n  m_EnterPlayModeOptions: 3\n",
-        )
-        .unwrap();
-        assert_eq!(
-            inspect_cau_playmode_settings(&unity).unwrap()["reload_domain_disabled"],
-            json!(false)
-        );
-        assert!(repair_cau_playmode_settings(&unity).unwrap());
-        assert_eq!(
-            inspect_cau_playmode_settings(&unity).unwrap()["reload_domain_disabled"],
-            json!(true)
-        );
+        fs::create_dir_all(&unity).unwrap();
 
         // Vault guard & .obsidian preservation
         let vdir = root.join("Vault");
@@ -1093,7 +1076,7 @@ mod tests {
         .unwrap();
         save_json(
             &res_dir.join(format!("{generated_id}.json")),
-            &json!({"selection_id": generated_id, "state": "cau_registered"}),
+            &json!({"selection_id": generated_id, "state": "upload_ready"}),
         )
         .unwrap();
         let stopped_hash = request_hash(&serde_json::from_str::<Value>(
@@ -1148,6 +1131,28 @@ mod tests {
     }
 
     #[test]
+    fn migrates_retired_uploader_receipts_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let results = tmp.path().join(".kaihenfactory/results");
+        fs::create_dir_all(&results).unwrap();
+        let old = results.join("11111111-1111-4111-8111-111111111111.json");
+        let failed = results.join("22222222-2222-4222-8222-222222222222.json");
+        save_json(&old, &json!({"state": "cau_registered", "upload_setting_id": "x", "setting_sha256": "y",
+            "setting_meta_sha256": "z", "output_prefab_guid": "g",
+            "visibility_note": "Public upload requested (CAU 0.3.12)."})).unwrap();
+        save_json(&failed, &json!({"state": "visual_qa_failed"})).unwrap();
+        let untouched = fs::read(&failed).unwrap();
+        catalog_sync::migrate_result_receipts(tmp.path()).unwrap();
+        let migrated: Value = serde_json::from_slice(&fs::read(&old).unwrap()).unwrap();
+        assert_eq!(migrated, json!({"state": "upload_ready", "output_prefab_guid": "g",
+            "visibility_note": catalog_sync::PUBLIC_VISIBILITY_NOTE}));
+        assert_eq!(fs::read(&failed).unwrap(), untouched);
+        let once = fs::read(&old).unwrap();
+        catalog_sync::migrate_result_receipts(tmp.path()).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), once);
+    }
+
+    #[test]
     fn open_review_selection_is_explicit_fail_closed_and_preserves_existing_files() {
         let new_id = "11111111-1111-4111-8111-111111111111".to_owned();
         let old1 = "22222222-2222-4222-8222-222222222222".to_owned();
@@ -1159,24 +1164,22 @@ mod tests {
                 "platform": "windows",
                 "avatar_name": format!("Avatar {id}"),
                 "visibility": "private",
-                "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{id}.asset"),
                 "output_prefab_guid": guid,
             })
         };
         let catalog = json!({
             "schema_version": 1,
             "uploads": [
-                upload_row(&new_id, "cau_registered", &"a".repeat(32)),
-                upload_row(&old1, "cau_registered", &"b".repeat(32)),
-                upload_row(&old2, "cau_registered", &"c".repeat(32)),
+                upload_row(&new_id, "upload_ready", &"a".repeat(32)),
+                upload_row(&old1, "upload_ready", &"b".repeat(32)),
+                upload_row(&old2, "upload_ready", &"c".repeat(32)),
             ]
         });
 
-        // Single selection -> only the chosen one reaches the Unity/CAU manifest.
+        // Single selection -> only the chosen one reaches the Unity manifest.
         let one = setup::resolve_review_selection(&catalog, &[new_id.clone()]).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].selection_id, new_id);
-        assert_eq!(one[0].upload_setting_id, format!("Assets/Uploader/KaihenFactory/{new_id}.asset"));
         assert_eq!(one[0].output_prefab_guid, "a".repeat(32));
         let raw = serde_json::to_vec(&catalog).unwrap();
         let manifest_val: Value =
@@ -1202,7 +1205,7 @@ mod tests {
             &["44444444-4444-4444-8444-444444444444".into()]
         )
         .is_err());
-        for state in ["dismissed", "cancelled", "upload_review_required", "upload_confirmed_cau"] {
+        for state in ["dismissed", "cancelled", "upload_review_required", "upload_confirmed", "cau_registered"] {
             let changed = json!({"uploads": [upload_row(&new_id, state, &"a".repeat(32))]});
             assert!(
                 setup::resolve_review_selection(&changed, &[new_id.clone()]).is_err(),
@@ -1211,16 +1214,15 @@ mod tests {
         }
         // Partially uploaded multi-platform setting is not silently auto-selected.
         let partial = json!({"uploads": [
-            upload_row(&new_id, "cau_registered", &"a".repeat(32)),
-            {"selection_id": new_id.clone(), "state": "upload_confirmed_cau", "platform": "quest",
+            upload_row(&new_id, "upload_ready", &"a".repeat(32)),
+            {"selection_id": new_id.clone(), "state": "upload_confirmed", "platform": "quest",
              "avatar_name": format!("Avatar {new_id}"), "visibility": "private",
-             "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{new_id}.asset"),
              "output_prefab_guid": "a".repeat(32)},
         ]});
         assert!(setup::resolve_review_selection(&partial, &[new_id.clone()]).is_err());
 
         // Missing, invalid, or inconsistent review metadata fails closed in Japanese.
-        let base_row = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        let base_row = upload_row(&new_id, "upload_ready", &"a".repeat(32));
         for (field, value, needle) in [
             ("platform", json!(""), "プラットフォーム"),
             ("platform", json!("android"), "プラットフォーム"),
@@ -1240,7 +1242,7 @@ mod tests {
             assert!(err.contains(needle), "{field} error was: {err}");
             assert!(!err.contains("Invalid"), "{field} error leaked English: {err}");
         }
-        let mut quest_public = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        let mut quest_public = upload_row(&new_id, "upload_ready", &"a".repeat(32));
         quest_public["platform"] = json!("quest");
         quest_public["visibility"] = json!("public");
         let err = setup::resolve_review_selection(
@@ -1249,7 +1251,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("公開範囲") && err.contains("一致しません"), "visibility mismatch: {err}");
-        let mut quest_other = upload_row(&new_id, "cau_registered", &"a".repeat(32));
+        let mut quest_other = upload_row(&new_id, "upload_ready", &"a".repeat(32));
         quest_other["platform"] = json!("quest");
         quest_other["avatar_name"] = json!("Other Avatar");
         let err = setup::resolve_review_selection(
@@ -1282,18 +1284,15 @@ mod tests {
         let unity = root.join("unity");
         let data = unity.join("Library/KaihenFactory");
         let prefab_dir = unity.join("Assets/KaihenFactory/Prefabs");
-        let setting_dir = unity.join("Assets/Uploader/KaihenFactory");
         let result_dir = unity.join(".kaihenfactory/results");
-        for dir in [&data, &prefab_dir, &setting_dir, &result_dir] {
+        for dir in [&data, &prefab_dir, &result_dir] {
             fs::create_dir_all(dir).unwrap();
         }
         let prefab_path = prefab_dir.join(format!("{old1}.prefab"));
-        let setting_path = setting_dir.join(format!("{old1}.asset"));
         fs::write(&prefab_path, b"old-prefab-bytes").unwrap();
-        fs::write(&setting_path, b"old-setting-bytes").unwrap();
         let catalog_path = data.join("catalog.json");
         fs::write(&catalog_path, serde_json::to_vec(&json!({
-            "uploads": [upload_row(&old1, "cau_registered", &"b".repeat(32))]
+            "uploads": [upload_row(&old1, "upload_ready", &"b".repeat(32))]
         })).unwrap()).unwrap();
         let manifest_path = data.join(setup::REVIEW_SELECTION_MANIFEST);
         fs::write(&manifest_path, b"sentinel-manifest").unwrap();
@@ -1315,7 +1314,6 @@ mod tests {
         );
         assert_eq!(fs::read(&manifest_path).unwrap(), b"sentinel-manifest");
         assert_eq!(fs::read(&prefab_path).unwrap(), b"old-prefab-bytes");
-        assert_eq!(fs::read(&setting_path).unwrap(), b"old-setting-bytes");
 
         // Direct open_review on dismissed catalog row also stops without touching files.
         fs::write(&catalog_path, serde_json::to_vec(&json!({
@@ -1327,7 +1325,6 @@ mod tests {
         );
         assert_eq!(fs::read(&manifest_path).unwrap(), b"sentinel-manifest");
         assert_eq!(fs::read(&prefab_path).unwrap(), b"old-prefab-bytes");
-        assert_eq!(fs::read(&setting_path).unwrap(), b"old-setting-bytes");
     }
 }
 
