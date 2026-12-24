@@ -133,7 +133,7 @@ Kafstyler v3 feel gate の試行で見つかった 2 点も修正しました。
 ### 5.2 未実施の人間ゲートと実環境ゲート
 
 - **初見の人間による実地観察**: Step D では AI 代理観察のみ実施しました。口頭説明なしの人間による実地テストは未実施であり、完了と主張しません。
-- **実外部環境での通し実測**: 実 BOOTH 購入・ダウンロード、実アセットでの通常適用／MochiFitter 変換／混在コーデ／再開／資産保全、実 Unity Batchmode の 4 アングル描画・視覚 QA 生成・CAU 設定生成、実 VRChat（Windows / Quest / iOS）でのアップロード・実機着用は未実施です。詳細は [docs/release-readiness.md](../release-readiness.md) を参照してください。
+- **実外部環境での通し実測**: 実 BOOTH 購入・ダウンロード、実アセットでの通常適用／MochiFitter 変換／混在コーデ／再開／資産保全、実 Unity Batchmode の 4 アングル描画・視覚 QA 生成、VRChat SDK への引き渡し、実 VRChat（Windows / Quest / iOS）でのアップロード・実機着用は未実施です。詳細は [docs/release-readiness.md](../release-readiness.md) を参照してください。
 - **商業・法務プレースホルダー**: `[要確定]` の価格・販売者名義・サポート窓口・返金規約・準拠法はオーナー確定待ちです。
 
 ## 6. 正本文書との対応

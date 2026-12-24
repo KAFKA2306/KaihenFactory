@@ -70,8 +70,9 @@ class LocalOutfitTests(unittest.TestCase):
         }), encoding="utf-8")
 
         def reserve():
-            return local_outfit.request_outfit(self.unity, base_id, "Assets/Outfit/Prefab/Haori.prefab",
-                                               "羽織", "ミルティナ", "siroino", "milltina")
+            return local_outfit.request_outfit(self.unity, "Assets/Outfit/Prefab/Haori.prefab",
+                                               "羽織", "ミルティナ", like=base_id,
+                                               source_character="siroino", target_character="milltina")
 
         first, second = reserve(), reserve()
         self.assertEqual(first["avatar_name"], "KF試験_羽織_ミルティナ_01")
@@ -80,6 +81,28 @@ class LocalOutfitTests(unittest.TestCase):
         self.assertEqual((row["upload_mode"], row["visibility"], row["blueprint_id"]), ("new", "private", None))
         self.assertEqual(row["items"][0]["fit_mode"], "mochifitter")
         self.assertEqual(row["avatar_name"], "Milltina + 羽織")
+
+    def test_request_on_the_body_the_outfit_was_made_for_is_native(self):
+        local_outfit.import_outfit(self.prefab, self.unity)
+        asset(self.unity, "Assets/Body/Body.prefab", AVATAR)
+
+        def reserve(**kwargs):
+            return local_outfit.request_outfit(self.unity, "Assets/Outfit/Prefab/Haori.prefab",
+                                               "羽織", "しろいの", **kwargs)
+
+        result = reserve(avatar_prefab="Assets/Body/Body.prefab")
+        self.assertEqual(result["avatar_name"], "KF試験_羽織_しろいの_01")
+        row = json.loads((self.unity / f".kaihenfactory/requests/{result['selection_id']}.json")
+                         .read_text(encoding="utf-8"))
+        self.assertEqual((row["fit_mode"], row["items"][0]["fit_mode"]), ("native", "native"))
+        self.assertEqual((row["avatar_prefab_guid"], row["avatar_name"]), (AVATAR, "しろいの + 羽織"))
+        self.assertEqual((row["upload_mode"], row["visibility"], row["blueprint_id"]), ("new", "private", None))
+        with self.assertRaisesRegex(ValueError, "アバターPrefab"):
+            reserve(avatar_prefab="Assets/Body/None.prefab")
+        with self.assertRaisesRegex(ValueError, "両方"):
+            reserve(avatar_prefab="Assets/Body/Body.prefab", source_character="siroino")
+        with self.assertRaisesRegex(ValueError, "どちらか一方"):
+            reserve()
 
 
 if __name__ == "__main__":

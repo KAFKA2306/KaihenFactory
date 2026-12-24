@@ -53,7 +53,7 @@ description = "自作衣装Prefabと参照素材を.metaごとUnityへ取り込�
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} python src/kaihenfactory/local_outfit.py import"
 
 [tasks.request-outfit]
-description = "取り込んだ自作衣装をMochiFitterで合わせる非公開の試験アバターを予約する"
+description = "取り込んだ自作衣装の非公開の試験アバターを予約する（同じ体なら変換なし、別の体ならMochiFitter）"
 run = "{{ vars.uv_run }} {{ vars.duckdb_dependency }} python src/kaihenfactory/local_outfit.py request"
 
 [tasks.open-review]
