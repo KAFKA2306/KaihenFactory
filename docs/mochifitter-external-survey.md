@@ -4,109 +4,23 @@
 
 ## 1. 出典と限界
 
-- **対応一覧（非公式）**: [Mochifitter Avatar Compatibility Database（Google スプレッドシート）](https://docs.google.com/spreadsheets/d/1TD6dmhaX0phnp0ASIxu4zsl_ySf3m6JD81QquI_I5Mw/edit?gid=0)。冒頭に "Updated 7/26, 676 avatars"、元チャート作成者 scud9434（@scud_vrc）への言及。**シートは公式と明記されていない**。本調査では「Compatible Avatars」相当のメインタブ 91 行を全件確認。他タブ（Unofficial Profiles、Possible Conversions、Upcoming Avatars）は未読。676 と 91 の差は未照合。
+- **対応一覧（非公式）**: [Mochifitter Avatar Compatibility Database（Google スプレッドシート）](https://docs.google.com/spreadsheets/d/1TD6dmhaX0phnp0ASIxu4zsl_ySf3m6JD81QquI_I5Mw/edit?gid=0)。冒頭に "Updated 7/26, 676 avatars"、元チャート作成者 scud9434（@scud_vrc）への言及。**シートは公式と明記されていない**。4 タブすべてを CSV（`gviz/tq?tqx=out:csv&sheet=<タブ名>`）で全行取得して確認した（確認日 2026-12-24）。
+- **676 と 91 の差**: 91 は画面の表示が途中で切れた行数で、シートの誤りではない。メインタブの実データは 676 行（重複名を除くと 670 名）。
 - **公式の一覧**: 見つからなかった。公式として確認できるのは、もちふぃった～本体ページに同梱されたプロファイル（しなの・桔梗・マヌカ・ベリル）のみ（[7657840](https://booth.pm/ja/items/7657840)）。
 - 「見つからない」は「存在しない」ではない。検索と一覧で網羅できた範囲のみ記載する。
 
-## 2. 対応アバター一覧（シート掲載 91件、メインタブ）
+## 2. シートの全タブ（確認日 2026-12-24）
 
-状態の区分は同シートに従う。Official = 作者または同梱のプロファイルがある。Unofficial = 有志制作（\* 付き）。Creator は notes 欄に記載がある場合のみ。
+| タブ | 行数 | 内容 |
+|---|---|---|
+| Compatible Avatars | 676（重複名除くと 670 名） | 対応アバター。Official 489 行、Unofficial 187 行（Status 列の先頭語で分類） |
+| Unofficial Profiles | 160（重複名除くと 139 名） | 有志制作プロファイル。Free 101 行、Paid 59 行。作者（Provider）と配布元（Creator）を列で持つ |
+| Possible Conversions | 11 | 別プロファイルの併用が前提の組み合わせ（Sena、Miharu、Nao、Yugiri、Snowhavoc、Lethalfreet、Plus Head Avatars、Koume、Clara、Cornet、Umi） |
+| Upcoming Avatars | 6 | 対応予定（Maize V2、Nocrencia、Shizuka、Nehail（2026 年予定）、Rushka、Konoka） |
 
-| No | Avatar | 店 | 状態 | 作成者（notes） |
-|---|---|---|---|---|
-| 1 | Beryl | Nine Gates | Official（本体同梱） | - |
-| 2 | Kikyo | Ponderonium Laboratory | Official（同梱） | - |
-| 3 | Shinano | Ponderonium Laboratory | Official（同梱） | - |
-| 4 | Manuka | STUDIO JINGO | Official（同梱） | - |
-| 5 | Selestia\* | STUDIO JINGO | Unofficial | Hakuro（別に Ekasilicon 版） |
-| 6 | Rindo\* | STUDIO JINGO | Unofficial | Ekasilicon |
-| 7 | Imeris\* | STUDIO JINGO | Unofficial | Ekasilicon |
-| 8 | Kumaly\* | STUDIO JINGO | Unofficial | Ekasilicon |
-| 9 | Mishe\* | Ponderonium Laboratory | Unofficial | P_Store |
-| 10 | Merino\* | Ponderonium Laboratory | Unofficial | Ekasilicon |
-| 11 | Lime\* | Komado | Unofficial（Lime Body） | CatPrincess（別に Monostock 版） |
-| 12 | Chiffon\* | Komado | Unofficial（Lime Body） | Ekasilicon |
-| 13 | Chocolat\* | Komado | Unofficial（Lime Body） | CatPrincess |
-| 14 | Plum\* | Komado | Unofficial（Lime Body） | Ekasilicon |
-| 15 | Karin\* | Komado | Unofficial（Komado Body） | Amesake Seisaku（別に Ekasilicon 版） |
-| 16 | Rusk\* | Komado | Unofficial（Komado Body） | CatPrincess |
-| 17 | Milk\* | Komado | Unofficial（Komado Body） | CatPrincess |
-| 18 | Mint\* | Komado | Unofficial（Komado Body） | CatPrincess |
-| 19 | Kokoa\* | Kyubi Closet | Unofficial | Chi-nya |
-| 20 | Koyuki\* | Kyubi Closet | Unofficial | Tuma Youzyo |
-| 21 | Maya\* | Kyubi Closet | Unofficial | Ekasilicon |
-| 22 | Moe\* | Kyubi Closet | Unofficial | Dowaaaaaaa |
-| 23 | Airi\* | Kyubi Closet | Unofficial | Ekasilicon |
-| 24 | Milltina\* | DOLOS art | Unofficial（通常・FC） | Kurowasa |
-| 25 | Binaco\* | DOLOS art | Unofficial | BlueDense |
-| 26 | Zome (Avzomend)\* | Yorshka Shop | Unofficial | Ekasilicon |
-| 27 | Aldina\* | Yorshka Shop | Unofficial | iba_shop |
-| 28 | Leefa\* | Hyuuganatu | Unofficial（Leefa Body） | QW_Style |
-| 29 | Lunalitt\* | Hyuuganatu | Unofficial（Leefa Body） | QW_Style（No.28 参照） |
-| 30 | Mariel\* | Hyuuganatu | Unofficial | Re:Blue |
-| 31 | Komano\* | Hyuuganatu | Unofficial | Moon LIght |
-| 32 | Maki\* | Hyuuganatu | Unofficial | Ekasilicon |
-| 33 | Wolferia\* | Hyuuganatu | Unofficial | Dyoukan |
-| 34 | Marycia | BeroarN | Official | 非公式版も Ekasilicon 制作 |
-| 35 | Lasyusha | Keenoo | Official | - |
-| 36 | Nakiya | Keenoo | Official | - |
-| 37 | Nanase Noir | Steller | Official | - |
-| 38 | Rurune | Paryi | Official（Mizuki Body） | - |
-| 39 | Mizuki | Paryi | Official（Mizuki Body） | - |
-| 40 | Kaguya | Paryi | Official（Mizuki Body） | - |
-| 41 | Ririka | Paryi | Official（Ririka Body） | - |
-| 42 | Mao | Paryi | Official（Ririka Body） | - |
-| 43 | Kanata | BLUESTELLA | Official | 非公式版も Ekasilicon 制作 |
-| 44 | Lumina\* | EXTENSION CLOTHING | Unofficial | Amano Issui |
-| 45 | Mafuyu\* | PLUS ONE | Unofficial（Mafuyu Body） | Ekasilicon |
-| 46 | Nayu\* | PLUS ONE | Unofficial（Nayu Body） | P_Store |
-| 47 | Platinum\* | PLUS ONE | Unofficial（Nayu Body） | P_Store |
-| 48 | Ash\* | PLUS ONE | Unofficial（Ash Body） | Ekasilicon |
-| 49 | Sephira\* | PLUS ONE | Unofficial（Ash Body） | Ekasilicon |
-| 50 | RearAlice\* | PLUS ONE | Unofficial | Ekasilicon |
-| 51 | Maple\* | PLUS ONE | Unofficial | P_Store |
-| 52 | Milfy | PLUS ONE | Official（Milfy Body） | 非公式版あり |
-| 53 | Eku | sep-neko-ya | Official（Milfy Body） | 非公式版あり |
-| 54 | Honoka\* | sep-neko-ya | Unofficial（Nayu Body） | P_Store |
-| 55 | Cian\* | sep-neko-ya | Unofficial（Mafuyu Body） | Ekasilicon |
-| 56 | Maron\* | Koyori Labo | Unofficial | P_Store |
-| 57 | Fuzzy\* | Koyori Labo | Unofficial | Kazu0617 |
-| 58 | Firina\* | Koyori Labo | Unofficial | Musica3788 |
-| 59 | Anon\* | Koyori Labo | Unofficial（Anon Body） | Ekasilicon |
-| 60 | Muromu\* | Koyori Labo | Unofficial（Anon Body） | Ekasilicon |
-| 61 | Minami\* | Koyori Labo | Unofficial（Minami Body） | Ekasilicon |
-| 62 | Ciely\* | Koyori Labo | Unofficial（Minami Body） | Ekasilicon |
-| 63 | Luchika\* | Koyori Labo | Unofficial（Minami Body） | Ekasilicon |
-| 64 | Sio\* | Chocolate Rice | Unofficial | Ekasilicon |
-| 65 | Mayo\* | Chocolate Rice | Unofficial | Ekasilicon |
-| 66 | Chise\* | VRC Goho Cheat | Official | - |
-| 67 | Hakka | mio3io | Official | - |
-| 68 | Shinra\* | mio3io | Unofficial | Kuromaru9 |
-| 69 | Minase\* | mio3io | Unofficial | Inomoto Kazura |
-| 70 | Hanka | Studio YONO | Official | - |
-| 71 | Kuuta\* | Hotogiya | Unofficial | Ekasilicon |
-| 72 | Lapwing\* | Kuji | Unofficial | Kuromaru9 |
-| 73 | Grus\* | Kuji | Unofficial | Ekasilicon |
-| 74 | Nagi\* | rio3d | Unofficial | Limern |
-| 75 | Kei | rio3d | Official | - |
-| 76 | Velle\* | Mister Pink | Unofficial | AWEDF |
-| 77 | Uruki\* | Mister Pink | Unofficial | AWEDF |
-| 78 | Mophira\* | Mister Pink | Unofficial | AWEDF |
-| 79 | Euphorika | Mister Pink | Official | - |
-| 80 | Basic KissMa | Keiichiisosaki | Official | - |
-| 81 | Ultimate KissMa | Keiichiisosaki | Official | - |
-| 82 | Replicant KissMa | Keiichiisosaki | Official | - |
-| 83 | Fantastic KissMa | Keiichiisosaki | Official | - |
-| 84 | KissMommy | Keiichiisosaki | Official | - |
-| 85 | Momi Mominoki | Keiichiisosaki | Official | - |
-| 86 | Kaya\* | SASA-Cafe | Unofficial | Unitei |
-| 87 | Tsubaki\* | SASA-Cafe | Unofficial（Tsubaki Body） | Tsuyukage Industry |
-| 88 | Merry | Usahogoya | Official（Tsubaki Body） | - |
-| 89 | Mayu | Usahogoya | Official（Tsubaki Body） | - |
-| 90 | Xeby | Usahogoya | Official | - |
-| 91 | Rehabili | Usahogoya | Official | - |
-
-集計（メインタブ 91件）: Official 31件、Unofficial 60件（上表の状態欄から集計）。
+- Status は全 676 行が「Official」「Unofficial」の先頭語を持つ（括弧内は体型名や店名）。Unofficial Profiles タブの Status 列は空で、タブ自体を非公式の区分として扱う。
+- 同名のアバターが店や体型違いで複数行あるため、行数とアバター数は一致しない。
+- 個々のアバターの一覧は、シートを直接参照する（行ごとに出典URLと取得日を持つ非公開の集計で扱う）。
 
 ## 3. 既存プロファイル商品（価格・規約の観測）
 
@@ -126,7 +40,6 @@
 
 ## 4. 未確認事項
 
-- シートの他タブ（Unofficial Profiles 等）と、「676 avatars」との差
 - 「Updated 7/26」の年（シートに年の記載なし）
 - 上記の多くの商品で、公開日・最終更新日・非公式表記が「not shown」
 - 公式の対応一覧の有無（見つからなかった）
