@@ -4906,7 +4906,7 @@ fn serialize_modifications(
 }
 
 const EXPRESSION_DEFAULT_UNAVAILABLE_REASON: &str =
-    "表情プレビューを生成できませんでした（Face Emoが初期化されていないか、表情キャプチャを利用できません）";
+    "Face Emo未初期化のため表情を取得できません";
 
 #[derive(Clone, Debug, PartialEq)]
 struct ExpressionPresetView {
@@ -10259,7 +10259,7 @@ impl App {
         }
         if paths_empty {
             return (
-                "状態: 初回設定待ち（BOOTHの保存先を選んでください）".to_owned(),
+                "状態: 保存先未設定".to_owned(),
                 MainHeaderTone::Warning,
             );
         }
@@ -13180,7 +13180,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    "Face Emoの自動設定は実験的な任意機能です。使わなくても素体・衣装・試着・CAU準備・公式画面での送信は進められます。",
+                                    "任意の機能です。使わなくても進められます。",
                                 )
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
@@ -15087,7 +15087,7 @@ impl App {
                                     );
                                 } else if !checklist.mochifitter_installed {
                                     ui.label(
-                                        egui::RichText::new("MochiFitter本体は変換衣装を使う場合に必要です。公式BOOTH Library Managerでダウンロードし、導入後に「もちふぃった～プロファイル」から変換元・変換先プロファイルを適用します。")
+                                        egui::RichText::new("変換衣装を使う場合は、BOOTHからMochiFitterを導入してください。")
                                             .small()
                                             .color(theme::MUTED_FOREGROUND),
                                     );
@@ -15106,7 +15106,7 @@ impl App {
                                     );
                                 }
                                 let next_step = if checklist.initial_setup_incomplete() {
-                                    "未完了の項目を下のボタンから準備してください。詳しい設定は「環境・詳細」にまとまっています。"
+                                    "未完了の項目を準備してください。"
                                 } else if checklist.products_empty {
                                     "BOOTH Library Managerで商品を追加すると、ここから最初の試着へ進めます。"
                                 } else if checklist.tryon_empty {
@@ -23763,7 +23763,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(labels.iter().any(|l| l == "詳細・実験"));
         assert!(labels.iter().any(|l| l == "Face Emo 自動設定（任意）"));
         assert!(
-            labels.iter().any(|l| l.contains("実験的な任意機能です")),
+            labels.iter().any(|l| l.contains("任意の機能です")),
             "Face Emo optional explanation missing in 詳細・実験: {labels:?}"
         );
         for deleted in [
@@ -23815,11 +23815,11 @@ KaihenFactory 0.1.0 | task: check-setup
         // Paths unset must never claim 準備OK.
         app.paths[0].clear();
         let (line, tone) = app.main_header_status("何か成功しました");
-        assert_eq!(line, "状態: 初回設定待ち（BOOTHの保存先を選んでください）");
+        assert_eq!(line, "状態: 保存先未設定");
         assert_eq!(tone, MainHeaderTone::Warning);
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
-        assert!(labels.iter().any(|l| l == "状態: 初回設定待ち（BOOTHの保存先を選んでください）"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "状態: 保存先未設定"), "{labels:?}");
         assert!(!labels.iter().any(|l| l.contains("準備OK")), "unset paths must not render 準備OK: {labels:?}");
 
         // Config error outranks everything.
@@ -23892,7 +23892,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(
-            labels.iter().any(|l| l == "状態: 初回設定待ち（BOOTHの保存先を選んでください）"),
+            labels.iter().any(|l| l == "状態: 保存先未設定"),
             "unset paths must show honest first-setup header: {labels:?}"
         );
         assert!(!labels.iter().any(|l| l.contains("準備OK")), "unset paths must never show 準備OK: {labels:?}");
@@ -23926,7 +23926,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(saved_cfg["paths"]["BOOTH_ROOT"].as_str(), Some(booth.to_string_lossy().as_ref()));
         let labels = ux_tree_labels(&update);
         assert!(
-            labels.iter().any(|l| l == "状態: 初回設定待ち（BOOTHの保存先を選んでください）"),
+            labels.iter().any(|l| l == "状態: 保存先未設定"),
             "data folder still unset so header stays honest: {labels:?}"
         );
         assert_eq!(ux_clickable_count(&update, "作業フォルダを選ぶ…"), 1);
