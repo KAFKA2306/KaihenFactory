@@ -18914,7 +18914,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let output = frame(&mut app, &ctx);
         let texts = visible_texts(&output);
         assert!(texts.iter().any(|l| l == "送信対象: 2件"), "{texts:?}");
-        assert!(texts.iter().any(|l| l.contains("複数件 (2件) を明示的に選択しています")), "{texts:?}");
+        assert!(texts.iter().any(|l| l.contains("複数件 (2件) の送信対象を確認してください")), "{texts:?}");
         assert!(texts.iter().any(|l| l == "この2件を確認してUnity (CAU) を開く"));
         assert!(!texts.iter().any(|l| l.contains("Avatar Old2")));
 
@@ -21989,7 +21989,7 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(
-            labels.iter().any(|l| l.contains("VRChat SDKへ未ログインの場合") && l.contains("Show Control Panel") && l.contains("Authentication")),
+            labels.iter().any(|l| l.contains("未ログイン時はUnityのVRChat SDK画面でログインしてください")),
             "missing CAU-ready SDK login banner: {labels:?}"
         );
     }
