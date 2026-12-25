@@ -8,7 +8,9 @@
     "jp.suzuryg.face-emo.components.Runtime",
     "jp.suzuryg.face-emo.domain.Runtime",
     "jp.suzuryg.face-emo.usecase.Runtime",
-    "jp.suzuryg.face-emo.external.mathijs-bakker.extenject.Runtime"
+    "jp.suzuryg.face-emo.external.mathijs-bakker.extenject.Runtime",
+    "VRC.SDKBase.Editor",
+    "VRC.SDK3A.Editor"
   ],
   "includePlatforms": [
     "Editor"
