@@ -511,7 +511,7 @@ struct ToolSourceSpec {
     source_url: &'static str,
 }
 
-const PUBLIC_KNOWLEDGE_TOOL_SOURCES: [ToolSourceSpec; 8] = [
+const PUBLIC_KNOWLEDGE_TOOL_SOURCES: [ToolSourceSpec; 9] = [
     ToolSourceSpec {
         tool_name: "com.vrchat.avatars",
         display_name: "VRChat SDK - Avatars",
@@ -539,6 +539,13 @@ const PUBLIC_KNOWLEDGE_TOOL_SOURCES: [ToolSourceSpec; 8] = [
         vpm_url: "https://vpm.anatawa12.com/vpm.json",
         release_repo: Some("anatawa12/AvatarOptimizer"),
         source_url: "https://github.com/anatawa12/AvatarOptimizer/releases",
+    },
+    ToolSourceSpec {
+        tool_name: "com.anatawa12.continuous-avatar-uploader",
+        display_name: "Continuous Avatar Uploader",
+        vpm_url: "https://vpm.anatawa12.com/vpm.json",
+        release_repo: Some("anatawa12/ContinuousAvatarUploader"),
+        source_url: "https://github.com/anatawa12/ContinuousAvatarUploader/releases",
     },
     ToolSourceSpec {
         tool_name: "jp.lilxyzw.liltoon",
@@ -587,6 +594,23 @@ fn public_knowledge_doc_sources() -> Vec<Value> {
             "error_codes": ["unity_license_inactive", "avatar_upload_permission", "upload_not_allowed"],
             "keywords": ["not yet allowed", "creator status", "license is not active", "no valid unity editor license", "avatar upload"],
             "stage": null,
+            "evidence_type": "official_documentation"
+        }),
+        json!({
+            "entry_id": "cau_v0_3_12_resume_and_errors",
+            "source_url": "https://github.com/anatawa12/ContinuousAvatarUploader/blob/v0.3.12/README.ja.md",
+            "source_title": "Continuous Avatar Uploader README (v0.3.12)",
+            "tool_name": "com.anatawa12.continuous-avatar-uploader",
+            "tool_version": "0.3.12",
+            "symptom": "CAU連続アップロード前の検証失敗・Upload対象確認・Script欠損によるビルド失敗",
+            "apply_condition": "CAU 0.3.12 を用いてPrefab生成後のBuild・Upload・再開判断を行う場合",
+            "remedy_candidates": [
+                "Missing Script / VPMパッケージ欠損時は依存解決または対象Component確認後に再生成する（空代替で続行しない）。",
+                "既存アップロード済みBlueprint IDやプラットフォーム差分がある設定は自動一括選択に含めず、CAU Inspectorで本人が目視確認する。"
+            ],
+            "error_codes": ["missing_script_dependency_guids", "unity_batchmode_failed", "vpm_dependency_error", "upload_review_required"],
+            "keywords": ["continuous avatar uploader", "cau", "uploadsetting", "blueprint id", "missing script"],
+            "stage": "Unity Batchmode",
             "evidence_type": "official_documentation"
         }),
         json!({

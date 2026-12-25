@@ -174,8 +174,9 @@ class ModBaseAndVisualQaPythonTests(unittest.TestCase):
             res_dir = unity / ".kaihenfactory/results"
             ev_dir = unity / ".kaihenfactory/events"
             prefabs_dir = unity / "Assets/KaihenFactory/Prefabs"
+            cau_dir = unity / "Assets/Uploader/KaihenFactory"
             prev_dir = unity / ".kaihenfactory/previews" / sel_id
-            for d in (req_dir, res_dir, ev_dir, prefabs_dir, prev_dir):
+            for d in (req_dir, res_dir, ev_dir, prefabs_dir, cau_dir, prev_dir):
                 d.mkdir(parents=True)
 
             req_row = {
@@ -188,13 +189,16 @@ class ModBaseAndVisualQaPythonTests(unittest.TestCase):
             prefab_file = prefabs_dir / f"{sel_id}.prefab"
             prefab_file.write_text("%YAML 1.1\n", encoding="utf-8")
             (prefabs_dir / f"{sel_id}.prefab.meta").write_text(f"guid: {p_guid}\n", encoding="utf-8")
+            (cau_dir / f"{sel_id}.asset").write_text("cau", encoding="utf-8")
+            (cau_dir / f"{sel_id}.asset.meta").write_text("guid: " + "d" * 32 + "\n", encoding="utf-8")
 
             res_obj = {
                 "selection_id": sel_id,
                 "request_hash": kaihen.request_hash(req_row),
-                "state": "upload_ready",
+                "state": "cau_registered",
                 "output_prefab_guid": p_guid,
                 "output_prefab_path": f"Assets/KaihenFactory/Prefabs/{sel_id}.prefab",
+                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_id}.asset",
                 "visual_qa_status": "review_required",
                 "preview_status": "skipped",
                 "preview_paths": [],
@@ -626,14 +630,15 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 json.dumps(current_failed_req),
             ]) + "\n", encoding="utf-8")
             (sources / "results.ndjson").write_text("\n".join([
-                json.dumps({"selection_id": sel_missing_preview, "state": "upload_ready",
-                            "current_prefab_sha256": "face", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"],
+                json.dumps({"selection_id": sel_missing_preview, "state": "cau_registered",
+                            "current_prefab_sha256": "face", "current_cau_present": True,
+                            "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"],
                             "has_complete_previews": False, "visual_qa_status": "passed"}),
-                json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "upload_ready", "output_prefab_guid": "4" * 32, "current_prefab_sha256": "dead", "preview_status": "skipped", "preview_paths": []}),
-                json.dumps({"selection_id": sel_review, "request_hash": "", "state": "upload_ready", "output_prefab_guid": "5" * 32, "current_prefab_sha256": "beef", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "upload_ready", "output_prefab_guid": "6" * 32, "current_prefab_sha256": "cafe", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "face_preview_path": ".kaihenfactory/previews/" + sel_pass + "/face.png", "expression_status": "rendered", "expression_reason": "", "expression_skipped_reasons": ["スキップ理由"], "expression_presets": [{"id": "mode_smile", "display_name": "Smile", "preview_path": ".kaihenfactory/previews/" + sel_pass + "/expression_1.png", "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "Fcl_ALL_Joy", "value": 80.0, "enabled": True}]}], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "upload_ready", "output_prefab_guid": "7" * 32, "current_prefab_sha256": "face", "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
-                json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "upload_ready", "output_prefab_guid": "8" * 32, "current_prefab_sha256": "feed", "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_legacy, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "4" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_legacy}.asset", "current_prefab_sha256": "dead", "current_cau_present": True, "preview_status": "skipped", "preview_paths": []}),
+                json.dumps({"selection_id": sel_review, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "5" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_review}.asset", "current_prefab_sha256": "beef", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "review_required", "visual_qa_summary": "suspect", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_pass, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "6" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_pass}.asset", "current_prefab_sha256": "cafe", "current_cau_present": True, "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "face_preview_path": ".kaihenfactory/previews/" + sel_pass + "/face.png", "expression_status": "rendered", "expression_reason": "", "expression_skipped_reasons": ["スキップ理由"], "expression_presets": [{"id": "mode_smile", "display_name": "Smile", "preview_path": ".kaihenfactory/previews/" + sel_pass + "/expression_1.png", "overrides": [{"kind": "blendshape", "target_path": "Body", "name": "Fcl_ALL_Joy", "value": 80.0, "enabled": True}]}], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_per_item, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "7" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_per_item}.asset", "current_prefab_sha256": "face", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "", "target_character": "", "profile_id": "", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
+                json.dumps({"selection_id": sel_mf_from_res, "request_hash": "", "state": "cau_registered", "output_prefab_guid": "8" * 32, "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sel_mf_from_res}.asset", "current_prefab_sha256": "feed", "current_cau_present": True, "fit_mode": "mochifitter", "source_character": "milltina", "target_character": "inaba", "profile_id": "911->195", "preview_status": "rendered", "preview_paths": ["a.png", "b.png", "c.png", "d.png"], "has_complete_previews": True, "visual_qa_status": "passed", "visual_qa_summary": "ok", "visual_qa_checks": [], "mod_base_applied_removals": ["Cloth_Dress"], "mod_base_remaining_active": []}),
             ]) + "\n", encoding="utf-8")
             old_error_event = {
                 "event_id": "old-candidate-error", "event_type": "error", "attempt_id": "old-attempt-1",
@@ -748,7 +753,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                 ).fetchall())
                 self.assertEqual(uploads[sel_legacy], ("upload_review_required", False))
                 self.assertEqual(uploads[sel_review], ("upload_review_required", True))
-                self.assertEqual(uploads[sel_pass], ("upload_ready", False))
+                self.assertEqual(uploads[sel_pass], ("cau_registered", False))
                 self.assertEqual(uploads[sel_missing_preview], ("upload_review_required", False))
                 expr_row = con.execute(
                     "select face_preview_path, expression_status, expression_reason, "
@@ -1091,8 +1096,10 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
             ]) + "\n", encoding="utf-8")
 
             (sources_src / "results.ndjson").write_text(json.dumps({
-                "selection_id": sel_ok, "request_hash": "r1" * 32, "state": "upload_ready",
-                "output_prefab_guid": "9" * 32, "current_prefab_sha256": "p" * 64, "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                "selection_id": sel_ok, "request_hash": "r1" * 32, "state": "cau_registered",
+                "output_prefab_guid": "9" * 32, "upload_setting_id": "8" * 32,
+                "current_prefab_sha256": "p" * 64, "current_cau_present": True,
+                "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
                 "mochifitter_stage1_config": None, "mochifitter_stage2_config": None,
                 "converted_outfit_prefab_paths": [], "converted_outfit_prefab_guids": [],
                 "requested_visibility": "private", "visibility_note": "private", "scale_compensation": None,
@@ -1116,7 +1123,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     "event_id": "e1", "event_type": "upload", "attempt_id": "a1", "selection_id": sel_ok,
                     "stage": "upload", "symptom": None, "occurred_at": "2026-12-01T00:00:00Z",
                     "request_hash": "r1" * 32, "output_prefab_guid": "9" * 32, "prefab_sha256": "p" * 64,
-                    "platform": "windows", "upload_result": "success",
+                    "upload_setting_id": "8" * 32, "platform": "windows", "upload_result": "success",
                     "blueprint_id": "avtr_12345678-1234-1234-1234-123456789012", "source": "cau",
                     "occurred_at_epoch_ms": 1764547200000, "error_code": None, "missing_guids": [],
                     "script_guids": [], "target_guid": None, "issue_id": None, "occurrence_event_id": None,
@@ -1129,7 +1136,7 @@ class DbtModBaseAndVisualGateIntegrationTests(unittest.TestCase):
                     "event_id": "e2", "event_type": "error", "attempt_id": "a2", "selection_id": sel_err,
                     "stage": "Unity Batchmode", "symptom": "Missing script", "occurred_at": "2026-12-01T01:00:00Z",
                     "request_hash": "r2" * 32, "output_prefab_guid": None, "prefab_sha256": None,
-                    "platform": None, "upload_result": None,
+                    "upload_setting_id": None, "platform": None, "upload_result": None,
                     "blueprint_id": None, "source": "logs", "occurred_at_epoch_ms": 1764550800000,
                     "error_code": "missing_script_dependency_guids", "missing_guids": ["f" * 32],
                     "script_guids": ["f" * 32], "target_guid": av_guid, "issue_id": None,
@@ -1526,10 +1533,12 @@ class UploadResultReconciliationTests(unittest.TestCase):
             out_guid = "3" * 32
             prefab_sha = "4" * 64
             result = {
-                "selection_id": win_sid, "request_hash": win_hash, "state": "upload_ready",
+                "selection_id": win_sid, "request_hash": win_hash, "state": "cau_registered",
                 "attempt_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "output_prefab_guid": out_guid,
-                "current_prefab_sha256": prefab_sha, "fit_mode": "native", "source_character": None, "target_character": None,
+                "upload_setting_id": f"Assets/Uploader/KaihenFactory/{win_sid}.asset",
+                "current_prefab_sha256": prefab_sha, "current_cau_present": True,
+                "fit_mode": "native", "source_character": None, "target_character": None,
                 "profile_id": None, "mochifitter_stage1_config": None,
                 "mochifitter_stage2_config": None, "converted_outfit_prefab_paths": [],
                 "converted_outfit_prefab_guids": [], "requested_visibility": "private",
@@ -1547,7 +1556,8 @@ class UploadResultReconciliationTests(unittest.TestCase):
                 "attempt_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "selection_id": lock_sid,
                 "stage": "入力確認", "symptom": "別の処理が実行中のため、改変を開始できませんでした。",
                 "occurred_at": "2026-12-01T02:00:00Z", "request_hash": lock_hash,
-                "output_prefab_guid": None, "prefab_sha256": None, "platform": None, "upload_result": None, "blueprint_id": None, "source": "writer_lock",
+                "output_prefab_guid": None, "prefab_sha256": None, "upload_setting_id": None,
+                "platform": None, "upload_result": None, "blueprint_id": None, "source": "writer_lock",
                 "occurred_at_epoch_ms": 1764554400000, "error_code": "writer_lock_busy",
                 "missing_guids": [], "script_guids": [], "target_guid": None, "issue_id": None,
                 "occurrence_event_id": None, "cause": None, "resolution": None, "evidence": None,
@@ -1580,7 +1590,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
                     [lock_sid],
                 ).fetchone()
             self.assertEqual(uploads[lock_sid], "stopped")
-            self.assertEqual(uploads[win_sid], "upload_ready")
+            self.assertEqual(uploads[win_sid], "cau_registered")
             self.assertIsNotNone(issue)
             self.assertEqual(issue[0], "error")
             self.assertEqual(issue[1], "writer_lock_busy")
@@ -1616,6 +1626,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
                     "name": item_name, "product_type": "3D衣装",
                     "purchased": True, "saved": True, "image_uri": None, "source": "synthetic", "packages": [],
                 })
+                setting = f"Assets/Uploader/KaihenFactory/{sid}.asset"
                 requests.append({
                     "selection_id": sid, "origin": "manual", "decision": "accepted",
                     "request_hash": req_hash.lower(), "saved_at_ns": 1,
@@ -1639,8 +1650,10 @@ class UploadResultReconciliationTests(unittest.TestCase):
                     "caveats": [], "proposal_reason": None, "condition_hash": None,
                 })
                 results.append({
-                    "selection_id": sid, "request_hash": req_hash.lower(), "state": "upload_ready",
-                    "attempt_id": attempt, "output_prefab_guid": out_guid, "current_prefab_sha256": prefab_sha, "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
+                    "selection_id": sid, "request_hash": req_hash.lower(), "state": "cau_registered",
+                    "attempt_id": attempt, "output_prefab_guid": out_guid, "upload_setting_id": setting,
+                    "current_prefab_sha256": prefab_sha, "current_cau_present": True,
+                    "fit_mode": "native", "source_character": None, "target_character": None, "profile_id": None,
                     "mochifitter_stage1_config": None, "mochifitter_stage2_config": None,
                     "converted_outfit_prefab_paths": [], "converted_outfit_prefab_guids": [],
                     "requested_visibility": "private", "visibility_note": "private",
@@ -1666,8 +1679,9 @@ class UploadResultReconciliationTests(unittest.TestCase):
                     "stage": "upload", "symptom": None, "occurred_at": "2026-12-01T00:00:00Z",
                     "request_hash": req_hash.lower(), "output_prefab_guid": out_guid,
                     "prefab_sha256": prefab_sha or default_sha,
+                    "upload_setting_id": f"Assets/Uploader/KaihenFactory/{sid}.asset",
                     "platform": "windows", "upload_result": "success",
-                    "blueprint_id": blueprint or default_bp, "source": "manual_content_manager",
+                    "blueprint_id": blueprint or default_bp, "source": "cau_0_3_12",
                     "occurred_at_epoch_ms": 1764547200000, "error_code": None, "missing_guids": [],
                     "script_guids": [], "target_guid": None, "issue_id": None, "occurrence_event_id": None,
                     "cause": None, "resolution": None, "evidence": None, "resolution_result": None,
@@ -1702,7 +1716,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             self.assertEqual(rows[request_specs[0][0]]["display_name"], "Aster / Dress A (WINDOWS)")
             for sid, _item_key, _name, _rh, _og, _sha, bp, attempt in request_specs:
                 row = rows[sid]
-                self.assertEqual(row["state"], "upload_confirmed")
+                self.assertEqual(row["state"], "upload_confirmed_cau")
                 self.assertEqual(row["attempt_id"], attempt)
                 self.assertEqual(row["confirmation_status"], "confirmed")
                 self.assertEqual(row["blueprint_id"], bp)
@@ -1716,7 +1730,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             self.assertEqual(pending["confirmation_status"], "pending")
             self.assertEqual(pending["confirmation_label"], "確認中")
             self.assertIsNone(pending["blueprint_id"])
-            self.assertEqual(pending["state"], "upload_ready")
+            self.assertEqual(pending["state"], "cau_registered")
             self.assertEqual(pending["confirmed_event_count"], 0)
             self.assertEqual(rows[request_specs[0][0]]["confirmation_status"], "confirmed")
             self.assertEqual(rows[request_specs[2][0]]["confirmation_status"], "confirmed")
@@ -1748,6 +1762,8 @@ class UploadResultReconciliationTests(unittest.TestCase):
                 "Packages/manifest.json", "Packages/packages-lock.json", "Packages/vpm-manifest.json",
                 "ProjectSettings/ProjectVersion.txt",
                 f"Assets/KaihenFactory/Prefabs/{sid}.prefab.meta",
+                f"Assets/Uploader/KaihenFactory/{sid}.asset",
+                f"Assets/Uploader/KaihenFactory/{sid}.asset.meta",
             )]
 
             def persist(filename, ev):
@@ -1774,7 +1790,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
             self.assertEqual(relinked["confirmation_label"], request_specs[1][6])
             self.assertEqual(relinked["blueprint_id"], request_specs[1][6])
             self.assertEqual(relinked["attempt_id"], request_specs[1][7])
-            self.assertEqual(relinked["state"], "upload_confirmed")
+            self.assertEqual(relinked["state"], "upload_confirmed_cau")
 
             # Vault ledger uses display_name + blueprint/確認中, and request pages never leak blueprint ids.
             import duckdb
@@ -1864,7 +1880,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
                 "platform": "windows",
                 "upload_result": "success",
                 "blueprint_id": blueprint,
-                "source": "cau_0_3_12",  # history recorded before the uploader was removed
+                "source": "cau_0_3_12",
                 "occurred_at_epoch_ms": 1764547200000,
                 "error_code": None,
                 "missing_guids": [],
@@ -1888,10 +1904,11 @@ class UploadResultReconciliationTests(unittest.TestCase):
             result = {
                 "selection_id": sid,
                 "request_hash": req_hash.lower(),
-                "state": "upload_ready",
+                "state": "cau_registered",
                 "attempt_id": attempt,
                 "output_prefab_path": prefab_rel,
                 "output_prefab_guid": out_guid,
+                "upload_setting_id": setting_rel,
                 "fit_mode": "native",
                 "source_character": None,
                 "target_character": None,
@@ -2029,7 +2046,7 @@ class UploadResultReconciliationTests(unittest.TestCase):
                     "select blueprint_id, platforms, pending_updates from main.mart_update_targets where selection_id = ?",
                     [sid],
                 ).fetchone()
-            self.assertEqual(upload, ("upload_confirmed", blueprint, "confirmed"))
+            self.assertEqual(upload, ("upload_confirmed_cau", blueprint, "confirmed"))
             self.assertEqual(target, (blueprint, ["windows"], 0))
 
             # Any real dependency content change still invalidates confirmation and update target.

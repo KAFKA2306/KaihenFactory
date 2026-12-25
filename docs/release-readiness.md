@@ -32,9 +32,9 @@
 | 6 | **通常適用（MA/Setup Outfit）・Face Emo・ModBase 素体制御** | 自律・技術 | **実装・回帰テストあり（実アセット実行は実験的）** | 通常適用の実装と回帰テスト、ModBase の既定衣装除去・個別保持のテストはあるが、実アセットでの Unity Batchmode 出力は未実測。Face Emo は既存設定済み資産の保全（上書き・削除しない）を保証し、自動初期設定は実験的・任意として詳細・実験タブへ隔離 |
 | 7 | **MochiFitter 変換＆混在コーデ** | 自律・技術 | **実験的（表示・回帰テストのみ）** | 4 区分表示と `MochiFitter変換（無料／有料プロファイル）`・変換元/先注記は Step D 実測と回帰テストで確認。実 MochiFitter・実アセットでの変換実行と混在コーデ出力は未実測 |
 | 8 | **通常操作 0 トークン・追加費用 0** | 自律・技術 | **検証済** | dbt 管理モデルをビルド時に [pipeline.json](../dbt/compiled/pipeline.json) へコンパイルし組込 DuckDB で実行。カタログ同期・辞書参照・Vault 生成に外部 AI API 課金なし。CI でコンパイル済み SQL の差分を検査 |
-| 9 | **4 アングル外観・フィット QA** | 自律・技術 | **表示契約は実測・実描画は実験的** | 確認画面の日本語 QA 要約・「着せ替えを確認」・表情なし理由の表示契約は Step D の合成プレビューで実測し、回帰テストあり。実アセットでの 4 アングル描画・視覚 QA 生成は未実測 |
+| 9 | **4 アングル外観・フィット QA** | 自律・技術 | **表示契約は実測・実描画は実験的** | 確認画面の日本語 QA 要約・「外観OK（CAU準備完了へ）」・表情なし理由の表示契約は Step D の合成プレビューで実測し、回帰テストあり。実アセットでの 4 アングル描画・視覚 QA 生成・CAU 設定生成は未実測 |
 | 10 | **購入資産・履歴の非破壊保全** | 自律・技術 | **検証済** | Prefab Variant + Copy-on-Write 採用、NSIS アンインストーラーで `RMDir /r` 禁止と `config.json` / `KaihenFactoryData` 非削除を強制（`test_nsis_installer_preserves_non_destructive_contract`） |
-| 11 | **本人認証・購入・Upload 境界** | 自律・技術 | **境界 UI 検証済（実操作は本人）** | BOOTH Library Manager・Unity Hub・VRChat SDK での本人操作を明示し代理操作を持たない。4 境界カード、送信対象確認モーダル、「VRChat SDKで開く」、着用確認表示を Step D で確認。実認証・実購入・実送信・実着用は外部ゲート |
+| 11 | **本人認証・購入・Upload 境界** | 自律・技術 | **境界 UI 検証済（実操作は本人）** | BOOTH Library Manager・Unity Hub・VRChat SDK での本人操作を明示し代理操作を持たない。4 境界カード、送信対象確認モーダル、「VRChat公式画面で送信開始」、着用確認表示を Step D で確認。実認証・実購入・実送信・実着用は外部ゲート |
 | 12 | **配布・ライセンス・SBOM・媒体一式** | 自律・技術 | **整備済（最終候補は CI を正本）** | SPDX 監査・SBOM（2.3）・NSIS インストーラー・ポータブル ZIP・公開素材・[booth-listing.md](booth-listing.md)・[SUPPORT.md](../SUPPORT.md)・[feature-guarantee.md](feature-guarantee.md)・[ux-blueprint.md](ux/ux-blueprint.md) を整備。最終成果物のサイズ・ハッシュは CI の `candidate-<run_id>-1` と `SHA256SUMS.txt` を正本とする |
 | 13 | **VRChat 実機着用（3 系統）＆商業公開** | **オーナー実機** | **未実施（外部ゲート）** | 実 VRChat クライアントでのアップロード・着用確認（Windows / Quest / iOS）、実アセットでの通し実測、初見の人間による実地観察、`[要確定]` 法務/価格項目記入（下記 §4 参照） |
 
@@ -62,7 +62,7 @@
 以下は自動テスト・隔離 fixture・CI 環境では代替できない **オーナー本人の実機環境・法的判断が必要なゲート** です。
 
 1. **実アセットでの通し実測と VRChat 実機アップロード＆着用テスト（3 系統必須）**
-   - [ ] **実アセットでのアプリ内実行**: 実 BOOTH 購入資産を使い、通常適用・MochiFitter 変換・混在コーデ・再開・既存資産保全・4 アングル描画・視覚 QA 生成・VRChat SDK への引き渡しの通し結果を確認する（現行分類は「実験的」。実測できた範囲だけを保証へ昇格する）。
+   - [ ] **実アセットでのアプリ内実行**: 実 BOOTH 購入資産を使い、通常適用・MochiFitter 変換・混在コーデ・再開・既存資産保全・4 アングル描画・視覚 QA 生成・CAU 設定生成の通し結果を確認する（現行分類は「実験的」。実測できた範囲だけを保証へ昇格する）。
    - [ ] **Windows PC 版**: 配布候補 `KaihenFactory-Setup.exe` から導入 → 実アセットで生成 → 4 アングル QA 承認 → 本人 VRChat SDK ログイン＆Upload → VRChat `Avatars` メニューで着用確認
    - [ ] **Android / Quest 版**: `Android Build Support` 導入済み環境で Quest 対象を生成 → Upload（または `Build and Test New Build`）→ 実機/Android VRChat で着用確認
    - [ ] **iOS 版**: `iOS Build Support` 導入済み環境で iOS 対象を生成 → Upload → 実機で着用確認

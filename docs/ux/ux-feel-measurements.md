@@ -38,7 +38,7 @@ ux_ack_ms stage=st_outcome ms=15.28
 - `st_verify_preview` は Step 3 確認カード・日本語視覚QA要約・「着せ替えを確認」が初回描画で現れるまで。
 - `st_consent` は「外部確認（本人操作）」カードと「再診断して確認」が現れるまで。
 - `st_resume_consent` は「再診断して確認」クリックから実行中表示が現れるまで。
-- `st_publish` は「VRChat SDKで開く」（計測当時の名称は「VRChatに送る」）クリックから「VRChat送信対象の確認」モーダルが現れるまで。
+- `st_publish` は「VRChatに送る」クリックから「VRChat送信対象の確認」モーダルが現れるまで。
 - `st_resume_publish` は「送信結果を再照合」クリックから再照合中表示が現れるまで。
 - `st_wear` / `st_resume_wear` / `st_outcome` は「VRChatで実際に着用できたら記録」の1クリックから、記録済みバッジ・次回下書き状態・次回 CTA が同一フレームで確認できたため同じ実測値です。
 
