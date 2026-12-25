@@ -1962,7 +1962,7 @@ fn render_main_outfit_card(
                     pending.select_outfit_preview = Some(key.clone());
                 }
             }
-        } else if row.tier.is_some() {
+        } else if row.owner_unavailable_reason.is_none() && row.tier.is_some() {
             if row.booth_url.is_empty() {
                 ui.label(
                     egui::RichText::new("URL未確認")
@@ -1971,7 +1971,11 @@ fn render_main_outfit_card(
                 )
                 .on_hover_text("購入ページのURLを確認できません。");
             } else {
-                if ui.add_enabled(idle, theme::primary_button("BOOTHで購入"))
+                let cta_label = match row.tier {
+                    Some(MainTier::ReadyFree | MainTier::AdaptFree) => "無料で入手",
+                    _ => "BOOTHで購入",
+                };
+                if ui.add_enabled(idle, theme::primary_button(cta_label))
                     .on_hover_text("保存すると自動で続きます")
                     .clicked()
                 {
@@ -1979,7 +1983,7 @@ fn render_main_outfit_card(
                     pending.payment_wait = Some(row.clone());
                 }
             }
-        } else if row.unowned_public_candidate && !row.booth_url.is_empty() {
+        } else if row.owner_unavailable_reason.is_none() && row.unowned_public_candidate && !row.booth_url.is_empty() {
             if ui.add_enabled(idle, egui::Button::new("BOOTHで購入")).clicked() {
                 pending.open_url = Some(row.booth_url.clone());
             }
@@ -5985,6 +5989,7 @@ struct App {
     items: Vec<String>,
     preview_outfit_key: Option<String>,
     trial_failure: Option<String>,
+    main_outfit_rows_cache: std::cell::RefCell<Option<(u64, Vec<MainOutfitRow>)>>,
     main_tier_picked: bool,
     main_show_avatar_picker: bool,
     name: String,
@@ -6137,6 +6142,7 @@ impl App {
             items: vec![],
             preview_outfit_key: None,
             trial_failure: None,
+            main_outfit_rows_cache: std::cell::RefCell::new(None),
             main_tier_picked: false,
             main_show_avatar_picker: false,
             name: String::new(),
@@ -9626,6 +9632,53 @@ impl App {
             return Vec::new();
         };
         let fail_closed = self.catalog.compatibility_dictionary_fail_closed.is_some();
+        let cache_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            avatar_key.hash(&mut hasher);
+            avatar_id.hash(&mut hasher);
+            fail_closed.hash(&mut hasher);
+            self.catalog.products.len().hash(&mut hasher);
+            for p in &self.catalog.products {
+                p.product_key.hash(&mut hasher);
+                p.product_id.hash(&mut hasher);
+                p.name.hash(&mut hasher);
+                p.can_add_item.hash(&mut hasher);
+                p.selection_block_reason.hash(&mut hasher);
+                p.image_uri.hash(&mut hasher);
+            }
+            self.catalog.compatibility_dictionary.len().hash(&mut hasher);
+            for dict in &self.catalog.compatibility_dictionary {
+                if dict["avatar_product_id"].as_str().map(str::trim) != Some(avatar_id) {
+                    continue;
+                }
+                dict["item_product_id"].as_str().hash(&mut hasher);
+                dict["item_name"].as_str().hash(&mut hasher);
+                dict["compatibility_tier"].as_str().hash(&mut hasher);
+                dict["is_confirmed"].as_bool().hash(&mut hasher);
+                dict["reason_label_ja"].as_str().hash(&mut hasher);
+                dict["reason_code"].as_str().hash(&mut hasher);
+                dict["booth_url_item"].as_str().hash(&mut hasher);
+                dict["match_route"].as_str().hash(&mut hasher);
+                dict["source_character"].as_str().hash(&mut hasher);
+                dict["target_character"].as_str().hash(&mut hasher);
+            }
+            self.catalog.free_booth_candidates.len().hash(&mut hasher);
+            for cand in &self.catalog.free_booth_candidates {
+                cand.selection_role.hash(&mut hasher);
+                cand.product_id.hash(&mut hasher);
+                cand.title.hash(&mut hasher);
+                cand.booth_url.hash(&mut hasher);
+                cand.thumbnail_url.hash(&mut hasher);
+                cand.matched_avatar_keys.hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if let Some((cached_hash, cached)) = self.main_outfit_rows_cache.borrow().as_ref() {
+            if *cached_hash == cache_hash {
+                return cached.clone();
+            }
+        }
         let mut rows = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         for dict in &self.catalog.compatibility_dictionary {
@@ -9643,11 +9696,14 @@ impl App {
                 .find(|p| p.product_id.as_deref().map(str::trim) == Some(item_id.as_str()));
             let raw_name = dict["item_name"].as_str().unwrap_or("").trim();
             let cleaned = strip_internal_identifiers(raw_name);
-            let item_name = if cleaned.is_empty() || cleaned == "（ID省略）" {
+            let is_missing_or_numeric = |s: &str| {
+                s.is_empty() || s == "（ID省略）" || s.bytes().all(|b| b.is_ascii_digit())
+            };
+            let item_name = if is_missing_or_numeric(&cleaned) {
                 local_match
                     .map(|p| strip_internal_identifiers(&p.name))
-                    .filter(|name| !name.is_empty() && name != "（ID省略）")
-                    .unwrap_or_else(|| "衣装".to_owned())
+                    .filter(|name| !is_missing_or_numeric(name))
+                    .unwrap_or_else(|| "商品名未取得".to_owned())
             } else {
                 cleaned
             };
@@ -9661,7 +9717,7 @@ impl App {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or("準備中");
-                    format!("所持済みの商品ですが、まだ選べる状態ではありません（{reason}）。")
+                    format!("所持済み・{reason}")
                 })
             } else {
                 None
@@ -9797,6 +9853,7 @@ impl App {
                 });
             }
         }
+        *self.main_outfit_rows_cache.borrow_mut() = Some((cache_hash, rows.clone()));
         rows
     }
 
@@ -12225,6 +12282,7 @@ impl App {
                                     // "error" or public-catalog warnings.
                                     self.set_task_success(final_status, output.clone());
                                     if task == "create-avatar" {
+                                        self.trial_failure = None;
                                         self.completed_trial_selection_id = self.last_trial_selection_id.clone();
                                         self.last_sparkle_selection_id = None;
                                         self.tryon_flash_started_at = None;
@@ -23360,7 +23418,7 @@ KaihenFactory 0.1.0 | task: check-setup
             labels.iter().any(|l| l.contains("URL未確認")),
             "unsafe unowned URL must fail closed: {labels:?}"
         );
-        assert!(ux_clickable_count(&update, "BOOTHで購入") >= 1);
+        assert!(ux_clickable_count(&update, "無料で入手") >= 1);
 
         // Within-tier search filters only the selected tier.
         app.main_tier = MainTier::ReadyPaid;
@@ -23988,18 +24046,18 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(by_id("3007").tier, None);
         assert!(by_id("3007").reason.as_deref().unwrap().contains("費用が公開情報で未確認"));
 
-        // Every unowned confirmed tier renders in its own tab with BOOTHで購入 and no fake wear CTA.
-        for (tier, name) in [
-            (MainTier::ReadyFree, "未所持・通常無料"),
-            (MainTier::ReadyPaid, "未所持・通常有料"),
-            (MainTier::AdaptFree, "未所持・変換無料"),
-            (MainTier::AdaptPaid, "未所持・変換有料"),
+        // Every unowned confirmed tier renders in its own tab with a matching BOOTH CTA and no fake wear CTA.
+        for (tier, name, expected_cta) in [
+            (MainTier::ReadyFree, "未所持・通常無料", "無料で入手"),
+            (MainTier::ReadyPaid, "未所持・通常有料", "BOOTHで購入"),
+            (MainTier::AdaptFree, "未所持・変換無料", "無料で入手"),
+            (MainTier::AdaptPaid, "未所持・変換有料", "BOOTHで購入"),
         ] {
             app.main_tier = tier;
             let update = ux_accesskit_run(&mut app, Vec::new());
             let labels = ux_tree_labels(&update);
             assert!(labels.iter().any(|l| l == name), "tier {tier:?} must show unowned item {name}: {labels:?}");
-            assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
+            assert_eq!(ux_clickable_count(&update, expected_cta), 1, "tier {tier:?} must show one {expected_cta} CTA: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "この服を試す"), 0, "unowned item must not show wear CTA: {labels:?}");
         }
         // Unconfirmed / unsupported rows stay outside the 4 tier tabs and offer no purchase CTA.
@@ -24010,10 +24068,10 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
-        assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "only the confirmed tier row may have BOOTHで購入: {labels:?}");
+        assert_eq!(ux_clickable_count(&update, "無料で入手"), 1, "only the confirmed free tier row may have 無料で入手: {labels:?}");
 
-        // Clicking BOOTHで購入 records a payment wait bound to the current avatar and outfit.
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        // Clicking 無料で入手 records a payment wait bound to the current avatar and outfit.
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, buy_id, None);
         let wait = app.main_payment_wait.clone().expect("payment wait");
         assert_eq!(wait.avatar_key, "local:av");
@@ -24041,7 +24099,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         // Re-arm wait and simulate the outfit being downloaded/owned + dictionary confirmed.
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, buy_id, None);
         assert!(app.main_payment_wait.is_some());
         let owned = ux_batch_prefab_product(
@@ -24397,7 +24455,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         app.main_tier = MainTier::ReadyFree;
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let ms_payment = ux_ack_measure_action(
             &mut app,
             buy_id,
@@ -25125,5 +25183,78 @@ KaihenFactory 0.1.0 | task: check-setup
                 "rendered text {needle:?} clipped outside central panel {central_left}..{central_right}: {rect:?}"
             );
         }
+    }
+
+    #[test]
+    fn item423_numeric_id_and_owned_unavailable_and_trial_failure_clear() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.ready = true;
+        app.paths = [root.path().to_string_lossy().into_owned(), root.path().to_string_lossy().into_owned()];
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let mut owned_blocked = ux_batch_prefab_product(
+            "local:blocked", "ましゅまろPB", "clothing", "2001", &"2".repeat(32),
+            "blocked/pkg.unitypackage", &"b".repeat(64), 0,
+        );
+        owned_blocked.selection_block_reason = Some("改変対象外".to_owned());
+        owned_blocked.selection_role = Some("other".to_owned());
+        owned_blocked.can_add_item = false;
+        app.catalog.products = vec![avatar, owned_blocked];
+        app.avatar = Some("local:av".to_owned());
+        app.catalog.compatibility_dictionary = vec![
+            json!({
+                "avatar_product_id": "1001",
+                "item_product_id": "2001",
+                "item_name": "2001",
+                "compatibility_tier": "ready_free",
+                "is_confirmed": true,
+                "booth_url_item": "https://booth.pm/ja/items/2001"
+            }),
+            json!({
+                "avatar_product_id": "1001",
+                "item_product_id": "2002",
+                "item_name": "2002",
+                "compatibility_tier": "unsupported_with_reason",
+                "is_confirmed": false,
+                "reason_code": "unconfirmed"
+            }),
+        ];
+        app.main_tier = MainTier::ReadyFree;
+        let rows = app.main_outfit_rows();
+        let blocked = rows.iter().find(|r| r.item_product_id == "2001").expect("owned blocked row");
+        assert_eq!(blocked.item_name, "ましゅまろPB", "numeric-only dict name must fall back to local product name");
+        assert_eq!(blocked.owner_unavailable_reason.as_deref(), Some("所持済み・改変対象外"));
+        let missing = rows.iter().find(|r| r.item_product_id == "2002").expect("unowned numeric row");
+        assert_eq!(missing.item_name, "商品名未取得", "numeric-only name without local match must not show raw ID");
+
+        // Same-length mutation must invalidate the content-hashed cache.
+        app.catalog.products[1].name = "ましゅまろPB改".to_owned();
+        app.catalog.products[1].selection_block_reason = Some("一時停止".to_owned());
+        let rows_after = app.main_outfit_rows();
+        let blocked_after = rows_after.iter().find(|r| r.item_product_id == "2001").expect("owned blocked row after mutation");
+        assert_eq!(blocked_after.item_name, "ましゅまろPB改", "cache must update when name changes at same length");
+        assert_eq!(blocked_after.owner_unavailable_reason.as_deref(), Some("所持済み・一時停止"), "cache must update when selection_block_reason changes at same length");
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 0, "owned unavailable card must not show BOOTHで購入");
+        assert_eq!(ux_clickable_count(&update, "無料で入手"), 0, "owned unavailable card must not show 無料で入手");
+
+        // Verify trial_failure is cleared on reselect ("別の服を選ぶ").
+        let selectable = ux_batch_prefab_product(
+            "local:ok", "通常ワンピ", "clothing", "2003", &"3".repeat(32),
+            "ok/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app.catalog.products.push(selectable);
+        app.preview_outfit_key = Some("local:ok".to_owned());
+        app.trial_failure = Some("前回の失敗".to_owned());
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let reselect = ux_find_clickable(&update, "別の服を選ぶ");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, reselect, None);
+        assert!(app.trial_failure.is_none(), "reselecting another outfit must clear trial_failure");
     }
 }
