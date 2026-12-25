@@ -504,8 +504,54 @@ impl Product {
     fn can_avatar(&self) -> bool {
         self.can_select_avatar
     }
+    fn is_non_humanoid_prop_item(&self) -> bool {
+        if self.role() != "clothing" {
+            return false;
+        }
+        let Some(ref target) = self.default_item_prefab else {
+            return false;
+        };
+        let target_guid = target.guid.to_lowercase();
+        let prefab = self
+            .packages
+            .iter()
+            .flat_map(|pkg| pkg.prefabs.iter())
+            .find(|pf| pf.guid.to_lowercase() == target_guid);
+        let Some(pf) = prefab else {
+            return false;
+        };
+        if !pf.inspected
+            || !pf.has_skinned_mesh
+            || pf.is_humanoid
+            || pf.has_modular_avatar
+            || pf.has_vrcfury
+            || pf.attachable_paths.is_empty()
+        {
+            return false;
+        }
+        const HUMANOID_BONES: &[&str] = &[
+            "hips",
+            "spine",
+            "chest",
+            "upperchest",
+            "neck",
+            "head",
+            "leftshoulder",
+            "rightshoulder",
+            "leftupperarm",
+            "rightupperarm",
+            "leftupperleg",
+            "rightupperleg",
+        ];
+        !pf.attachable_paths.iter().any(|path| {
+            path.split('/').any(|seg| {
+                let lower = seg.trim().to_ascii_lowercase();
+                HUMANOID_BONES.iter().any(|b| lower == *b)
+            })
+        })
+    }
     fn can_item(&self) -> bool {
-        self.can_add_item
+        self.can_add_item && !self.is_non_humanoid_prop_item()
     }
     fn can_remove_item(&self) -> bool {
         self.can_remove_item
@@ -9711,12 +9757,15 @@ impl App {
             let owner_product_key = owner.map(|p| p.product_key.clone());
             let owner_unavailable_reason = if owner_product_key.is_none() {
                 local_match.map(|p| {
-                    let reason = p
-                        .selection_block_reason
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("準備中");
+                    let reason = if p.is_non_humanoid_prop_item() {
+                        "対象外"
+                    } else {
+                        p.selection_block_reason
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("準備中")
+                    };
                     format!("所持済み・{reason}")
                 })
             } else {
@@ -17033,6 +17082,20 @@ impl eframe::App for StartupApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let panic_root = resolve_app_root(std::env::current_dir().ok(), std::env::current_exe().ok()).ok();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "KaihenFactory {} panic\n{info}\n\nBacktrace:\n{bt}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        eprintln!("{report}");
+        if let Some(ref root) = panic_root {
+            write_panic_report(root, &report);
+        }
+        prev_hook(info);
+    }));
     if let Some(code) = try_run_cli_subcommand() {
         std::process::exit(code);
     }
@@ -17046,17 +17109,6 @@ fn main() -> eframe::Result<()> {
                 .show();
             std::process::exit(1);
         });
-    let panic_root = root.clone();
-    let prev_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let bt = std::backtrace::Backtrace::force_capture();
-        let report = format!(
-            "KaihenFactory {} GUI panic\n{info}\n\nBacktrace:\n{bt}\n",
-            env!("CARGO_PKG_VERSION")
-        );
-        write_panic_report(&panic_root, &report);
-        prev_hook(info);
-    }));
     let lock_dir = root.join(".kaihenfactory");
     if let Err(e) = fs::create_dir_all(&lock_dir) {
         eprintln!("GUIロックの保存先を作成できません: {e}");
