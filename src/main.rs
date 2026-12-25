@@ -1384,19 +1384,29 @@ fn parse_progress_step(raw: &str) -> Option<(u8, u8, String)> {
 }
 
 fn strip_internal_identifiers(raw: &str) -> String {
-    let uuid_re = regex::Regex::new(
-        r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-    )
-    .expect("uuid regex");
+    static UUID_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static VR_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static OWNER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static HASH_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let uuid_re = UUID_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        )
+        .expect("uuid regex")
+    });
     let mut cleaned = uuid_re.replace_all(raw, "（ID省略）").into_owned();
-    let vr_re = regex::Regex::new(r"(?i)\b(?:avtr|usr)_[0-9a-f-]{36}\b").expect("vr id regex");
+    let vr_re = VR_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:avtr|usr)_[0-9a-f-]{36}\b").expect("vr id regex")
+    });
     cleaned = vr_re.replace_all(&cleaned, "（VRChat ID省略）").into_owned();
-    let owner_re = regex::Regex::new(
-        r"(?i)\b(?:pid|command|started_at_utc|condition_hash)=[^,\)\n]*",
-    )
-    .expect("owner regex");
+    let owner_re = OWNER_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:pid|command|started_at_utc|condition_hash)=[^,\)\n]*")
+            .expect("owner regex")
+    });
     cleaned = owner_re.replace_all(&cleaned, "").into_owned();
-    let hash_re = regex::Regex::new(r"(?i)\b[0-9a-f]{32,64}\b").expect("hash regex");
+    let hash_re = HASH_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b[0-9a-f]{32,64}\b").expect("hash regex")
+    });
     cleaned = hash_re.replace_all(&cleaned, "（ID省略）").into_owned();
     cleaned
         .replace("()", "")
