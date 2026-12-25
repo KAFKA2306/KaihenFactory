@@ -2422,14 +2422,21 @@ impl InspectProject {
         let path = parent.join(format!("kfi-{}", &Uuid::new_v4().simple().to_string()[..8]));
         fs::create_dir(&path).map_err(|e| format!("検査用projectを作成できません: {e}"))?;
         let project = Self { path };
+        eprintln!(
+            "InspectProject: clone start ({})",
+            project.path.file_name().and_then(|s| s.to_str()).unwrap_or("kfi")
+        );
         for name in INSPECT_CLONE_DIRS {
             let source = unity.join(name);
             if source.is_dir() {
+                eprintln!("InspectProject: copying {name}");
                 copy_inspect_tree(&source, &project.path.join(name), name)?;
+                eprintln!("InspectProject: copied {name}");
             }
         }
         fs::create_dir_all(project.path.join("Assets")).map_err(|e| e.to_string())?;
         fs::create_dir_all(project.path.join("Library/KaihenFactory")).map_err(|e| e.to_string())?;
+        eprintln!("InspectProject: clone ready");
         Ok(project)
     }
 
@@ -2484,6 +2491,7 @@ pub fn stage_inspect_closures(
         if by_pkg.is_empty() {
             return Ok(staged_paths);
         }
+        eprintln!("stage_inspect_closures: staging {} package(s)", by_pkg.len());
 
         let run_tag = &Uuid::new_v4().simple().to_string()[..8];
         let mut staged_guids: HashMap<String, String> = HashMap::new();
@@ -2493,6 +2501,7 @@ pub fn stage_inspect_closures(
             .map_err(|e| e.to_string())?;
 
         for ((pkg_source, expected), pkg_items) in by_pkg {
+            eprintln!("stage_inspect_closures: opening package ({} item(s))", pkg_items.len());
             let pkg_file = package_path(booth, &pkg_source)?;
             let Some(opened) = open_verified_archive(&pkg_file, &expected, scratch.path(), 0)? else {
                 continue;
