@@ -1602,7 +1602,7 @@ pub fn cancel_pending(
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
+        return Err("Unityを閉じて「中断を取り消して再開」を押してください。".into());
     }
     let (out_p, cau_p) = output_paths(&id);
     let mut output_candidates: BTreeSet<String> = BTreeSet::from([
@@ -1793,7 +1793,7 @@ pub fn dismiss_generated(
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
+        return Err("Unityを閉じて「中断を取り消して再開」を押してください。".into());
     }
     let dismiss_id = Uuid::new_v4().to_string();
     let mut rec = originals[0]
@@ -1840,7 +1840,7 @@ pub fn approve_visual_review(
     if active.exists()
         && read_json(&active)?.get("selection_id").and_then(Value::as_str) == Some(id.as_str())
     {
-        return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
+        return Err("Unityを閉じて「中断を取り消して再開」を押してください。".into());
     }
 
     let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json"))?;
@@ -4205,12 +4205,6 @@ pub fn parse_create_avatar_request_args(
         return Err("Usage: kaihen.py create-avatar --selection-id <id> --unity-only".into());
     }
     Ok((review, selection_ids, unity_only))
-}
-
-#[allow(dead_code)]
-pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), String> {
-    let parsed = parse_create_avatar_request_args(args)?;
-    Ok((parsed.0, parsed.1))
 }
 
 const UNITY_RESUME_STAGES: [&str; 2] = ["Unity Batchmode", "生成結果の確定"];
