@@ -1,5 +1,7 @@
 # MISSION
 
+利用者が衣装と出会い、自分のアバターに2クリックで着せて完成した姿を楽しみ、見せたくなり、VRChatで使い、その経験から次の着せ替えへ進む一連の体験を実現する。オーナーと利用者が実物を通して理解を深め、自分で選び、形にできることを増やす。
+
 Unityもプログラミングも知らない18歳の利用者が、BOOTHで購入してからVRChatで改変したアバターを使用するまで、口頭説明・コマンド入力・設定手動編集なしで完遂できる販売品質の製品を提供する。利用者はGUID・パッケージ構成・変換設定・開発ツールを扱わず、GUI上の選択と外観確認に集中する。既存の改変ツールに処理を委譲し、[avatars2509](https://github.com/KAFKA2306/avatars2509)と同等の改変能力を各利用者の環境で提供する。
 
 ## 販売品質の完成条件
@@ -92,7 +94,7 @@ Unity・DB・Vaultは同じworkspaceに属する兄弟ディレクトリとし�
 
 CAU設定は同じ選択・出力Prefab・対象Platformに結ぶ。新規登録では派生側のBlueprint IDを空にし、既存更新・再開・別Platformでは確定済みIDを保つ。既存更新先は本人の所有と過去の成功根拠を確認し、同じBlueprintへの競合を停止する。既存の公開状態と元Prefab・CAU設定は保全する。
 
-本人がUnity/SDKで外観・対象・公開状態を確認してCAUを開始する。[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、代理Upload、認証情報取得、開始ボタン自動操作を行わない。複数Platformの一部が完了した場合は一括自動選択から除き、本人が未完了分を確認する。結果不明ならContent Managerを確認する。
+既定では本人がUnity/SDKで外観・対象・公開状態を確認してCAUを開始する。ただしオーナー自身のアバター・ワールドに限り、明示オプトイン・既定private・未ログイン/2FA待ちのfail-closed停止・認証情報の非取得を条件に、送信開始までの自動化経路を許可する。複数Platformの一部が完了した場合は一括自動選択から除き、本人が未完了分を確認する。結果不明ならContent Managerを確認する。
 
 CAU登録はUpload待ちである。CAUの終了だけで成功とせず、選択・出力・CAU設定・Platform・Blueprint ID・対応する依存の内容を根拠に記録する。依存や成果が変われば旧成功を現行成功に流用しない。過去の成功は消さない。[CAU v0.3.12の実装](https://github.com/anatawa12/ContinuousAvatarUploader/tree/v0.3.12)と[Batch.cs](unity/Editor/Batch.cs)を版固有の正本とし、観測不能なら公式画面での本人確認に戻る。
 
