@@ -11082,29 +11082,26 @@ impl App {
                             if let Some(running) = &self.child {
                                 theme::card_frame(false).show(ui, |ui| {
                                     ui.set_max_width(ui.available_width());
-                                    ui.label(egui::RichText::new("服の一覧を更新しています").strong());
-                                    let work = concise_status_line(&display_status);
-                                    if !work.is_empty() {
-                                        ui.label(work);
-                                    }
                                     let elapsed = running.started_at.elapsed();
                                     let estimate = estimate_task_duration_from_history(Path::new(
                                         &self.project_root(),
                                     ));
                                     let timing = match estimate {
                                         Some(estimate) => format!(
-                                            "経過 {} / 目安 {}",
+                                            "一覧を更新中 · 経過 {} / 目安 {}",
                                             format_duration_jp(elapsed),
                                             format_duration_jp(estimate),
                                         ),
-                                        None => format!("経過 {}", format_duration_jp(elapsed)),
+                                        None => format!(
+                                            "一覧を更新中 · 経過 {}",
+                                            format_duration_jp(elapsed),
+                                        ),
                                     };
-                                    ui.label(egui::RichText::new(timing).small());
-                                    ui.label(
-                                        egui::RichText::new("一覧が整うまで操作は不要です。終わると服を選べます。")
-                                            .small()
-                                            .color(theme::MUTED_FOREGROUND),
-                                    );
+                                    let work = concise_status_line(&display_status);
+                                    let resp = ui.label(egui::RichText::new(timing).strong());
+                                    if !work.is_empty() {
+                                        resp.on_hover_text(work);
+                                    }
                                 });
                             }
                             if visible_tier_rows.is_empty() {
