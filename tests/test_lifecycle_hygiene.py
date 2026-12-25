@@ -185,106 +185,27 @@ class LifecycleHygieneTests(unittest.TestCase):
             "sha256": "0" * 64,
         }
 
-    def _owned_inspection_fixture(self, unity, scratch):
-        inspect_root = unity / "Assets" / "__KaihenInspect__"
-        tag = inspect_root / "run_tag"
-        tag.mkdir(parents=True)
-        files = [
-            inspect_root / "run_tag.meta",
-            tag / "Avatar.prefab",
-            tag / "Avatar.prefab.meta",
-        ]
-        for path in files:
-            path.write_text("owned", encoding="utf-8")
-        meta = unity / "Assets" / "__KaihenInspect__.meta"
-        meta.write_text("owned-root-meta", encoding="utf-8")
-        marker = scratch / unitypackage.INSPECT_MARKER_NAME
-        marker.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "unity_project": unitypackage._inspect_unity_key(unity),
-                    "root": unitypackage.INSPECT_ROOT_REL,
-                    "root_meta": unitypackage.INSPECT_ROOT_META_REL,
-                    "created_root": True,
-                    "created_root_meta": True,
-                    "files": [
-                        path.relative_to(unity).as_posix() for path in files
-                    ],
-                    "dirs": [tag.relative_to(unity).as_posix()],
-                }
-            ),
-            encoding="utf-8",
-        )
-        return inspect_root, tag, files, meta, marker
-
-    def test_inspect_staging_recovers_marked_owned_assets_and_preserves_unmanaged(self):
+    def test_inspect_project_excludes_leftovers_and_removes_only_itself(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            unity = root / "unity"
-            scratch = unity / "Library" / "KaihenFactory"
-            scratch.mkdir(parents=True)
+            unity = Path(tmp) / "default"
             item = self._installed_item(unity)
-            inspect_root, tag, files, meta, marker = self._owned_inspection_fixture(
-                unity, scratch
-            )
-            with unitypackage.stage_prefab_inspection_closures(
-                root / "booth", unity, [item], scratch_dir=scratch
-            ) as staged:
+            residue = unity / "Assets" / "__KaihenInspect__" / "old" / "x.mat"
+            lock = unity / "Library" / "KaihenFactory" / "writer.lock"
+            for path in (residue, lock):
+                path.parent.mkdir(parents=True)
+                path.write_text("keep", encoding="utf-8")
+            with unitypackage.inspect_project(unity) as clone:
+                self.assertTrue((clone / "Assets" / "Existing.prefab").is_file())
+                self.assertFalse((clone / "Assets" / "__KaihenInspect__").exists())
+                self.assertFalse((clone / "Library" / "KaihenFactory" / "writer.lock").exists())
+                staged = unitypackage.stage_prefab_inspection_closures(
+                    Path(tmp) / "booth", clone, [item]
+                )
                 self.assertEqual(staged, {"existing": "Assets/Existing.prefab"})
-            self.assertFalse(inspect_root.exists())
-            self.assertFalse(tag.exists())
-            self.assertFalse(meta.exists())
-            self.assertFalse(marker.exists())
-            for path in files:
-                self.assertFalse(path.exists())
-
-            # Existing unmarked temporary assets are never deleted.
-            inspect_root.mkdir()
-            user_file = inspect_root / "User.prefab"
-            user_file.write_text("user", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                with unitypackage.stage_prefab_inspection_closures(
-                    root / "booth", unity, [item], scratch_dir=scratch
-                ):
-                    pass
-            self.assertTrue(user_file.is_file())
-
-            # Marker recovery removes only ownership-recorded files.
-            user_file.unlink()
-            inspect_root.rmdir()
-            inspect_root, tag, files, meta, marker = self._owned_inspection_fixture(
-                unity, scratch
-            )
-            extra = inspect_root / "User.prefab"
-            extra.write_text("user", encoding="utf-8")
-            marker_before = marker.read_text(encoding="utf-8")
-            with self.assertRaises(ValueError):
-                with unitypackage.stage_prefab_inspection_closures(
-                    root / "booth", unity, [item], scratch_dir=scratch
-                ):
-                    pass
-            self.assertTrue(extra.is_file())
-            for path in files:
-                self.assertFalse(path.exists())
-            self.assertTrue(marker_before)
-
-            # Failed owned cleanup keeps the marker for a later safe recovery.
-            extra.unlink()
-            for path in files:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("owned", encoding="utf-8")
-            meta.write_text("owned-root-meta", encoding="utf-8")
-            marker.write_text(marker_before, encoding="utf-8")
-            with mock.patch.object(
-                unitypackage, "_retry_unlink", side_effect=OSError("locked")
-            ):
-                with self.assertRaises(ValueError):
-                    with unitypackage.stage_prefab_inspection_closures(
-                        root / "booth", unity, [item], scratch_dir=scratch
-                    ):
-                        pass
-            self.assertTrue(marker.exists())
+                (clone / "Assets" / "__KaihenInspect__" / "Materials").mkdir(parents=True)
+            self.assertFalse(clone.exists())
+            self.assertTrue(residue.is_file())
+            self.assertTrue(lock.is_file())
 
     def test_success_logs_defer_locked_cleanup_and_preserve_failure_logs(self):
         with tempfile.TemporaryDirectory() as tmp:
