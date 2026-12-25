@@ -141,6 +141,28 @@ class AutoUploadGuardCSharpTests(unittest.TestCase):
             )
             self.assertIn("KAIHEN_AUTO_UPLOAD_GUARD_OK", result.stdout)
 
+    def test_batch_auto_upload_static_contracts(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        self.assertIn("static async void AutoUploadSelectedAsync()", batch)
+        start = batch.index("static async void AutoUploadSelectedAsync()")
+        end = batch.index("static void WriteAutoUploadResult(", start)
+        section = batch[start:end]
+        # 1. No deadlock-prone blocking wait on Unity main thread.
+        self.assertNotIn("GetAwaiter().GetResult()", section)
+        # 2. No hardcoded empty existingAuthorId bypassing ownership guard.
+        self.assertNotIn('existingAuthorId = ""', section)
+        self.assertIn("VRCApi.GetAvatar(blueprintId", section)
+        # 3. Exact global VRCSdkControlPanel namespace verified against VRCSDK 3.10.5.
+        self.assertNotIn("VRC.SDKBase.Editor.Api.VRCSdkControlPanel", section)
+        self.assertIn("VRCSdkControlPanel.TryGetBuilder<VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi>", section)
+        # 4. No silent catch { } swallowing result write errors.
+        self.assertNotIn("catch { }", section)
+        # 5. Result file written after BuildAndUpload completes.
+        build_idx = section.index("await builder.BuildAndUpload(")
+        write_after_idx = section.index("WriteAutoUploadResult(resultPath, new AutoUploadGuardResult", build_idx)
+        self.assertGreater(write_after_idx, build_idx)
+        self.assertIn('reason = "upload_succeeded"', section[build_idx:])
+
 
 if __name__ == "__main__":
     unittest.main()

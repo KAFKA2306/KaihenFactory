@@ -588,7 +588,17 @@ namespace KaihenFactory {
         // Never runs automatically, never touches credentials/tokens/cookies, and stops fail-closed
         // when logged out, awaiting 2FA, mismatched owner, missing writer.lock, or FaceEmo leftovers.
         public static void AutoUploadSelected() {
+            AutoUploadSelectedAsync();
+        }
+
+        static async void AutoUploadSelectedAsync() {
             string resultPath = null;
+            var options = new AutoUploadOptions { dry_run = true };
+            string selectionId = "";
+            string platform = "";
+            string blueprintId = "";
+            string outputSha256 = "";
+            string enforcedVisibility = "";
             try {
                 var args = Environment.GetCommandLineArgs();
                 var manifestPath = GetArg(args, "-kaihenReviewSelection");
@@ -605,7 +615,7 @@ namespace KaihenFactory {
                 var writerLockHeld = File.Exists(lockPath);
                 var uploadInProgress = IsCauUploadInProgress();
 
-                var options = new AutoUploadOptions {
+                options = new AutoUploadOptions {
                     opt_in = optIn,
                     owner_confirm_token = confirmToken,
                     visibility = visibility,
@@ -633,14 +643,16 @@ namespace KaihenFactory {
                 if (selectedIds.Count != 1)
                     throw new InvalidOperationException("Auto-upload currently accepts exactly 1 explicitly selected target.");
 
-                var id = selectedIds[0];
-                var row = catalog.uploads.First(r => r != null && r.selection_id == id);
+                selectionId = selectedIds[0];
+                var row = catalog.uploads.First(r => r != null && r.selection_id == selectionId);
+                platform = row.platform ?? "";
                 var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
                 var input = ResolveUpload(setting);
+                outputSha256 = input.result.output_sha256 ?? "";
                 if (input.result.output_prefab_guid != row.output_prefab_guid)
                     throw new InvalidOperationException("Pending output changed; refresh the catalog");
-                if (!string.IsNullOrEmpty(input.result.output_sha256) &&
-                    FileSha256(Path.Combine(root, input.path)) != input.result.output_sha256)
+                if (!string.IsNullOrEmpty(outputSha256) &&
+                    FileSha256(Path.Combine(root, input.path)) != outputSha256)
                     throw new InvalidOperationException("Pending output changed; refresh the catalog");
                 if (!string.IsNullOrEmpty(input.result.setting_sha256) &&
                     FileSha256(Path.Combine(root, row.upload_setting_id)) != input.result.setting_sha256)
@@ -652,61 +664,91 @@ namespace KaihenFactory {
 
                 var faceEmoCount = CountFaceEmoEditorOnlyComponents(prefabRoot);
                 var pipeline = prefabRoot.GetComponent<VRC.Core.PipelineManager>();
-                var blueprintId = pipeline != null ? (pipeline.blueprintId ?? "") : "";
+                blueprintId = pipeline != null ? (pipeline.blueprintId ?? "") : "";
                 var isLoggedIn = VRC.Core.APIUser.IsLoggedIn;
                 var currentUserId = isLoggedIn && VRC.Core.APIUser.CurrentUser != null
                     ? VRC.Core.APIUser.CurrentUser.id
                     : "";
-                var existingAuthorId = "";
+
+                // Verify real owner from VRCApi when updating an existing blueprintId.
+                // Never hardcode an empty author id for an existing avatar.
+                string resolvedAuthorId = "";
+                if (!string.IsNullOrEmpty(blueprintId)) {
+                    if (!isLoggedIn || string.IsNullOrWhiteSpace(currentUserId))
+                        throw new InvalidOperationException("VRChat SDK is not logged in (or waiting for 2FA). Cannot verify existing blueprint owner.");
+                    var remoteAvatar = await VRC.SDKBase.Editor.Api.VRCApi.GetAvatar(blueprintId, forceRefresh: true);
+                    if (string.IsNullOrWhiteSpace(remoteAvatar.AuthorId))
+                        throw new InvalidOperationException("Could not verify owner for existing blueprint_id; aborting fail-closed.");
+                    resolvedAuthorId = remoteAvatar.AuthorId;
+                }
 
                 var guardResult = KaihenAutoUploadGuard.Evaluate(
                     options,
                     isLoggedIn,
                     currentUserId,
-                    existingAuthorId,
+                    resolvedAuthorId,
                     faceEmoCount,
                     writerLockHeld,
                     uploadInProgress,
-                    id,
-                    row.platform,
+                    selectionId,
+                    platform,
                     blueprintId,
-                    input.result.output_sha256);
-
-                if (!string.IsNullOrEmpty(resultPath))
-                    File.WriteAllText(resultPath, JsonUtility.ToJson(guardResult, true));
+                    outputSha256);
+                enforcedVisibility = guardResult.enforced_visibility;
 
                 if (guardResult.dry_run) {
-                    Debug.Log("KaihenFactory: [DRY-RUN] All auto-upload guards passed; skipping VRCSDK BuildAndUpload. selection_id=" + id + " visibility=" + guardResult.enforced_visibility);
+                    WriteAutoUploadResult(resultPath, guardResult);
+                    Debug.Log("KaihenFactory: [DRY-RUN] All auto-upload guards passed; skipping VRCSDK BuildAndUpload. selection_id=" + selectionId + " visibility=" + enforcedVisibility);
                     if (Application.isBatchMode) EditorApplication.Exit(0);
                     return;
                 }
 
                 // Real upload path requires VRChat SDK Avatar Builder API on an initialized Control Panel.
-                if (!VRC.SDKBase.Editor.Api.VRCSdkControlPanel.TryGetBuilder<VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi>(out var builder))
+                if (!VRCSdkControlPanel.TryGetBuilder<VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi>(out var builder))
                     throw new InvalidOperationException("VRChat SDK Control Panel / IVRCSdkAvatarBuilderApi is unavailable. Open the Control Panel and sign in manually.");
 
                 var vrcAvatar = new VRC.SDKBase.Editor.Api.VRCAvatar {
                     Name = setting.avatarName,
-                    ReleaseStatus = guardResult.enforced_visibility,
+                    ReleaseStatus = enforcedVisibility,
                     ID = blueprintId,
                     AuthorId = currentUserId,
                 };
-                var task = builder.BuildAndUpload(prefabRoot, vrcAvatar, null, System.Threading.CancellationToken.None);
-                task.GetAwaiter().GetResult();
-                Debug.Log("KaihenFactory: Auto-upload finished for selection_id=" + id + " platform=" + row.platform + " visibility=" + guardResult.enforced_visibility);
+                await builder.BuildAndUpload(prefabRoot, vrcAvatar, null, System.Threading.CancellationToken.None);
+
+                WriteAutoUploadResult(resultPath, new AutoUploadGuardResult {
+                    allowed = true,
+                    dry_run = false,
+                    enforced_visibility = enforcedVisibility,
+                    selection_id = selectionId,
+                    platform = platform,
+                    blueprint_id = blueprintId,
+                    output_sha256 = outputSha256,
+                    reason = "upload_succeeded",
+                });
+                Debug.Log("KaihenFactory: Auto-upload finished for selection_id=" + selectionId + " platform=" + platform + " visibility=" + enforcedVisibility);
                 if (Application.isBatchMode) EditorApplication.Exit(0);
             } catch (Exception ex) {
-                if (!string.IsNullOrEmpty(resultPath)) {
-                    try {
-                        File.WriteAllText(resultPath, JsonUtility.ToJson(new AutoUploadGuardResult {
-                            allowed = false,
-                            dry_run = true,
-                            reason = ex.Message,
-                        }, true));
-                    } catch { }
-                }
+                WriteAutoUploadResult(resultPath, new AutoUploadGuardResult {
+                    allowed = false,
+                    dry_run = options.dry_run,
+                    enforced_visibility = enforcedVisibility,
+                    selection_id = selectionId,
+                    platform = platform,
+                    blueprint_id = blueprintId,
+                    output_sha256 = outputSha256,
+                    reason = ex.Message,
+                });
                 Debug.LogError("KaihenFactory: Auto-upload failed closed: " + ex.Message);
                 if (Application.isBatchMode) EditorApplication.Exit(1);
+            }
+        }
+
+        static void WriteAutoUploadResult(string resultPath, AutoUploadGuardResult result) {
+            if (string.IsNullOrEmpty(resultPath)) return;
+            try {
+                File.WriteAllText(resultPath, JsonUtility.ToJson(result, true));
+            } catch (Exception writeEx) {
+                Debug.LogError("KaihenFactory: Failed to write auto-upload result file '" + resultPath + "': " + writeEx.Message);
             }
         }
 
