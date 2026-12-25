@@ -26,6 +26,7 @@ from unitypackage import (
     hash_file,
     import_mochifitter_packages,
     import_prefabs,
+    inspect_project,
     installed,
     is_mochifitter_package,
     list_prefabs,
@@ -2382,8 +2383,6 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
             if cur_pkgs:
                 batches.append(([], cur_pkgs))
 
-            inspect_req_path = safe(data, "inspect-request.json")
-            inspect_res_path = safe(data, "inspect-result.json")
             inspect_logs = safe(db_dir, "logs")
             inspect_logs.mkdir(parents=True, exist_ok=True)
             total = len(batches)
@@ -2399,7 +2398,11 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                     flush=True,
                 )
                 try:
-                    with stage_prefab_inspection_closures(booth, unity, b_pkgs, scratch_dir=data) as staged_map:
+                    with inspect_project(unity) as clone:
+                        clone_data = safe(clone, "Library/KaihenFactory")
+                        staged_map = stage_prefab_inspection_closures(booth, clone, b_pkgs, scratch_dir=clone_data)
+                        inspect_req_path = safe(clone_data, "inspect-request.json")
+                        inspect_res_path = safe(clone_data, "inspect-result.json")
                         send_targets = []
                         missing_stage = []
                         unipeek_keys = {item["cache_key"] for item in b_pkgs if item.get("unipeek_rendered")}
@@ -2460,13 +2463,12 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                         if send_targets:
                             need_gpu = any(t["need_preview"] for t in send_targets)
                             save(inspect_req_path, {"targets": send_targets})
-                            inspect_res_path.unlink(missing_ok=True)
-                            inspect_log = safe(inspect_logs, "unity-inspect.log")
+                            inspect_log = safe(inspect_logs, f"unity-inspect-{b_idx}.log")
                             cmd = [str(exe), "-batchmode"]
                             if not need_gpu:
                                 cmd.append("-nographics")
                             cmd.extend([
-                                "-projectPath", str(unity),
+                                "-projectPath", str(clone),
                                 "-executeMethod", "KaihenFactory.Batch.InspectPrefabs",
                                 "-quit",
                                 "-logFile", str(inspect_log),
@@ -2493,6 +2495,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                     "inspector_version": cached_version if cached_version in (2,) else INSPECTOR_VERSION,
                                     "entries": cached_entries,
                                 })
+                                print(f"Prefab詳細検査バッチ {b_idx}/{total} 完了", flush=True)
                             else:
                                 all_batches_ok = False
                                 log_text = inspect_log.read_text(encoding="utf-8", errors="replace") if inspect_log.is_file() else ""

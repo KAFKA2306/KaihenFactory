@@ -13,7 +13,7 @@ use super::setup::{
     has_complete_previews, hidden_command, legacy_prefab_path,
 };
 use super::unity_lock::unity_project_is_open;
-use super::unitypackage::{list_prefabs, scan_unity_assets, InspectStagingGuard};
+use super::unitypackage::{list_prefabs, scan_unity_assets, stage_inspect_closures, InspectProject};
 use crate::dbt_pipeline;
 use chrono::{SecondsFormat, Utc};
 use duckdb::Connection;
@@ -961,8 +961,6 @@ pub fn sync_prefab_inspections(
                 batches.push((Vec::new(), cur_pkgs));
             }
 
-            let inspect_req_path = safe_rel(data, "inspect-request.json")?;
-            let inspect_res_path = safe_rel(data, "inspect-result.json")?;
             let inspect_logs = safe_rel(db_dir, "logs")?;
             fs::create_dir_all(&inspect_logs).map_err(|e| e.to_string())?;
             let total = batches.len();
@@ -981,7 +979,12 @@ pub fn sync_prefab_inspections(
                     b_pkgs.len()
                 );
                 let batch_res: Result<(), String> = (|| {
-                    let guard = InspectStagingGuard::stage(booth, unity, &b_pkgs, data)?;
+                    let project = InspectProject::create(unity)?;
+                    let clone = project.path();
+                    let clone_data = safe_rel(clone, "Library/KaihenFactory")?;
+                    let staged_paths = stage_inspect_closures(booth, clone, &b_pkgs, &clone_data)?;
+                    let inspect_req_path = safe_rel(&clone_data, "inspect-request.json")?;
+                    let inspect_res_path = safe_rel(&clone_data, "inspect-result.json")?;
                     let mut send_targets = Vec::new();
                     let mut missing_stage = Vec::new();
                     let mut unipeek_keys = HashSet::new();
@@ -1006,7 +1009,7 @@ pub fn sync_prefab_inspections(
                     }
                     for it in &b_pkgs {
                         let ck = it["cache_key"].as_str().unwrap_or("");
-                        let Some(staged_rel) = guard.staged_paths.get(ck) else {
+                        let Some(staged_rel) = staged_paths.get(ck) else {
                             missing_stage.push(it.clone());
                             continue;
                         };
@@ -1061,15 +1064,14 @@ pub fn sync_prefab_inspections(
                             .iter()
                             .any(|t| t["need_preview"].as_bool() == Some(true));
                         save_json(&inspect_req_path, &json!({ "targets": send_targets }))?;
-                        let _ = fs::remove_file(&inspect_res_path);
-                        let inspect_log = safe_rel(&inspect_logs, "unity-inspect.log")?;
+                        let inspect_log = safe_rel(&inspect_logs, &format!("unity-inspect-{}.log", b_idx + 1))?;
                         let mut cmd = Command::new(&exe);
                         cmd.arg("-batchmode");
                         if !need_gpu {
                             cmd.arg("-nographics");
                         }
                         cmd.arg("-projectPath")
-                            .arg(unity)
+                            .arg(clone)
                             .arg("-executeMethod")
                             .arg("KaihenFactory.Batch.InspectPrefabs")
                             .arg("-quit")
@@ -1101,6 +1103,7 @@ pub fn sync_prefab_inspections(
                                 &cache_path,
                                 &json!({ "inspector_version": save_ver, "entries": cached_entries }),
                             )?;
+                            println!("Prefab詳細検査バッチ {}/{total} 完了", b_idx + 1);
                         } else {
                             all_batches_ok = false;
                             let log_txt = fs::read_to_string(&inspect_log).unwrap_or_default();
@@ -1117,7 +1120,6 @@ pub fn sync_prefab_inspections(
                             );
                         }
                     }
-                    guard.cleanup()?;
                     Ok(())
                 })();
                 if let Err(e) = batch_res {
