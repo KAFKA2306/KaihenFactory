@@ -90,6 +90,15 @@ public static class Program {
 
 
 class AutoUploadGuardCSharpTests(unittest.TestCase):
+    def test_interactive_editor_menu_items_and_delay_call(self):
+        batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
+        self.assertIn('[MenuItem("Tools/KaihenFactory/Dry-run auto-upload selected")]', batch)
+        self.assertIn('[MenuItem("Tools/KaihenFactory/Auto-upload selected (private)")]', batch)
+        self.assertIn("EditorUtility.DisplayDialog(", batch)
+        self.assertIn("EditorApplication.delayCall += () => AutoUploadSelectedAsync(null);", batch)
+        self.assertIn("allow_public_override = false,", batch)
+        self.assertIn('visibility = "private",', batch)
+
     def test_pure_csharp_auto_upload_guard_fail_closed(self):
         dotnet = shutil.which("dotnet")
         if not dotnet:
@@ -143,8 +152,8 @@ class AutoUploadGuardCSharpTests(unittest.TestCase):
 
     def test_batch_auto_upload_static_contracts(self):
         batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
-        self.assertIn("static async void AutoUploadSelectedAsync()", batch)
-        start = batch.index("static async void AutoUploadSelectedAsync()")
+        self.assertIn("static async void AutoUploadSelectedAsync(AutoUploadOptions optionOverrides)", batch)
+        start = batch.index("static async void AutoUploadSelectedAsync(AutoUploadOptions optionOverrides)")
         end = batch.index("static void WriteAutoUploadResult(", start)
         section = batch[start:end]
         # 1. No deadlock-prone blocking wait on Unity main thread.
