@@ -5370,11 +5370,18 @@ fn render_gallery_expression_row(
         if !extra.is_empty() && !detail.contains(&extra) {
             detail = format!("{detail}: {extra}");
         }
+        let skip_count = expression.skipped_reasons.len();
+        let short_warn = if skip_count > 0 {
+            format!("他 {skip_count} 件は省略")
+        } else {
+            "一部省略".to_owned()
+        };
         ui.label(
-            egui::RichText::new(format!("表情プレビュー注意: {detail}"))
+            egui::RichText::new(short_warn)
                 .small()
                 .color(theme::WARNING_FG),
-        );
+        )
+        .on_hover_text(detail);
     }
     let expression_visible = ui.is_rect_visible(egui::Rect::from_min_size(
         ui.next_widget_position(),
@@ -5580,9 +5587,7 @@ fn render_gallery_expression_row(
                 theme::badge(ui, theme::Tone::Success, "✓ 既定の表情");
             }
             ui.label(
-                egui::RichText::new(
-                    "プレビュー切替だけでは出力済みPrefab・CAU送信設定・履歴は変更されません。",
-                )
+                egui::RichText::new("切替のみでは保存されません")
                 .small()
                 .color(theme::MUTED_FOREGROUND),
             );
@@ -12701,12 +12706,12 @@ impl App {
                 let estimate = estimate_task_duration_from_history(Path::new(&self.project_root()));
                 let timing_line = match estimate {
                     Some(estimate) => format!(
-                        "経過 {} / 目安 {}（あなたの操作は不要です）",
+                        "経過 {} / 目安 {}",
                         format_duration_jp(elapsed),
                         format_duration_jp(estimate)
                     ),
                     None => format!(
-                        "経過 {}（あなたの操作は不要です）",
+                        "経過 {}",
                         format_duration_jp(elapsed)
                     ),
                 };
@@ -13283,16 +13288,7 @@ impl App {
                         .default_open(true)
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(
-                                    "任意の機能です。使わなくても進められます。",
-                                )
-                                .small()
-                                .color(theme::MUTED_FOREGROUND),
-                            );
-                            ui.label(
-                                egui::RichText::new(
-                                    "既存のFace Emo設定は自動では変更しません。必要な場合だけ手動で設定してください。",
-                                )
+                                egui::RichText::new("既存設定は上書きしません。")
                                 .small()
                                 .color(theme::MUTED_FOREGROUND),
                             );
@@ -13355,7 +13351,7 @@ impl App {
                         });
                         if self.items.is_empty() {
                             ui.label(
-                                egui::RichText::new("右のクローゼットまたは中央の「おすすめコーデ」から衣装を追加できます（アバター単体でも試着可能）。")
+                                egui::RichText::new("右の一覧から衣装を追加できます。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
@@ -13655,7 +13651,7 @@ impl App {
                             .any(|k| self.item_needs_explicit_confirmation(k));
                         if avatar_only {
                             ui.label(
-                                egui::RichText::new("Step 3 · 衣装なしでも4アングル試着・CAU準備を作成できます。")
+                                egui::RichText::new("衣装なしでも試着できます。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
@@ -14815,9 +14811,15 @@ impl App {
                                     ui.vertical(|ui| {
                                         ui.add(egui::Label::new(egui::RichText::new(&p.name).strong()).truncate())
                                             .on_hover_text(&p.name);
+                                        let is_prop_excluded = p.is_non_humanoid_prop_item();
+                                        let subtitle_text = if is_prop_excluded {
+                                            "対象外"
+                                        } else {
+                                            p.subtitle()
+                                        };
                                         ui.add(
                                             egui::Label::new(
-                                                egui::RichText::new(p.subtitle())
+                                                egui::RichText::new(subtitle_text)
                                                     .small()
                                                     .color(theme::MUTED_FOREGROUND),
                                             )
@@ -14826,6 +14828,8 @@ impl App {
                                         ui.horizontal_wrapped(|ui| {
                                             let status_tone = if is_av || is_item {
                                                 theme::Tone::Success
+                                            } else if is_prop_excluded {
+                                                theme::Tone::Warning
                                             } else if p.can_select_avatar || p.can_add_item {
                                                 theme::Tone::Neutral
                                             } else {
@@ -14834,7 +14838,7 @@ impl App {
                                             theme::badge(
                                                 ui,
                                                 status_tone,
-                                                if is_av { "選択中アバター" } else if is_item { "コーデに追加済" } else { &p.selection_status },
+                                                if is_av { "選択中アバター" } else if is_item { "コーデに追加済" } else if is_prop_excluded { "対象外" } else { &p.selection_status },
                                             );
                                             if let Some(av_key) = selected_avatar_key.as_deref() {
                                                 if p.product_key != av_key && p.can_item() {
@@ -15092,7 +15096,6 @@ impl App {
                                         ui.label("「Unity (CAU) を開く」からログインして送信できます。");
                                     } else if self.cached_flags.tryon_rendered_count > 0 {
                                         theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                        ui.label("確認後に「着せ替えを確認」を押してください。");
                                     }
                                     if self.cached_flags.upload_counts[2] > 0 {
                                         if ui
@@ -23870,7 +23873,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(labels.iter().any(|l| l == "詳細・実験"));
         assert!(labels.iter().any(|l| l == "Face Emo 自動設定（任意）"));
         assert!(
-            labels.iter().any(|l| l.contains("任意の機能です")),
+            labels.iter().any(|l| l.contains("既存設定は上書きしません")),
             "Face Emo optional explanation missing in 詳細・実験: {labels:?}"
         );
         for deleted in [
