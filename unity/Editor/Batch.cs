@@ -4891,16 +4891,6 @@ namespace KaihenFactory {
                 var expressionCapture = RenderExpressionPreviews(saved, faceEmoSetup, job.selection_id, projectRoot);
                 if (expressionCapture.status != "rendered" && !string.IsNullOrWhiteSpace(expressionCapture.reason))
                     warnings.Add("表情プレビュー: " + expressionCapture.reason);
-                // Issue #42: strip FaceEmo editor-only components only after
-                // RenderExpressionPreviews has finished reading MenuRepositoryComponent,
-                // then re-save the variant prefab while preserving FaceEmoProject.asset,
-                // FaceEmoPrefab, and generated FX expression layers.
-                if (StripFaceEmoEditorComponents(instance, warnings) > 0) {
-                    saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool stripSaveSuccess);
-                    if (!stripSaveSuccess || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
-                        throw new InvalidOperationException("Variant re-save after FaceEmo editor component removal failed");
-                    AssetDatabase.SaveAssets();
-                }
 
                 EvaluateVisualQuality(
                     instance, job, attachedOutfits.ToArray(), sourceItemHasMesh,
@@ -5022,6 +5012,18 @@ namespace KaihenFactory {
                     precheckReceipt.faceemo_precheck_checks = failChecks;
                     WriteReceipt(Path.Combine(data, "batch-result.json"), precheckReceipt);
                     throw new InvalidOperationException("FaceEmo precheck failed: " + failSummary);
+                }
+
+                // Issue #42: strip FaceEmo editor-only components only after
+                // RenderExpressionPreviews and FaceEmoPrecheck have finished reading
+                // MenuRepositoryComponent / FaceEmoLauncherComponent, then re-save
+                // the variant prefab while preserving FaceEmoProject.asset,
+                // FaceEmoPrefab, and generated FX expression layers.
+                if (StripFaceEmoEditorComponents(instance, warnings) > 0) {
+                    saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool stripSaveSuccess);
+                    if (!stripSaveSuccess || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
+                        throw new InvalidOperationException("Variant re-save after FaceEmo editor component removal failed");
+                    AssetDatabase.SaveAssets();
                 }
                 precheckPassSummary = "Face Emo事前チェック合格 (FAIL=0 / WARN=" + precheck.WarnCount + " / PASS=" + precheck.PassCount + ")";
 
