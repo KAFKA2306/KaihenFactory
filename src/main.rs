@@ -5989,7 +5989,7 @@ struct App {
     items: Vec<String>,
     preview_outfit_key: Option<String>,
     trial_failure: Option<String>,
-    main_outfit_rows_cache: std::cell::RefCell<Option<(String, usize, usize, usize, bool, Vec<MainOutfitRow>)>>,
+    main_outfit_rows_cache: std::cell::RefCell<Option<(u64, Vec<MainOutfitRow>)>>,
     main_tier_picked: bool,
     main_show_avatar_picker: bool,
     name: String,
@@ -9632,22 +9632,50 @@ impl App {
             return Vec::new();
         };
         let fail_closed = self.catalog.compatibility_dictionary_fail_closed.is_some();
-        let cache_key = (
-            avatar_key.to_owned(),
-            self.catalog.products.len(),
-            self.catalog.compatibility_dictionary.len(),
-            self.catalog.free_booth_candidates.len(),
-            fail_closed,
-        );
-        if let Some((k_av, k_pl, k_cd, k_fc, k_fail, cached)) =
-            self.main_outfit_rows_cache.borrow().as_ref()
-        {
-            if k_av == &cache_key.0
-                && *k_pl == cache_key.1
-                && *k_cd == cache_key.2
-                && *k_fc == cache_key.3
-                && *k_fail == cache_key.4
-            {
+        let cache_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            avatar_key.hash(&mut hasher);
+            avatar_id.hash(&mut hasher);
+            fail_closed.hash(&mut hasher);
+            self.catalog.products.len().hash(&mut hasher);
+            for p in &self.catalog.products {
+                p.product_key.hash(&mut hasher);
+                p.product_id.hash(&mut hasher);
+                p.name.hash(&mut hasher);
+                p.can_add_item.hash(&mut hasher);
+                p.selection_block_reason.hash(&mut hasher);
+                p.image_uri.hash(&mut hasher);
+            }
+            self.catalog.compatibility_dictionary.len().hash(&mut hasher);
+            for dict in &self.catalog.compatibility_dictionary {
+                if dict["avatar_product_id"].as_str().map(str::trim) != Some(avatar_id) {
+                    continue;
+                }
+                dict["item_product_id"].as_str().hash(&mut hasher);
+                dict["item_name"].as_str().hash(&mut hasher);
+                dict["compatibility_tier"].as_str().hash(&mut hasher);
+                dict["is_confirmed"].as_bool().hash(&mut hasher);
+                dict["reason_label_ja"].as_str().hash(&mut hasher);
+                dict["reason_code"].as_str().hash(&mut hasher);
+                dict["booth_url_item"].as_str().hash(&mut hasher);
+                dict["match_route"].as_str().hash(&mut hasher);
+                dict["source_character"].as_str().hash(&mut hasher);
+                dict["target_character"].as_str().hash(&mut hasher);
+            }
+            self.catalog.free_booth_candidates.len().hash(&mut hasher);
+            for cand in &self.catalog.free_booth_candidates {
+                cand.selection_role.hash(&mut hasher);
+                cand.product_id.hash(&mut hasher);
+                cand.title.hash(&mut hasher);
+                cand.booth_url.hash(&mut hasher);
+                cand.thumbnail_url.hash(&mut hasher);
+                cand.matched_avatar_keys.hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if let Some((cached_hash, cached)) = self.main_outfit_rows_cache.borrow().as_ref() {
+            if *cached_hash == cache_hash {
                 return cached.clone();
             }
         }
@@ -9825,14 +9853,7 @@ impl App {
                 });
             }
         }
-        *self.main_outfit_rows_cache.borrow_mut() = Some((
-            cache_key.0,
-            cache_key.1,
-            cache_key.2,
-            cache_key.3,
-            cache_key.4,
-            rows.clone(),
-        ));
+        *self.main_outfit_rows_cache.borrow_mut() = Some((cache_hash, rows.clone()));
         rows
     }
 
@@ -25210,6 +25231,14 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(blocked.owner_unavailable_reason.as_deref(), Some("所持済み・改変対象外"));
         let missing = rows.iter().find(|r| r.item_product_id == "2002").expect("unowned numeric row");
         assert_eq!(missing.item_name, "商品名未取得", "numeric-only name without local match must not show raw ID");
+
+        // Same-length mutation must invalidate the content-hashed cache.
+        app.catalog.products[1].name = "ましゅまろPB改".to_owned();
+        app.catalog.products[1].selection_block_reason = Some("一時停止".to_owned());
+        let rows_after = app.main_outfit_rows();
+        let blocked_after = rows_after.iter().find(|r| r.item_product_id == "2001").expect("owned blocked row after mutation");
+        assert_eq!(blocked_after.item_name, "ましゅまろPB改", "cache must update when name changes at same length");
+        assert_eq!(blocked_after.owner_unavailable_reason.as_deref(), Some("所持済み・一時停止"), "cache must update when selection_block_reason changes at same length");
 
         let update = ux_accesskit_run(&mut app, Vec::new());
         assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 0, "owned unavailable card must not show BOOTHで購入");
