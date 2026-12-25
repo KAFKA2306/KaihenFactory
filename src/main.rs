@@ -1962,7 +1962,7 @@ fn render_main_outfit_card(
                     pending.select_outfit_preview = Some(key.clone());
                 }
             }
-        } else if row.tier.is_some() {
+        } else if row.owner_unavailable_reason.is_none() && row.tier.is_some() {
             if row.booth_url.is_empty() {
                 ui.label(
                     egui::RichText::new("URL未確認")
@@ -1971,7 +1971,11 @@ fn render_main_outfit_card(
                 )
                 .on_hover_text("購入ページのURLを確認できません。");
             } else {
-                if ui.add_enabled(idle, theme::primary_button("BOOTHで購入"))
+                let cta_label = match row.tier {
+                    Some(MainTier::ReadyFree | MainTier::AdaptFree) => "無料で入手",
+                    _ => "BOOTHで購入",
+                };
+                if ui.add_enabled(idle, theme::primary_button(cta_label))
                     .on_hover_text("保存すると自動で続きます")
                     .clicked()
                 {
@@ -1979,7 +1983,7 @@ fn render_main_outfit_card(
                     pending.payment_wait = Some(row.clone());
                 }
             }
-        } else if row.unowned_public_candidate && !row.booth_url.is_empty() {
+        } else if row.owner_unavailable_reason.is_none() && row.unowned_public_candidate && !row.booth_url.is_empty() {
             if ui.add_enabled(idle, egui::Button::new("BOOTHで購入")).clicked() {
                 pending.open_url = Some(row.booth_url.clone());
             }
@@ -9643,11 +9647,14 @@ impl App {
                 .find(|p| p.product_id.as_deref().map(str::trim) == Some(item_id.as_str()));
             let raw_name = dict["item_name"].as_str().unwrap_or("").trim();
             let cleaned = strip_internal_identifiers(raw_name);
-            let item_name = if cleaned.is_empty() || cleaned == "（ID省略）" {
+            let is_missing_or_numeric = |s: &str| {
+                s.is_empty() || s == "（ID省略）" || s.bytes().all(|b| b.is_ascii_digit())
+            };
+            let item_name = if is_missing_or_numeric(&cleaned) {
                 local_match
                     .map(|p| strip_internal_identifiers(&p.name))
-                    .filter(|name| !name.is_empty() && name != "（ID省略）")
-                    .unwrap_or_else(|| "衣装".to_owned())
+                    .filter(|name| !is_missing_or_numeric(name))
+                    .unwrap_or_else(|| "商品名未取得".to_owned())
             } else {
                 cleaned
             };
@@ -9661,7 +9668,7 @@ impl App {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or("準備中");
-                    format!("所持済みの商品ですが、まだ選べる状態ではありません（{reason}）。")
+                    format!("所持済み・{reason}")
                 })
             } else {
                 None
@@ -12225,6 +12232,7 @@ impl App {
                                     // "error" or public-catalog warnings.
                                     self.set_task_success(final_status, output.clone());
                                     if task == "create-avatar" {
+                                        self.trial_failure = None;
                                         self.completed_trial_selection_id = self.last_trial_selection_id.clone();
                                         self.last_sparkle_selection_id = None;
                                         self.tryon_flash_started_at = None;
@@ -23360,7 +23368,7 @@ KaihenFactory 0.1.0 | task: check-setup
             labels.iter().any(|l| l.contains("URL未確認")),
             "unsafe unowned URL must fail closed: {labels:?}"
         );
-        assert!(ux_clickable_count(&update, "BOOTHで購入") >= 1);
+        assert!(ux_clickable_count(&update, "無料で入手") >= 1);
 
         // Within-tier search filters only the selected tier.
         app.main_tier = MainTier::ReadyPaid;
@@ -23988,18 +23996,18 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(by_id("3007").tier, None);
         assert!(by_id("3007").reason.as_deref().unwrap().contains("費用が公開情報で未確認"));
 
-        // Every unowned confirmed tier renders in its own tab with BOOTHで購入 and no fake wear CTA.
-        for (tier, name) in [
-            (MainTier::ReadyFree, "未所持・通常無料"),
-            (MainTier::ReadyPaid, "未所持・通常有料"),
-            (MainTier::AdaptFree, "未所持・変換無料"),
-            (MainTier::AdaptPaid, "未所持・変換有料"),
+        // Every unowned confirmed tier renders in its own tab with a matching BOOTH CTA and no fake wear CTA.
+        for (tier, name, expected_cta) in [
+            (MainTier::ReadyFree, "未所持・通常無料", "無料で入手"),
+            (MainTier::ReadyPaid, "未所持・通常有料", "BOOTHで購入"),
+            (MainTier::AdaptFree, "未所持・変換無料", "無料で入手"),
+            (MainTier::AdaptPaid, "未所持・変換有料", "BOOTHで購入"),
         ] {
             app.main_tier = tier;
             let update = ux_accesskit_run(&mut app, Vec::new());
             let labels = ux_tree_labels(&update);
             assert!(labels.iter().any(|l| l == name), "tier {tier:?} must show unowned item {name}: {labels:?}");
-            assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "tier {tier:?} must show one BOOTH CTA: {labels:?}");
+            assert_eq!(ux_clickable_count(&update, expected_cta), 1, "tier {tier:?} must show one {expected_cta} CTA: {labels:?}");
             assert_eq!(ux_clickable_count(&update, "この服を試す"), 0, "unowned item must not show wear CTA: {labels:?}");
         }
         // Unconfirmed / unsupported rows stay outside the 4 tier tabs and offer no purchase CTA.
@@ -24010,10 +24018,10 @@ KaihenFactory 0.1.0 | task: check-setup
         let update = ux_accesskit_run(&mut app, Vec::new());
         let labels = ux_tree_labels(&update);
         assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
-        assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 1, "only the confirmed tier row may have BOOTHで購入: {labels:?}");
+        assert_eq!(ux_clickable_count(&update, "無料で入手"), 1, "only the confirmed free tier row may have 無料で入手: {labels:?}");
 
-        // Clicking BOOTHで購入 records a payment wait bound to the current avatar and outfit.
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        // Clicking 無料で入手 records a payment wait bound to the current avatar and outfit.
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, buy_id, None);
         let wait = app.main_payment_wait.clone().expect("payment wait");
         assert_eq!(wait.avatar_key, "local:av");
@@ -24041,7 +24049,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         // Re-arm wait and simulate the outfit being downloaded/owned + dictionary confirmed.
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, buy_id, None);
         assert!(app.main_payment_wait.is_some());
         let owned = ux_batch_prefab_product(
@@ -24397,7 +24405,7 @@ KaihenFactory 0.1.0 | task: check-setup
 
         app.main_tier = MainTier::ReadyFree;
         let update = ux_accesskit_run(&mut app, Vec::new());
-        let buy_id = ux_find_clickable(&update, "BOOTHで購入");
+        let buy_id = ux_find_clickable(&update, "無料で入手");
         let ms_payment = ux_ack_measure_action(
             &mut app,
             buy_id,
