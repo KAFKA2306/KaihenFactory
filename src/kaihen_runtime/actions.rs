@@ -4207,12 +4207,6 @@ pub fn parse_create_avatar_request_args(
     Ok((review, selection_ids, unity_only))
 }
 
-#[allow(dead_code)]
-pub fn parse_create_avatar_args(args: &[String]) -> Result<(bool, Vec<String>), String> {
-    let parsed = parse_create_avatar_request_args(args)?;
-    Ok((parsed.0, parsed.1))
-}
-
 const UNITY_RESUME_STAGES: [&str; 2] = ["Unity Batchmode", "生成結果の確定"];
 
 fn unity_resume_receipt_path(data: &Path, selection_id: &str) -> Result<PathBuf, String> {
