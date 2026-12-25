@@ -26,7 +26,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | **コマンド入力 0 回** | 自律・技術 | **維持・検証済** | ダブルクリック起動、`KaihenFactory-Setup.exe` / ポータブル `kaihenfactory.exe`、購入者向け [README.md](../README.md)・[SUPPORT.md](../SUPPORT.md) は GUI 操作のみを案内 |
 | 2 | **開発環境 0・設定手動編集 0** | 自律・技術 | **検証済** | `PATH=C:\Windows\System32;C:\Windows` のクリーン環境で単体 `kaihenfactory.exe` の起動・純 Rust タスクを実測（`test_clean_path_standalone_exe_runs_without_python_uv_mise_git`） |
-| 3 | **初回導入・環境診断・自動修復** | 自律・技術 | **隔離 fixture 検証済（実 Unity 環境は外部ゲート）** | 初回は「はじめに: 保存先を選ぶ」の単一カードで BOOTH フォルダ・作業フォルダを選択し初期同期（Step D 実測）。環境診断・修復・`vrc-get を自動導入` は「詳細・実験」タブに分離。実 Unity/VCC 環境での通し確認は未実施 |
+| 3 | **初回導入・環境診断・自動修復** | 自律・技術 | **隔離 fixture 検証済（実 Unity 環境は外部ゲート）** | 初回は「保存先を選ぶ」の単一カードで BOOTH フォルダ・作業フォルダを選択し初期同期（Step D 実測）。環境診断・修復・`vrc-get を自動導入` は「詳細・実験」タブに分離。実 Unity/VCC 環境での通し確認は未実施 |
 | 4 | **中断・失敗時の GUI 内安全復旧** | 自律・技術 | **隔離 fixture 検証済** | 孤立 `.meta` のエラーカードで原因・再開条件・「再診断して修復」「フォルダを開く」「詳細・実験でログを見る」を表示。孤立ファイルが残る間はブロック維持、削除後に通常画面へ回復（Step D `measure_failure`、`step_c_orphan_meta_structured_error_card_parse_folder_and_repair_action`） |
 | 5 | **購入資産＋無料 BOOTH 候補探索** | 自律・技術 | **一部検証（隔離 fixture・公開辞書）** | 公開メタデータのみの dbt 対応辞書を 0 トークンで決定的に参照し、4 区分・所持/未所持・未確認停止の投影を合成辞書で実測。実 BOOTH Library Manager の購入資産での通し確認は外部ゲート |
 | 6 | **通常適用（MA/Setup Outfit）・Face Emo・ModBase 素体制御** | 自律・技術 | **実装・回帰テストあり（実アセット実行は実験的）** | 通常適用の実装と回帰テスト、ModBase の既定衣装除去・個別保持のテストはあるが、実アセットでの Unity Batchmode 出力は未実測。Face Emo は既存設定済み資産の保全（上書き・削除しない）を保証し、自動初期設定は実験的・任意として詳細・実験タブへ隔離 |
