@@ -2364,246 +2364,104 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
 }
 
 const INSPECT_ROOT_REL: &str = "Assets/__KaihenInspect__";
-const INSPECT_ROOT_META_REL: &str = "Assets/__KaihenInspect__.meta";
-const INSPECT_MARKER_NAME: &str = "inspect-staging-owner.json";
+/// Directories of the shared project that an inspection clone needs. `Library`
+/// is reused so Unity does not reimport every package for each batch.
+const INSPECT_CLONE_DIRS: [&str; 4] = ["Assets", "Packages", "ProjectSettings", "Library"];
 
-fn inspect_retry_remove(path: &Path, directory: bool) -> bool {
-    for attempt in 0..6u64 {
-        let result = if directory {
-            fs::remove_dir(path)
-        } else {
-            fs::remove_file(path)
-        };
-        match result {
-            Ok(()) => return true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-            Err(e)
-                if matches!(e.raw_os_error(), Some(5 | 13 | 32 | 33)) && attempt < 5 =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+fn inspect_clone_skips(relative: &str) -> bool {
+    matches!(
+        relative,
+        "Assets/__KaihenInspect__"
+            | "Assets/__KaihenInspect__.meta"
+            | "Library/KaihenFactory"
+            | "Library/ArtifactDB-lock"
+            | "Library/SourceAssetDB-lock"
+            | "Library/ilpp.pid"
+    )
+}
+
+/// Copy one tree without following links. Every file is checked by size, and
+/// project inputs (everything except the rebuildable `Library`) by SHA-256.
+fn copy_inspect_tree(source: &Path, dest: &Path, relative: &str) -> Result<(), String> {
+    if !no_links(source) {
+        return Err(format!("複製元にリンクが含まれています: {}", source.display()));
+    }
+    if source.is_dir() {
+        fs::create_dir(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            let child = format!("{relative}/{}", name.to_string_lossy());
+            if !inspect_clone_skips(&child) {
+                copy_inspect_tree(&source.join(&name), &dest.join(&name), &child)?;
             }
-            Err(_) => return false,
         }
-    }
-    false
-}
-
-fn inspect_unity_key(unity: &Path) -> String {
-    let resolved = fs::canonicalize(unity).unwrap_or_else(|_| unity.to_path_buf());
-    let mut text = resolved.to_string_lossy().into_owned();
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        text = rest.to_owned();
-    }
-    #[cfg(windows)]
-    {
-        text = text.replace('/', "\\").to_lowercase();
-    }
-    text
-}
-
-fn write_inspect_marker(
-    marker_path: &Path,
-    unity: &Path,
-    created_root: bool,
-    created_root_meta: bool,
-    created_files: &[PathBuf],
-    created_dirs: &[PathBuf],
-) -> Result<(), String> {
-    let parent = marker_path
-        .parent()
-        .ok_or_else(|| "検査管理情報の保存先が不正です".to_owned())?;
-    if !no_links(parent) || !no_links(marker_path) {
-        return Err(format!(
-            "検査管理情報の保存先にリンクが含まれています: {}",
-            parent.display()
-        ));
-    }
-    let mut files = BTreeSet::new();
-    for path in created_files {
-        files.insert(posix_rel(path, unity)?);
-    }
-    let mut dirs = BTreeSet::new();
-    for path in created_dirs {
-        dirs.insert(posix_rel(path, unity)?);
-    }
-    let payload = json!({
-        "schema_version": 1,
-        "unity_project": inspect_unity_key(unity),
-        "root": INSPECT_ROOT_REL,
-        "root_meta": INSPECT_ROOT_META_REL,
-        "created_root": created_root,
-        "created_root_meta": created_root_meta,
-        "files": files.into_iter().collect::<Vec<_>>(),
-        "dirs": dirs.into_iter().collect::<Vec<_>>(),
-    });
-    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
-    write_atomic(marker_path, &bytes)?;
-    Ok(())
-}
-
-fn cleanup_previous_inspect_staging(unity: &Path, marker_path: &Path) -> Result<(), String> {
-    if !marker_path.exists() {
         return Ok(());
     }
-    if !no_links(marker_path) || !marker_path.is_file() {
-        return Err(
-            "Assets/__KaihenInspect__ の管理情報が安全でないため保持してください".into(),
-        );
-    }
-    let marker = read_json(marker_path).map_err(|e| {
-        format!("Assets/__KaihenInspect__ の管理情報を読めないため保持してください: {e}")
-    })?;
-    let invalid = || "Assets/__KaihenInspect__ の管理情報が一致しないため保持してください".to_owned();
-    if marker.get("schema_version").and_then(Value::as_i64) != Some(1)
-        || marker.get("root").and_then(Value::as_str) != Some(INSPECT_ROOT_REL)
-        || marker.get("root_meta").and_then(Value::as_str) != Some(INSPECT_ROOT_META_REL)
-        || marker.get("unity_project").and_then(Value::as_str)
-            != Some(inspect_unity_key(unity).as_str())
+    let copied = fs::copy(source, dest).map_err(|e| format!("{}: {e}", source.display()))?;
+    let expected = fs::metadata(source).map_err(|e| e.to_string())?.len();
+    if copied != expected
+        || (!relative.starts_with("Library/") && hash_file(source)? != hash_file(dest)?)
     {
-        return Err(invalid());
-    }
-    let inspect_root = safe_rel(unity, INSPECT_ROOT_REL)?;
-    let inspect_meta = safe_rel(unity, INSPECT_ROOT_META_REL)?;
-    let prefix = format!("{INSPECT_ROOT_REL}/");
-    let mut owned_files = BTreeSet::new();
-    let mut owned_dirs = BTreeSet::new();
-    for (key, bucket) in [("files", &mut owned_files), ("dirs", &mut owned_dirs)] {
-        let Some(values) = marker.get(key).and_then(Value::as_array) else {
-            return Err(invalid());
-        };
-        for value in values {
-            let Some(rel) = value.as_str() else {
-                return Err(invalid());
-            };
-            if !rel.starts_with(&prefix)
-                || rel.contains('\\')
-                || rel.split('/').any(|part| part.is_empty() || part == "." || part == "..")
-            {
-                return Err(invalid());
-            }
-            let candidate = safe_rel(unity, rel).map_err(|_| invalid())?;
-            if !candidate.starts_with(&inspect_root)
-                || rel == INSPECT_ROOT_REL
-                || rel == INSPECT_ROOT_META_REL
-            {
-                return Err(invalid());
-            }
-            bucket.insert(rel.to_owned());
-        }
-    }
-
-    let mut failed_owned = false;
-    for rel in &owned_files {
-        let path = safe_rel(unity, rel)?;
-        if !no_links(&path) {
-            failed_owned = true;
-            continue;
-        }
-        if path.is_file() && !inspect_retry_remove(&path, false) {
-            failed_owned = true;
-        }
-    }
-    let mut dirs: Vec<String> = owned_dirs.into_iter().collect();
-    dirs.sort_by_key(|rel| std::cmp::Reverse((rel.matches('/').count(), rel.len())));
-    for rel in dirs {
-        let path = safe_rel(unity, &rel)?;
-        if !path.exists() {
-            continue;
-        }
-        if !no_links(&path) || !path.is_dir() {
-            failed_owned = true;
-            continue;
-        }
-        let empty = fs::read_dir(&path)
-            .map(|mut d| d.next().is_none())
-            .unwrap_or(false);
-        if empty && !inspect_retry_remove(&path, true) {
-            failed_owned = true;
-        }
-    }
-    if inspect_root.exists() {
-        if !no_links(&inspect_root) || !inspect_root.is_dir() {
-            failed_owned = true;
-        } else {
-            let empty = fs::read_dir(&inspect_root)
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(false);
-            if empty
-                && marker.get("created_root").and_then(Value::as_bool) == Some(true)
-                && !inspect_retry_remove(&inspect_root, true)
-            {
-                failed_owned = true;
-            }
-        }
-    }
-    if !failed_owned
-        && marker.get("created_root_meta").and_then(Value::as_bool) == Some(true)
-        && inspect_meta.is_file()
-        && no_links(&inspect_meta)
-        && !inspect_root.exists()
-        && !inspect_retry_remove(&inspect_meta, false)
-    {
-        failed_owned = true;
-    }
-    if !failed_owned && marker_path.is_file() && no_links(marker_path) {
-        let _ = inspect_retry_remove(marker_path, false);
-    }
-    if failed_owned {
-        return Err(
-            "Assets/__KaihenInspect__ の管理対象を完全に削除できないため保持しました".into(),
-        );
+        return Err(format!("複製の検証に失敗しました: {relative}"));
     }
     Ok(())
 }
 
-pub struct InspectStagingGuard {
-    unity: PathBuf,
-    inspect_root: PathBuf,
-    inspect_meta: PathBuf,
-    marker_path: PathBuf,
-    created_root: bool,
-    created_root_meta: bool,
-    baseline_root_entries: HashSet<PathBuf>,
-    created_dirs: Vec<PathBuf>,
-    created_files: Vec<PathBuf>,
-    pub staged_paths: HashMap<String, String>,
+/// A disposable Unity project for one inspection batch. The directory is created
+/// here, so everything inside it (including Unity outputs) is ours to remove.
+/// Nothing is ever written to or removed from the shared project.
+pub struct InspectProject {
+    path: PathBuf,
 }
 
-impl InspectStagingGuard {
-    pub fn stage(
-        booth: &Path,
-        unity: &Path,
-        items: &[Value],
-        scratch_dir: &Path,
-    ) -> Result<Self, String> {
-        let inspect_root = safe_rel(unity, INSPECT_ROOT_REL)?;
-        let inspect_meta = safe_rel(unity, INSPECT_ROOT_META_REL)?;
-        let marker_path = scratch_dir.join(INSPECT_MARKER_NAME);
-        for p in [&unity.join("Assets"), &inspect_root, &inspect_meta] {
-            if !no_links(p) {
-                return Err(format!("一時保存先のパスにリンクが含まれています: {}", p.display()));
+impl InspectProject {
+    pub fn create(unity: &Path) -> Result<Self, String> {
+        let parent = unity
+            .parent()
+            .ok_or_else(|| "Unity projectの親フォルダがありません".to_owned())?;
+        let path = parent.join(format!("kfi-{}", &Uuid::new_v4().simple().to_string()[..8]));
+        fs::create_dir(&path).map_err(|e| format!("検査用projectを作成できません: {e}"))?;
+        let project = Self { path };
+        for name in INSPECT_CLONE_DIRS {
+            let source = unity.join(name);
+            if source.is_dir() {
+                copy_inspect_tree(&source, &project.path.join(name), name)?;
             }
         }
-        if !no_links(scratch_dir) || !no_links(&marker_path) {
-            return Err(format!(
-                "検査管理情報の保存先にリンクが含まれています: {}",
-                scratch_dir.display()
-            ));
-        }
-        cleanup_previous_inspect_staging(unity, &marker_path)?;
-        if inspect_root.exists() && !inspect_root.is_dir() {
-            return Err("Assets/__KaihenInspect__ がディレクトリではないため保持してください".into());
-        }
-        let baseline_root_entries: HashSet<PathBuf> = if inspect_root.exists() {
-            fs::read_dir(&inspect_root)
-                .map_err(|e| e.to_string())?
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
-        } else {
-            HashSet::new()
-        };
+        fs::create_dir_all(project.path.join("Assets")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(project.path.join("Library/KaihenFactory")).map_err(|e| e.to_string())?;
+        Ok(project)
+    }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for InspectProject {
+    fn drop(&mut self) {
+        // Unity's helper processes can hold handles briefly after exit.
+        for attempt in 1..=10u64 {
+            match fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(e) if attempt == 10 => {
+                    eprintln!("検査用projectを削除できず残しました: {} ({e})", self.path.display())
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(200 * attempt)),
+            }
+        }
+    }
+}
+
+/// Stage unimported non-script prefab closures into an inspection clone and
+/// return `cache_key -> asset path`.
+pub fn stage_inspect_closures(
+    booth: &Path,
+    unity: &Path,
+    items: &[Value],
+    scratch_dir: &Path,
+) -> Result<HashMap<String, String>, String> {
+    let inspect_root = safe_rel(unity, INSPECT_ROOT_REL)?;
         let (guids, _) = installed(unity)?;
         let mut staged_paths = HashMap::new();
         let mut by_pkg: BTreeMap<(String, String), Vec<&Value>> = BTreeMap::new();
@@ -2623,43 +2481,8 @@ impl InspectStagingGuard {
             by_pkg.entry((src, sha)).or_default().push(it);
         }
 
-        let mut guard = Self {
-            unity: unity.to_path_buf(),
-            inspect_root: inspect_root.clone(),
-            inspect_meta: inspect_meta.clone(),
-            marker_path,
-            created_root: !inspect_root.exists(),
-            created_root_meta: !inspect_meta.exists(),
-            baseline_root_entries,
-            created_dirs: Vec::new(),
-            created_files: Vec::new(),
-            staged_paths,
-        };
         if by_pkg.is_empty() {
-            return Ok(guard);
-        }
-
-        if guard.created_root {
-            fs::create_dir(&guard.inspect_root).map_err(|e| e.to_string())?;
-        }
-        if guard.created_root_meta {
-            let root_guid = Uuid::new_v5(
-                &IMPLICIT_FOLDER_NAMESPACE,
-                b"assets/__kaiheninspect__",
-            )
-            .simple()
-            .to_string();
-            let meta_txt = format!(
-                "fileFormatVersion: 2\nguid: {root_guid}\nfolderAsset: yes\n\
-DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
-  assetBundleName: \n  assetBundleVariant: \n"
-            );
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&guard.inspect_meta)
-                .and_then(|mut f| f.write_all(meta_txt.as_bytes()))
-                .map_err(|e| e.to_string())?;
+            return Ok(staged_paths);
         }
 
         let run_tag = &Uuid::new_v4().simple().to_string()[..8];
@@ -2692,7 +2515,7 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                     if let Some(staged_rel) = staged_guids.get(&g) {
                         if g == pg {
                             if let Some(ck) = it["cache_key"].as_str() {
-                                guard.staged_paths.insert(ck.to_owned(), staged_rel.clone());
+                                staged_paths.insert(ck.to_owned(), staged_rel.clone());
                             }
                         }
                         continue;
@@ -2727,12 +2550,12 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                     };
 
                     let rel_inside = entry.path.strip_prefix("Assets/").unwrap_or(&entry.path);
-                    let dest = safe_rel(&guard.inspect_root, &format!("{scope_tag}/{rel_inside}"))?;
+                    let dest = safe_rel(&inspect_root, &format!("{scope_tag}/{rel_inside}"))?;
                     if let Some(parent) = dest.parent() {
-                        guard.ensure_dir_chain(parent)?;
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                     }
                     let dest_meta =
-                        safe_rel(&guard.inspect_root, &format!("{scope_tag}/{rel_inside}.meta"))?;
+                        safe_rel(&inspect_root, &format!("{scope_tag}/{rel_inside}.meta"))?;
                     if dest.exists() || dest_meta.exists() {
                         return Err(format!(
                             "Preexisting file or meta in staging path; preserve it: {}",
@@ -2745,346 +2568,69 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
                             .create_new(true)
                             .open(&dest)
                             .map_err(|e| e.to_string())?;
-                        guard.created_files.push(dest.clone());
                         out.write_all(&payload).map_err(|e| e.to_string())?;
                     } else {
                         copy_tar_loc_to_file(opened.tar_file.as_file(), loc, &dest)?;
-                        guard.created_files.push(dest.clone());
                     }
                     let mut mout = OpenOptions::new()
                         .write(true)
                         .create_new(true)
                         .open(&dest_meta)
                         .map_err(|e| e.to_string())?;
-                    guard.created_files.push(dest_meta);
                     mout.write_all(&entry.meta).map_err(|e| e.to_string())?;
 
-                    let rel_asset = posix_rel(&dest, &guard.unity)?;
+                    let rel_asset = posix_rel(&dest, unity)?;
                     staged_guids.insert(g.clone(), rel_asset.clone());
                     if g == pg {
                         if let Some(ck) = it["cache_key"].as_str() {
-                            guard.staged_paths.insert(ck.to_owned(), rel_asset);
+                            staged_paths.insert(ck.to_owned(), rel_asset);
                         }
                     }
                 }
             }
         }
-        write_inspect_marker(
-            &guard.marker_path,
-            unity,
-            guard.created_root,
-            guard.created_root_meta,
-            &guard.created_files,
-            &guard.created_dirs,
-        )?;
-        Ok(guard)
-    }
-
-    fn ensure_dir_chain(&mut self, target_dir: &Path) -> Result<(), String> {
-        let rel = target_dir
-            .strip_prefix(&self.inspect_root)
-            .map_err(|e| e.to_string())?;
-        let mut current = self.inspect_root.clone();
-        for comp in rel.components() {
-            current = current.join(comp.as_os_str());
-            if !no_links(&current) {
-                return Err(format!(
-                    "Unsafe link in staging subdirectory: {}",
-                    current.display()
-                ));
-            }
-            if !current.exists() {
-                fs::create_dir(&current).map_err(|e| e.to_string())?;
-                self.created_dirs.push(current.clone());
-                let mpath = PathBuf::from(format!("{}.meta", current.display()));
-                if !no_links(&mpath) {
-                    return Err(format!(
-                        "Unsafe link in staging folder meta: {}",
-                        mpath.display()
-                    ));
-                }
-                if mpath.exists() {
-                    return Err(format!(
-                        "Preexisting folder meta in staging path: {}",
-                        mpath.display()
-                    ));
-                }
-                let fguid = Uuid::new_v5(
-                    &IMPLICIT_FOLDER_NAMESPACE,
-                    posix_rel(&current, &self.unity)?.to_lowercase().as_bytes(),
-                )
-                .simple()
-                .to_string();
-                let txt = format!(
-                    "fileFormatVersion: 2\nguid: {fguid}\nfolderAsset: yes\n\
-DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
-  assetBundleName: \n  assetBundleVariant: \n"
-                );
-                let mut out = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&mpath)
-                    .map_err(|e| e.to_string())?;
-                self.created_files.push(mpath);
-                out.write_all(txt.as_bytes()).map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn cleanup(mut self) -> Result<(), String> {
-        self.cleanup_inner()
-    }
-
-    fn cleanup_inner(&mut self) -> Result<(), String> {
-        let mut unknown = Vec::new();
-        let mut failed_owned = Vec::new();
-        let root_resolved = fs::canonicalize(&self.inspect_root)
-            .unwrap_or_else(|_| self.inspect_root.clone());
-        for fpath in self.created_files.drain(..).rev() {
-            if !no_links(&fpath) {
-                unknown.push(fpath.to_string_lossy().into_owned());
-                continue;
-            }
-            if fpath.is_file() {
-                if let Ok(cf) = fs::canonicalize(&fpath) {
-                    if cf.starts_with(&root_resolved) && !inspect_retry_remove(&fpath, false) {
-                        failed_owned.push(
-                            posix_rel(&fpath, &self.unity)
-                                .unwrap_or_else(|_| fpath.to_string_lossy().into_owned()),
-                        );
-                    }
-                }
-            }
-        }
-        self.created_dirs
-            .sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-        for dpath in self.created_dirs.drain(..) {
-            if !dpath.exists() {
-                continue;
-            }
-            if !no_links(&dpath) || !dpath.is_dir() {
-                unknown.push(dpath.to_string_lossy().into_owned());
-                continue;
-            }
-            let leftovers: Vec<PathBuf> = fs::read_dir(&dpath)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .collect();
-            if !leftovers.is_empty() {
-                for l in leftovers {
-                    unknown.push(posix_rel(&l, &self.unity).unwrap_or_else(|_| l.to_string_lossy().into_owned()));
-                }
-                continue;
-            }
-            if !inspect_retry_remove(&dpath, true) {
-                failed_owned.push(
-                    posix_rel(&dpath, &self.unity)
-                        .unwrap_or_else(|_| dpath.to_string_lossy().into_owned()),
-                );
-            }
-        }
-        if self.inspect_root.exists() {
-            if !no_links(&self.inspect_root) || !self.inspect_root.is_dir() {
-                unknown.push("Assets/__KaihenInspect__".into());
-            } else {
-                let leftovers: Vec<PathBuf> = fs::read_dir(&self.inspect_root)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .collect();
-                let new_leftovers: Vec<PathBuf> = leftovers
-                    .into_iter()
-                    .filter(|path| !self.baseline_root_entries.contains(path))
-                    .collect();
-                if !new_leftovers.is_empty() {
-                    for l in new_leftovers {
-                        unknown.push(posix_rel(&l, &self.unity).unwrap_or_else(|_| l.to_string_lossy().into_owned()));
-                    }
-                } else if self.created_root && !inspect_retry_remove(&self.inspect_root, true) {
-                    failed_owned.push(INSPECT_ROOT_REL.to_owned());
-                }
-            }
-        }
-        if unknown.is_empty()
-            && failed_owned.is_empty()
-            && self.created_root_meta
-            && self.inspect_meta.is_file()
-            && no_links(&self.inspect_meta)
-            && !self.inspect_root.exists()
-            && !inspect_retry_remove(&self.inspect_meta, false)
-        {
-            failed_owned.push(INSPECT_ROOT_META_REL.to_owned());
-        }
-        if unknown.is_empty()
-            && failed_owned.is_empty()
-            && self.marker_path.is_file()
-            && no_links(&self.marker_path)
-        {
-            let _ = inspect_retry_remove(&self.marker_path, false);
-        }
-        if !unknown.is_empty() || !failed_owned.is_empty() {
-            unknown.extend(failed_owned);
-            unknown.sort();
-            unknown.dedup();
-            unknown.truncate(10);
-            return Err(format!(
-                "Unrecognized content remained in Assets/__KaihenInspect__ and was preserved: {}",
-                unknown.join(", ")
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for InspectStagingGuard {
-    fn drop(&mut self) {
-        let _ = self.cleanup_inner();
-    }
+        Ok(staged_paths)
 }
 
 #[cfg(test)]
-mod inspect_staging_guard_tests {
+mod inspect_project_tests {
     use super::*;
 
-    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Vec<Value>) {
+    #[test]
+    fn clone_excludes_shared_leftovers_and_removes_only_itself() {
         let temp = tempfile::tempdir().unwrap();
-        let booth = temp.path().join("booth");
-        let unity = temp.path().join("unity");
-        let scratch = unity.join("Library/KaihenFactory");
-        fs::create_dir_all(&booth).unwrap();
-        fs::create_dir_all(&scratch).unwrap();
-        fs::create_dir_all(unity.join("Assets")).unwrap();
-        fs::create_dir_all(unity.join("Packages")).unwrap();
-        fs::write(unity.join("Assets/Existing.prefab"), b"prefab").unwrap();
-        fs::write(
-            unity.join("Assets/Existing.prefab.meta"),
-            b"fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
-        )
-        .unwrap();
-        let items = vec![json!({
-            "prefab_guid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "cache_key": "existing",
-            "source": "unused",
-            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        })];
-        (temp, unity, scratch, booth, items)
-    }
-
-    fn create_marker_fixture(unity: &Path, scratch: &Path) -> (PathBuf, Vec<PathBuf>, PathBuf) {
-        let inspect_root = unity.join(INSPECT_ROOT_REL);
-        let tag = inspect_root.join("run_tag");
-        fs::create_dir_all(&tag).unwrap();
-        let files = vec![
-            inspect_root.join("run_tag.meta"),
-            tag.join("Avatar.prefab"),
-            tag.join("Avatar.prefab.meta"),
-        ];
-        for path in &files {
-            fs::write(path, b"owned").unwrap();
+        let unity = temp.path().join("default");
+        for (rel, body) in [
+            ("Assets/Kept.prefab", "prefab"),
+            ("Assets/__KaihenInspect__/old/Materials/x.mat", "residue"),
+            ("Assets/__KaihenInspect__.meta", "meta"),
+            ("Packages/manifest.json", "{}"),
+            ("ProjectSettings/ProjectVersion.txt", "v"),
+            ("Library/ArtifactDB", "db"),
+            ("Library/ArtifactDB-lock", "lock"),
+            ("Library/KaihenFactory/writer.lock", "lock"),
+        ] {
+            let path = unity.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
         }
-        let meta = unity.join(INSPECT_ROOT_META_REL);
-        fs::write(
-            &meta,
-            b"fileFormatVersion: 2\nguid: 11111111111111111111111111111111\nfolderAsset: yes\n",
-        )
-        .unwrap();
-        let dirs = vec![tag];
-        let marker = scratch.join(INSPECT_MARKER_NAME);
-        write_inspect_marker(&marker, unity, true, true, &files, &dirs).unwrap();
-        (inspect_root, files, marker)
-    }
-
-    #[test]
-    fn marked_ownership_is_recovered_and_unmanaged_content_is_preserved() {
-        let (_temp, unity, scratch, booth, items) = fixture();
-        let (inspect_root, files, marker) = create_marker_fixture(&unity, &scratch);
-        {
-            let guard = InspectStagingGuard::stage(&booth, &unity, &items, &scratch).unwrap();
-            assert_eq!(
-                guard.staged_paths.get("existing").map(String::as_str),
-                Some("Assets/Existing.prefab")
-            );
+        let project = InspectProject::create(&unity).unwrap();
+        let clone = project.path().to_path_buf();
+        for rel in ["Assets/Kept.prefab", "Packages/manifest.json", "Library/ArtifactDB"] {
+            assert!(clone.join(rel).is_file(), "{rel}");
         }
-        assert!(!inspect_root.exists());
-        assert!(!unity.join(INSPECT_ROOT_META_REL).exists());
-        assert!(!marker.exists());
-        for path in &files {
-            assert!(!path.exists());
+        for rel in [
+            "Assets/__KaihenInspect__",
+            "Assets/__KaihenInspect__.meta",
+            "Library/ArtifactDB-lock",
+            "Library/KaihenFactory/writer.lock",
+        ] {
+            assert!(!clone.join(rel).exists(), "{rel}");
         }
-
-        // Unmarked root content is preserved while run-scoped staging coexists.
-        let (_temp2, unity2, scratch2, booth2, items2) = fixture();
-        let inspect_root2 = unity2.join(INSPECT_ROOT_REL);
-        fs::create_dir_all(&inspect_root2).unwrap();
-        let user_file = inspect_root2.join("User.prefab");
-        fs::write(&user_file, b"user").unwrap();
-        let guard2 = InspectStagingGuard::stage(&booth2, &unity2, &items2, &scratch2).unwrap();
-        assert_eq!(guard2.staged_paths.get("existing").map(String::as_str), Some("Assets/Existing.prefab"));
-        assert!(user_file.is_file());
-        guard2.cleanup().expect("existing user assets must coexist with cleanup");
-        assert!(user_file.is_file());
-
-        let (_temp_late, unity_late, scratch_late, booth_late, items_late) = fixture();
-        let inspect_root_late = unity_late.join(INSPECT_ROOT_REL);
-        fs::create_dir_all(&inspect_root_late).unwrap();
-        let guard_late = InspectStagingGuard::stage(
-            &booth_late,
-            &unity_late,
-            &items_late,
-            &scratch_late,
-        )
-        .unwrap();
-        let concurrent_file = inspect_root_late.join("Concurrent.prefab");
-        fs::write(&concurrent_file, b"concurrent user file").unwrap();
-        assert!(guard_late.cleanup().is_err());
-        assert!(concurrent_file.is_file());
-
-        // Marker recovery removes owned paths but never deletes unknown files.
-        let (_temp3, unity3, scratch3, booth3, items3) = fixture();
-        let (inspect_root3, files3, _marker3) = create_marker_fixture(&unity3, &scratch3);
-        let extra = inspect_root3.join("User.prefab");
-        fs::write(&extra, b"user").unwrap();
-        let guard3 = InspectStagingGuard::stage(&booth3, &unity3, &items3, &scratch3).unwrap();
-        guard3
-            .cleanup()
-            .expect("marker recovery must preserve unknown user files without blocking cleanup");
-        assert!(extra.is_file());
-        for path in &files3 {
-            assert!(!path.exists());
-        }
-    }
-
-    #[test]
-    fn invalid_ownership_marker_fails_closed_without_deleting_assets() {
-        let (_temp, unity, scratch, booth, items) = fixture();
-        let inspect_root = unity.join(INSPECT_ROOT_REL);
-        fs::create_dir_all(&inspect_root).unwrap();
-        let owned = inspect_root.join("partial.prefab");
-        fs::write(&owned, b"owned").unwrap();
-        let marker = scratch.join(INSPECT_MARKER_NAME);
-        fs::write(
-            &marker,
-            serde_json::to_vec(&json!({
-                "schema_version": 99,
-                "unity_project": inspect_unity_key(&unity),
-                "root": INSPECT_ROOT_REL,
-                "root_meta": INSPECT_ROOT_META_REL,
-                "files": [format!("{INSPECT_ROOT_REL}/partial.prefab")],
-                "dirs": [],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let err = InspectStagingGuard::stage(&booth, &unity, &items, &scratch)
-            .err()
-            .expect("invalid marker must fail closed");
-        assert!(err.contains("管理情報"), "{err}");
-        assert!(marker.is_file());
-        assert!(owned.is_file());
+        fs::create_dir_all(clone.join("Assets/__KaihenInspect__/run/Materials")).unwrap();
+        drop(project);
+        assert!(!clone.exists());
+        assert!(unity.join("Assets/__KaihenInspect__/old/Materials/x.mat").is_file());
     }
 }
 
