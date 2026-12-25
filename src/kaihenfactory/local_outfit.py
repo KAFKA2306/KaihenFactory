@@ -2,7 +2,7 @@
 
 `import` copies only what the outfit Prefab references, with its .meta files.
 `request` reserves a new private avatar named KF試験_<outfit>_<body>_<NN>; build it with
-`kaihenfactory --task create-avatar` and publish it yourself from the VRChat SDK.
+`kaihenfactory --task create-avatar` and upload it from Continuous Avatar Uploader.
 """
 import argparse
 import json
@@ -209,6 +209,7 @@ def request_outfit(unity, prefab_path, outfit, body, *, like=None, avatar_prefab
         "visibility": "private",
         "public_confirmed": False,
         "blueprint_id": None,
+        "upload_setting_id": None,
         "supersedes_selection_id": None,
         "update_from_selection_id": None,
     })

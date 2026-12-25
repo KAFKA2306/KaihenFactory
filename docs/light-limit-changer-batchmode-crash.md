@@ -47,7 +47,7 @@ KaihenFactory が固定している LLC 1.14.4（`unity/package.json` の `io.gi
 
 ## 影響
 
-- NDMF ビルドが LLC のパスで `NullReferenceException` になり、送信準備・アップロードへ進めません。
+- NDMF ビルドが LLC のパスで `NullReferenceException` になり、CAU 登録・アップロードへ進めません。
 - KaihenFactory は既存ファイルを上書きせず安全停止し、診断ログを残します（成功として扱いません）。
 - 上流パッケージのコードを変更しない限り、KaihenFactory 側から `Utils` の静的コンストラクタ発火を回避することはできません。また、`Packages/` 配下の導入済みパッケージを書き換えることはアップデート検証・保全の前提に反するため行いません。
 

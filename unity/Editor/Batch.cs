@@ -11,6 +11,7 @@ using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using Anatawa12.ContinuousAvatarUploader.Editor;
 using Suzuryg.FaceEmo.AppMain;
 using Suzuryg.FaceEmo.Components;
 using Suzuryg.FaceEmo.Components.Data;
@@ -34,8 +35,7 @@ namespace KaihenFactory {
     public static class Batch {
         const string PrefabDirectory = "Assets/KaihenFactory/Prefabs";
         const string MaterialDirectory = "Assets/KaihenFactory/Materials";
-        const string ReviewSceneDirectory = "Assets/KaihenFactory/Review";
-        const string ReviewScenePath = ReviewSceneDirectory + "/KaihenFactory-Upload.unity";
+        const string SettingDirectory = "Assets/Uploader/KaihenFactory";
         const string DescriptorType = "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor";
         const string PipelineType = "VRC.Core.PipelineManager";
         [Serializable] public class DependencyFile {
@@ -107,8 +107,8 @@ namespace KaihenFactory {
             public string[] combination_rule_hits, auto_combination_adjustments;
         }
         [Serializable] public class Result {
-            public string selection_id, request_hash, output_name, output_prefab_guid, output_prefab_path, state, attempt_id;
-            public string output_sha256, output_meta_sha256;
+            public string selection_id, request_hash, output_name, output_prefab_guid, output_prefab_path, upload_setting_id, state, attempt_id;
+            public string output_sha256, output_meta_sha256, setting_sha256, setting_meta_sha256;
             public string requested_blueprint_id, requested_visibility, visibility_note;
             public string fit_mode, source_character, target_character, profile_id;
             public string mochifitter_stage1_config, mochifitter_stage2_config;
@@ -187,10 +187,58 @@ namespace KaihenFactory {
             public DependencyFile[] dependencies;
             public int schema_version = 1;
             public string event_id, event_type = "upload", selection_id, request_hash,
-                attempt_id, output_prefab_guid, prefab_sha256, platform = "windows",
+                attempt_id, output_prefab_guid, prefab_sha256, upload_setting_id, platform = "windows",
                 upload_result = "success", blueprint_id, occurred_at, source = "manual_content_manager";
         }
+        // CAU 0.3.12 calls its finished event even after a continued error.
+        // Observe its existing operation; never invoke or control its upload entry points.
+        sealed class ObservedUpload {
+            public object progress;
+            public int index, errors;
+            public string settingPath, requestHash, prefabGuid, fingerprint, platform, blueprintId;
+            public DependencyFile[] dependencies;
+        }
+        static ObservedUpload observed;
+        const string CauSource = "cau_0_3_12";
+        const string ManualSource = "manual_content_manager";
 
+        [InitializeOnLoadMethod]
+        static void ObserveCau() {
+            if (Application.isBatchMode) return;
+            try {
+                var assembly = typeof(AvatarUploadSetting).Assembly;
+                var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(assembly);
+                if (package == null || package.version != "0.3.12")
+                    throw new InvalidOperationException("Unsupported CAU version");
+                var orchestrator = assembly.GetType("Anatawa12.ContinuousAvatarUploader.Editor.UploadOrchestrator", true);
+                var flags = BindingFlags.Static | BindingFlags.Public;
+                var start = orchestrator.GetEvent("OnUploadSingleAvatarStarted", flags);
+                var finish = orchestrator.GetEvent("OnUploadSingleAvatarFinished", flags);
+                if (start == null || finish == null) throw new InvalidOperationException("CAU observation events missing");
+                var startHandler = Delegate.CreateDelegate(start.EventHandlerType,
+                    typeof(Batch).GetMethod(nameof(OnCauStart), BindingFlags.Static | BindingFlags.NonPublic));
+                var finishHandler = Delegate.CreateDelegate(finish.EventHandlerType,
+                    typeof(Batch).GetMethod(nameof(OnCauFinish), BindingFlags.Static | BindingFlags.NonPublic));
+                start.AddEventHandler(null, startHandler);
+                try { finish.AddEventHandler(null, finishHandler); }
+                catch { start.RemoveEventHandler(null, startHandler); throw; }
+            } catch (Exception ex) {
+                Debug.LogWarning("KaihenFactory: automatic CAU recording unavailable. Use manual confirmation. " + ex.GetType().Name);
+            }
+        }
+
+        static bool IsGeneratedSetting(AvatarUploadSetting setting) {
+            if (setting == null) return false;
+            var path = AssetDatabase.GetAssetPath(setting);
+            var id = Path.GetFileNameWithoutExtension(path);
+            return Guid.TryParseExact(id, "D", out _) &&
+                path == SettingDirectory + "/" + id + ".asset";
+        }
+        static object ProgressField(object progress, string name) =>
+            (progress.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)
+                ?? throw new InvalidOperationException("CAU progress field missing: " + name)).GetValue(progress);
+        static int ErrorCount(object progress) =>
+            ((IList)ProgressField(progress, "uploadErrors")).Count;
         static string CurrentPlatform() {
             switch (EditorUserBuildSettings.activeBuildTarget) {
                 case BuildTarget.StandaloneWindows:
@@ -200,9 +248,16 @@ namespace KaihenFactory {
                 default: return null;
             }
         }
+        static bool PlatformEnabled(AvatarUploadSetting setting, string platform) =>
+            platform == "windows" ? setting.windows.enabled :
+            platform == "quest" ? setting.quest.enabled :
+            platform == "ios" && setting.ios.enabled;
 
-        static string BlueprintId(Component pipeline) =>
-            new SerializedObject(pipeline).FindProperty("blueprintId")?.stringValue;
+        static string ObservedPlatform(object progress, AvatarUploadSetting setting) {
+            var target = ProgressField(progress, "uploadingTargetPlatform").ToString();
+            var platform = target == "Windows" ? "windows" : target == "Android" ? "quest" : target == "iOS" ? "ios" : null;
+            return platform != null && platform == CurrentPlatform() && PlatformEnabled(setting, platform) ? platform : null;
+        }
 
         // Item 203: resolve the deterministic user-facing output name from the job.
         // Python validates collisions before launching Unity; here we re-validate
@@ -239,61 +294,81 @@ namespace KaihenFactory {
             return candidate;
         }
 
-        static void RequireNoLinks(string root, string file) {
-            for (var part = file; part != root; part = Path.GetDirectoryName(part)) {
-                if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
-                if ((File.Exists(part) || Directory.Exists(part)) &&
-                    (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("Link in output or history path");
-            }
-        }
-
-        // The same identity checks guard opening the SDK Scene and recording the result.
+        // Use the same identity checks for observed and manually confirmed uploads.
         static (Result result, GameObject prefab, Component pipeline, string root, string path, string dir)
-            ResolveOutput(string selectionId) {
-            if (!Guid.TryParseExact(selectionId, "D", out _))
-                throw new InvalidOperationException("Not a generated avatar");
+            ResolveUpload(AvatarUploadSetting setting) {
+            if (!IsGeneratedSetting(setting) || !(setting.windows.enabled || setting.quest.enabled || setting.ios.enabled))
+                throw new InvalidOperationException("Choose a generated CAU setting");
+            var settingPath = AssetDatabase.GetAssetPath(setting);
+            var id = Path.GetFileNameWithoutExtension(settingPath);
             var root = Directory.GetParent(Application.dataPath).FullName;
             var local = Path.Combine(root, ".kaihenfactory");
             var dir = Path.Combine(local, "events");
-            var resultPath = Path.Combine(local, "results", selectionId + ".json");
-            var legacyPath = PrefabDirectory + "/" + selectionId + ".prefab";
-            RequireNoLinks(root, resultPath);
-            RequireNoLinks(root, dir);
+            var resultPath = Path.Combine(local, "results", id + ".json");
+            var legacyPath = PrefabDirectory + "/" + id + ".prefab";
+            foreach (var f in new[] { resultPath, Path.Combine(root, legacyPath), Path.Combine(root, settingPath), dir }) {
+                for (var part = f; part != root; part = Path.GetDirectoryName(part)) {
+                    if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
+                    if ((File.Exists(part) || Directory.Exists(part)) &&
+                        (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("Link in upload or history path");
+                }
+            }
             var result = JsonUtility.FromJson<Result>(File.ReadAllText(resultPath));
             var path = result != null && KaihenNaming.IsValidPrefabPath(result.output_prefab_path)
                 ? result.output_prefab_path
                 : legacyPath;
-            RequireNoLinks(root, Path.Combine(root, path));
+            for (var part = Path.Combine(root, path); part != root; part = Path.GetDirectoryName(part)) {
+                if (string.IsNullOrEmpty(part)) throw new InvalidOperationException("Path outside project");
+                if ((File.Exists(part) || Directory.Exists(part)) &&
+                    (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Link in upload or history path");
+            }
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-            if (result == null || prefab == null || result.selection_id != selectionId || result.state != "upload_ready" ||
+            if (result == null || prefab == null || result.selection_id != id || result.state != "cau_registered" ||
                 !KaihenNaming.IsValidPrefabPath(result.output_prefab_path) ||
                 string.Equals(result.visual_qa_status, "failed", StringComparison.Ordinal) ||
                 string.Equals(result.faceemo_precheck_status, "failed", StringComparison.Ordinal) ||
-                result.output_prefab_path != path ||
-                result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path))
-                throw new InvalidOperationException("Generated avatar and saved output do not match");
+                result.upload_setting_id != settingPath || result.output_prefab_path != path ||
+                result.output_prefab_guid != AssetDatabase.AssetPathToGUID(path) ||
+                setting.avatarDescriptor == null ||
+                setting.avatarDescriptor.TryResolve() != Components(prefab, DescriptorType).Single())
+                throw new InvalidOperationException("CAU setting and saved output do not match");
             var pipeline = Components(prefab, PipelineType).Single();
-            if (!string.IsNullOrEmpty(result.requested_blueprint_id) && BlueprintId(pipeline) != result.requested_blueprint_id)
+            var requestedPlatforms = result.platforms ?? new[] { "windows" };
+            var enabledPlatforms = new[] { "windows", "quest", "ios" }.Where(p => PlatformEnabled(setting, p));
+            if (!new System.Collections.Generic.HashSet<string>(requestedPlatforms).SetEquals(enabledPlatforms))
+                throw new InvalidOperationException("CAU enabled platforms differ from the saved request");
+            var blueprint = new SerializedObject(pipeline).FindProperty("blueprintId")?.stringValue;
+            if (!string.IsNullOrEmpty(result.requested_blueprint_id) && blueprint != result.requested_blueprint_id)
                 throw new InvalidOperationException("Update target Blueprint ID changed");
             return (result, prefab, pipeline, root, path, dir);
         }
-
-        static string SelectionIdForOutput(string prefabPath) {
-            var results = Path.Combine(Directory.GetParent(Application.dataPath).FullName, ".kaihenfactory", "results");
-            var matches = Directory.EnumerateFiles(results, "*.json")
-                .Select(f => JsonUtility.FromJson<Result>(File.ReadAllText(f)))
-                .Where(r => r != null && r.state == "upload_ready" && r.output_prefab_path == prefabPath)
-                .Select(r => r.selection_id)
-                .ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException("Select an avatar generated by KaihenFactory");
-            return matches[0];
+        static string Fingerprint(AvatarUploadSetting setting, GameObject prefab, Component pipeline, bool allowDirtyPipeline) {
+            var text = new StringBuilder();
+            void Add(UnityEngine.Object obj) {
+                if (EditorUtility.IsDirty(obj) && !(allowDirtyPipeline && obj == pipeline))
+                    throw new InvalidOperationException("Unsaved avatar or CAU setting");
+                var json = EditorJsonUtility.ToJson(obj);
+                if (obj == pipeline)
+                    json = System.Text.RegularExpressions.Regex.Replace(json, "\"blueprintId\"\\s*:\\s*\"[^\"]*\"", "\"blueprintId\":\"\"");
+                text.Append(json.Length).Append(':').Append(json);
+            }
+            Add(setting);
+            foreach (var transform in prefab.GetComponentsInChildren<Transform>(true)) {
+                Add(transform.gameObject);
+                foreach (var component in transform.GetComponents<Component>()) {
+                    if (component == null) throw new InvalidOperationException("Missing prefab component");
+                    Add(component);
+                }
+            }
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString())));
         }
         // AssetDatabase supplies the reference graph; record physical project-local
         // files, not Unity instance IDs. The root prefab is hashed separately after
-        // its Blueprint ID is saved.
-        static DependencyFile[] Dependencies(string root, string prefabPath) {
+        // CAU assigns its Blueprint ID.
+        static DependencyFile[] Dependencies(string root, string prefabPath, string settingPath) {
             var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             var comparison = Application.platform == RuntimePlatform.WindowsEditor
@@ -318,8 +393,8 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("Missing dependency file");
                 files[relative] = File.Exists(full) ? FileSha256(full) : "";
             }
-            foreach (var path in AssetDatabase.GetDependencies(new[] { prefabPath }, true)
-                .Concat(new[] { prefabPath }).Distinct(StringComparer.Ordinal)) {
+            foreach (var path in AssetDatabase.GetDependencies(new[] { prefabPath, settingPath }, true)
+                .Concat(new[] { prefabPath, settingPath }).Distinct(StringComparer.Ordinal)) {
                 if (path == "Resources/unity_builtin_extra" || path == "Library/unity default resources") continue;
                 string physical;
                 if (path.StartsWith("Assets/", StringComparison.Ordinal)) {
@@ -352,6 +427,51 @@ namespace KaihenFactory {
             return files.Select(p => new DependencyFile { path = p.Key, sha256 = p.Value }).ToArray();
         }
 
+        static bool SameDependencies(DependencyFile[] left, DependencyFile[] right) =>
+            left != null && right != null && left.Length == right.Length &&
+            left.Zip(right, (a, b) => a.path == b.path && a.sha256 == b.sha256).All(equal => equal);
+
+        static void OnCauStart(object progress, AvatarUploadSetting setting) {
+            observed = null;
+            if (!IsGeneratedSetting(setting)) return;
+            try {
+                var platform = ObservedPlatform(progress, setting);
+                if (platform == null) return;
+                var input = ResolveUpload(setting);
+                observed = new ObservedUpload {
+                    progress = progress, index = (int)ProgressField(progress, "uploadingAvatarIndex"),
+                    errors = ErrorCount(progress), platform = platform, settingPath = input.result.upload_setting_id,
+                    requestHash = input.result.request_hash, prefabGuid = input.result.output_prefab_guid,
+                    blueprintId = new SerializedObject(input.pipeline).FindProperty("blueprintId")?.stringValue,
+                    fingerprint = Fingerprint(setting, input.prefab, input.pipeline, false),
+                    dependencies = Dependencies(input.root, input.path, input.result.upload_setting_id)
+                };
+            } catch (Exception ex) {
+                Debug.LogWarning("KaihenFactory: upload observation not started. Manual confirmation required. " + ex.GetType().Name);
+            }
+        }
+        static void OnCauFinish(object progress, AvatarUploadSetting setting) {
+            var start = observed;
+            observed = null;
+            if (start == null) return;
+            try {
+                if (!ReferenceEquals(progress, start.progress) ||
+                    (int)ProgressField(progress, "uploadingAvatarIndex") != start.index ||
+                    ObservedPlatform(progress, setting) != start.platform || ErrorCount(progress) != start.errors) return;
+                var input = ResolveUpload(setting);
+                if (input.result.upload_setting_id != start.settingPath || input.result.request_hash != start.requestHash ||
+                    input.result.output_prefab_guid != start.prefabGuid ||
+                    (!string.IsNullOrEmpty(start.blueprintId) && new SerializedObject(input.pipeline).FindProperty("blueprintId")?.stringValue != start.blueprintId) ||
+                    Fingerprint(setting, input.prefab, input.pipeline, true) != start.fingerprint)
+                    throw new InvalidOperationException("Upload input changed");
+                // CAU assigns the Blueprint ID to the prefab during its upload.
+                // Only save the matching asset after checking that other serialized values did not change.
+                AssetDatabase.SaveAssetIfDirty(new GUID(input.result.output_prefab_guid));
+                WriteUploadEvent(setting, start.platform, CauSource, false, start.dependencies);
+            } catch (Exception ex) {
+                Debug.LogWarning("KaihenFactory: CAU result not recorded. Manual confirmation required. " + ex.GetType().Name);
+            }
+        }
         [Serializable] sealed class UploadCatalog {
             public int schema_version;
             public ReviewCatalogRow[] uploads;
@@ -359,6 +479,8 @@ namespace KaihenFactory {
         [Serializable] sealed class HistoryRef {
             public string selection_id, supersedes_selection_id, event_type, decision;
         }
+        const string SceneInspectPrefix = "[KaihenFactory Inspect] ";
+
         static bool EnsureControlPanelOpen() {
             try {
                 var panelType = FindTypeInLoadedAssemblies("VRCSdkControlPanel");
@@ -372,32 +494,73 @@ namespace KaihenFactory {
             }
         }
 
-        // Puts the generated avatars into a saved KaihenFactory Scene so the user can pick
-        // them in the official SDK Builder. Building and publishing stay the user's clicks
-        // there. Existing instances are only deactivated, never deleted, so a Blueprint ID
-        // the SDK wrote to one of them survives until it is recorded.
-        static List<GameObject> PlaceForSdkUpload(IList<(GameObject prefab, string path)> targets) {
-            if (PrefabStageUtility.GetCurrentPrefabStage() != null) StageUtility.GoToMainStage();
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return null;
-            Folder(ReviewSceneDirectory);
-            var scene = File.Exists(Path.Combine(Directory.GetParent(Application.dataPath).FullName, ReviewScenePath))
-                ? EditorSceneManager.OpenScene(ReviewScenePath, OpenSceneMode.Single)
-                : EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
-            foreach (var rootGo in scene.GetRootGameObjects())
-                if (Components(rootGo, DescriptorType).Length != 0) rootGo.SetActive(false);
-            var placed = new List<GameObject>();
-            foreach (var target in targets) {
-                var instance = scene.GetRootGameObjects().FirstOrDefault(go =>
-                        PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go) == target.path)
-                    ?? PrefabUtility.InstantiatePrefab(target.prefab, scene) as GameObject;
-                if (instance == null)
-                    throw new InvalidOperationException("Could not place the generated avatar into the Scene");
-                instance.SetActive(true);
-                placed.Add(instance);
+        static bool IsCauUploadInProgress() {
+            try {
+                var orchestrator = typeof(AvatarUploadSetting).Assembly.GetType(
+                    "Anatawa12.ContinuousAvatarUploader.Editor.UploadOrchestrator", false);
+                var method = orchestrator?.GetMethod("IsUploadInProgress", BindingFlags.Static | BindingFlags.Public);
+                return method != null && (bool)method.Invoke(null, null);
+            } catch {
+                return false;
             }
-            if (!EditorSceneManager.SaveScene(scene, ReviewScenePath))
-                throw new IOException("Could not save the KaihenFactory upload Scene");
-            return placed;
+        }
+
+        static bool PopulateCauWindow(AvatarUploadSetting[] settings) {
+            var cauWindow = ContinuousAvatarUploader.OpenWindow();
+            if (cauWindow == null) return false;
+            if (IsCauUploadInProgress()) {
+                Debug.LogWarning("KaihenFactory: CAU upload is already in progress; focused Continuous Avatar Uploader without modifying its list.");
+                cauWindow.Focus();
+                return false;
+            }
+            var so = new SerializedObject(cauWindow);
+            so.Update();
+            var prop = so.FindProperty("settingsOrGroups");
+            if (prop != null && prop.isArray) {
+                prop.ClearArray();
+                prop.arraySize = settings.Length;
+                for (var i = 0; i < settings.Length; i++) {
+                    prop.GetArrayElementAtIndex(i).objectReferenceValue = settings[i];
+                }
+                prop.isExpanded = true;
+                so.ApplyModifiedPropertiesWithoutUndo();
+            }
+            EditorUtility.SetDirty(cauWindow);
+            cauWindow.Repaint();
+            cauWindow.Focus();
+            return true;
+        }
+
+        static List<string> FindActiveSceneAvatarNames(GameObject excludeRoot = null) {
+            var names = new List<string>();
+            for (var i = 0; i < SceneManager.sceneCount; i++) {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var rootGo in scene.GetRootGameObjects()) {
+                    if (rootGo == null || rootGo == excludeRoot) continue;
+                    foreach (var comp in Components(rootGo, DescriptorType)) {
+                        if (comp != null && comp.gameObject.activeInHierarchy) {
+                            names.Add(comp.gameObject.name);
+                        }
+                    }
+                }
+            }
+            return names;
+        }
+
+        static int ClearSceneInspectPreviews() {
+            var removed = 0;
+            for (var i = 0; i < SceneManager.sceneCount; i++) {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var rootGo in scene.GetRootGameObjects().ToArray()) {
+                    if (rootGo != null && rootGo.name.StartsWith(SceneInspectPrefix, StringComparison.Ordinal)) {
+                        UnityEngine.Object.DestroyImmediate(rootGo);
+                        removed++;
+                    }
+                }
+            }
+            return removed;
         }
 
         static string ReviewSelectionManifestPath(string root) {
@@ -412,18 +575,17 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("送信対象の確認情報のパスが不正です。GUIから選び直してください。");
                 return expected;
             }
-            throw new InvalidOperationException("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでから「VRChat SDKで開く」を押してください。");
+            throw new InvalidOperationException("送信対象が選択されていません。GUIで送信するコーデを1件以上選んでから「Unity (CAU) を開く」を押してください。");
         }
 
-        // Explicit launch from the selector. It only prepares the Scene and opens the
-        // official SDK panel; it never builds or publishes.
+        // Explicit launch from the selector, never an automatic upload or a startup hook.
         public static void OpenReview() {
             if (Application.isBatchMode) return;
-            EditorApplication.delayCall += OpenSelectedForSdkUpload;
+            EditorApplication.delayCall += SelectPendingUploads;
         }
 
-        [MenuItem("Tools/KaihenFactory/Open selected avatars in VRChat SDK")]
-        static void OpenSelectedForSdkUpload() {
+        [MenuItem("Tools/KaihenFactory/Select pending CAU settings")]
+        static void SelectPendingUploads() {
             try {
                 var root = Directory.GetParent(Application.dataPath).FullName;
                 var manifestPath = ReviewSelectionManifestPath(root);
@@ -443,13 +605,14 @@ namespace KaihenFactory {
                 var selectedIds = KaihenReviewSelection.Validate(manifest, catalog.uploads, BytesSha256(catalogBytes));
                 var selectedSet = new HashSet<string>(selectedIds, StringComparer.Ordinal);
 
-                // A partially uploaded avatar is not offered again, so a confirmed
-                // platform is not published twice by mistake.
+                // A CAU setting may enable several platforms. Do not auto-select
+                // a partially uploaded setting, because CAU could upload an
+                // already confirmed platform again. Review that setting manually.
                 var groups = catalog.uploads
                     .Where(row => row != null && !string.IsNullOrEmpty(row.selection_id))
                     .GroupBy(row => row.selection_id)
                     .ToList();
-                var readyGroups = groups.Where(group => group.All(row => row.state == "upload_ready")).ToList();
+                var readyGroups = groups.Where(group => group.All(row => row.state == "cau_registered")).ToList();
                 var readyIds = new HashSet<string>(readyGroups.Select(g => g.Key), StringComparer.Ordinal);
                 var selectedGroups = readyGroups.Where(group => selectedSet.Contains(group.Key)).ToList();
                 if (selectedGroups.Count != selectedIds.Count)
@@ -459,7 +622,7 @@ namespace KaihenFactory {
                 var otherSkippedCount = groups.Count - readyGroups.Count - reviewRequiredCount - dismissedCount;
                 var notSelectedCount = readyGroups.Count - selectedGroups.Count;
 
-                // Only block when newer .kaihenfactory history invalidates a selected upload_ready row;
+                // Only block when newer .kaihenfactory history invalidates a selected cau_registered row;
                 // unrelated draft requests or events trigger direct asset invariant validation + Console warning.
                 var historyChanged = false;
                 foreach (var name in new[] { "requests", "results", "events" }) {
@@ -484,126 +647,194 @@ namespace KaihenFactory {
                                                     (!string.IsNullOrEmpty(hr.selection_id) && selectedSet.Contains(hr.selection_id)))) ||
                             (name == "events" && !string.IsNullOrEmpty(hr.selection_id) && selectedSet.Contains(hr.selection_id));
                         if (affectsSelected)
-                            throw new InvalidOperationException("History changed for a selected pending avatar. Refresh the KaihenFactory catalog first.");
+                            throw new InvalidOperationException("History changed for a selected pending CAU avatar. Refresh the KaihenFactory catalog first.");
                     }
                 }
 
-                var targets = new List<(GameObject prefab, string path)>();
+                var loadedSettings = new List<AvatarUploadSetting>();
+                var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var readyLabels = new List<string>();
-                var guidance = new List<string>();
                 foreach (var group in selectedGroups) {
                     var row = group.First();
-                    var input = ResolveOutput(row.selection_id);
+                    if (!Guid.TryParseExact(row.selection_id, "D", out _) ||
+                        row.upload_setting_id != SettingDirectory + "/" + row.selection_id + ".asset")
+                        throw new InvalidOperationException("Invalid pending setting; refresh the catalog");
+                    var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
+                    var input = ResolveUpload(setting);
                     if (input.result.output_prefab_guid != row.output_prefab_guid)
                         throw new InvalidOperationException("Pending output changed; refresh the catalog");
                     if (!string.IsNullOrEmpty(input.result.output_sha256) &&
                         FileSha256(Path.Combine(root, input.path)) != input.result.output_sha256)
                         throw new InvalidOperationException("Pending output changed; refresh the catalog");
-                    var displayName = (row.avatar_name ?? "").Trim();
-                    if (string.IsNullOrWhiteSpace(displayName))
-                        throw new InvalidOperationException("選択したコーデのアバター名が未設定です。再同期して選び直してください。");
-                    var platformLabel = string.Join("/", group
-                        .Select(r => (r.platform ?? "").Trim().ToUpperInvariant())
-                        .Distinct().OrderBy(p => p, StringComparer.Ordinal));
-                    targets.Add((input.prefab, input.path));
-                    readyLabels.Add($"{displayName} [{platformLabel}]");
-                    guidance.Add($"{input.prefab.name} [{platformLabel}]\n{input.result.visibility_note}");
+                    if (!string.IsNullOrEmpty(input.result.setting_sha256) &&
+                        FileSha256(Path.Combine(root, row.upload_setting_id)) != input.result.setting_sha256)
+                        throw new InvalidOperationException("Pending CAU setting changed; refresh the catalog");
+                    if (loadedPaths.Add(row.upload_setting_id)) {
+                        loadedSettings.Add(setting);
+                        var displayName = !string.IsNullOrWhiteSpace(setting.avatarName)
+                            ? setting.avatarName.Trim()
+                            : (row.avatar_name ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(displayName))
+                            throw new InvalidOperationException("選択したコーデのアバター名が未設定です。再同期して選び直してください。");
+                        var platformLabel = string.Join("/", group
+                            .Select(r => (r.platform ?? "").Trim().ToUpperInvariant())
+                            .Distinct().OrderBy(p => p, StringComparer.Ordinal));
+                        readyLabels.Add($"{displayName} [{platformLabel}]");
+                    }
                 }
 
-                if (targets.Count == 0 || targets.Count != selectedIds.Count)
-                    throw new InvalidOperationException("選択した送信対象が送信準備完了ではありません。再同期して選び直してください。");
+                if (loadedSettings.Count == 0 || loadedSettings.Count != selectedIds.Count)
+                    throw new InvalidOperationException("選択した送信対象がCAU準備完了ではありません。再同期して選び直してください。");
 
                 if (historyChanged) {
-                    Debug.LogWarning("KaihenFactory: .kaihenfactory history changed after catalog sync (unrelated drafts/events). Verified all selected upload_ready asset GUID/SHA invariants; refresh catalog when convenient.");
+                    Debug.LogWarning("KaihenFactory: .kaihenfactory history changed after catalog sync (unrelated drafts/events). Verified all selected cau_registered asset GUID/SHA invariants; refresh catalog when convenient.");
                 }
 
-                var placed = PlaceForSdkUpload(targets);
-                if (placed == null) return;
-                Selection.activeGameObject = placed[0];
-                if (SceneView.lastActiveSceneView != null) SceneView.FrameLastActiveSceneView();
+                var settingDiskDir = Path.Combine(root, SettingDirectory);
+                var unloadedAssetCount = Directory.Exists(settingDiskDir)
+                    ? Directory.EnumerateFiles(settingDiskDir, "*.asset")
+                        .Count(f => !loadedPaths.Contains(SettingDirectory + "/" + Path.GetFileName(f)))
+                    : 0;
+
                 EnsureControlPanelOpen();
-                EditorGUIUtility.systemCopyBuffer = placed[0].name;
+                PopulateCauWindow(loadedSettings.ToArray());
+                Selection.objects = loadedSettings.Cast<UnityEngine.Object>().ToArray();
 
                 Debug.Log(
-                    $"KaihenFactory: Loaded {placed.Count} selected upload_ready avatar(s) for the VRChat SDK: " +
-                    $"{string.Join(", ", readyLabels)}. Skipped: not_selected={notSelectedCount}, upload_review_required={reviewRequiredCount}, " +
-                    $"dismissed={dismissedCount}, other={otherSkippedCount}. " +
-                    "Publishing is your own click: 'Build & Publish' in the VRChat SDK Builder.");
-                EditorUtility.DisplayDialog("KaihenFactory: VRChat SDK で送信",
-                    "送信は、あなたが VRChat SDK の公式画面で行います。\n\n" +
-                    "1. Control Panel の Authentication でログインする\n" +
-                    "2. Builder で送信するアバターを選ぶ\n" +
-                    "3. 新規の場合は名前欄に貼り付ける（コピー済み: " + placed[0].name + "）\n" +
-                    "4. 内容を確認して Build & Publish を押す\n" +
-                    "5. 成功したら Hierarchy でそのアバターを選び、\n" +
-                    "   Tools > KaihenFactory > Record confirmed current platform upload を実行する\n\n" +
-                    string.Join("\n\n", guidance),
-                    "OK");
+                    $"KaihenFactory: Loaded {loadedSettings.Count} selected cau_registered setting(s) into Continuous Avatar Uploader: " +
+                    $"{string.Join(", ", readyLabels)}. Skipped from CAU: not_selected={notSelectedCount}, upload_review_required={reviewRequiredCount}, " +
+                    $"dismissed={dismissedCount}, other={otherSkippedCount} " +
+                    $"(unloaded .asset files kept in {SettingDirectory}: {unloadedAssetCount}). " +
+                    "Verify appearance/VRCSDK settings, then click 'Start Upload' in CAU manually.");
+
+                var sceneAvatars = FindActiveSceneAvatarNames();
+                if (sceneAvatars.Count > 0) {
+                    Debug.LogWarning(
+                        $"KaihenFactory: Active avatar(s) currently exist in the open Scene ({string.Join(", ", sceneAvatars.Take(5))}). " +
+                        "VRChat SDK Builder displays Scene avatars rather than CAU settings; upload via Continuous Avatar Uploader or right-click a setting -> 'KaihenFactory/Inspect in Scene for SDK Builder'.");
+                }
             } catch (Exception ex) {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
         }
 
-        [MenuItem("Tools/KaihenFactory/Record confirmed current platform upload", true)]
-        static bool CanRecordUpload() => Selection.activeGameObject != null &&
-            PrefabUtility.IsPartOfPrefabInstance(Selection.activeGameObject);
+        [MenuItem("Assets/KaihenFactory/Open generated avatar", true)]
+        static bool CanOpenAvatar() => Selection.objects.Length == 1 &&
+            IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
 
-        [MenuItem("Tools/KaihenFactory/Record confirmed current platform upload")]
+        [MenuItem("Assets/KaihenFactory/Open generated avatar")]
+        static void OpenGeneratedAvatar() {
+            try {
+                var input = ResolveUpload(Selection.activeObject as AvatarUploadSetting);
+                if (!AssetDatabase.OpenAsset(input.prefab))
+                    throw new InvalidOperationException("Could not open the generated prefab");
+                Debug.LogWarning(
+                    "KaihenFactory: Opened generated avatar in Prefab Mode. Note: VRChat SDK -> Builder only inspects avatars placed in an open Scene (not Prefab Mode). " +
+                    "Use 'Assets/KaihenFactory/Inspect in Scene for SDK Builder' for non-destructive Scene Builder inspection, or upload directly via Continuous Avatar Uploader.");
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
+        [MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder", true)]
+        static bool CanInspectInSceneForSdkBuilder() => CanOpenAvatar();
+
+        [MenuItem("Assets/KaihenFactory/Inspect in Scene for SDK Builder")]
+        static void InspectInSceneForSdkBuilder() {
+            try {
+                var setting = Selection.activeObject as AvatarUploadSetting;
+                var input = ResolveUpload(setting);
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null) {
+                    StageUtility.GoToMainStage();
+                }
+                ClearSceneInspectPreviews();
+                var activeScene = EditorSceneManager.GetActiveScene();
+                if (!activeScene.IsValid() || !activeScene.isLoaded)
+                    throw new InvalidOperationException("No active loaded Scene available for SDK Builder inspection");
+
+                var otherSceneAvatars = FindActiveSceneAvatarNames();
+                var instance = PrefabUtility.InstantiatePrefab(input.prefab, activeScene) as GameObject;
+                if (instance == null)
+                    throw new InvalidOperationException("Could not instantiate generated avatar into Scene");
+
+                var displayName = !string.IsNullOrWhiteSpace(setting.avatarName) ? setting.avatarName : input.prefab.name;
+                instance.name = SceneInspectPrefix + displayName;
+                // Keep the inspection copy non-destructive: Unity never serializes DontSaveInEditor objects into the scene file.
+                instance.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild;
+                Selection.activeGameObject = instance;
+                SceneView.FrameLastActiveSceneView();
+                EnsureControlPanelOpen();
+
+                if (otherSceneAvatars.Count > 0) {
+                    Debug.LogWarning(
+                        $"KaihenFactory: Other active avatar(s) exist in the current Scene ({string.Join(", ", otherSceneAvatars.Take(5))}). " +
+                        $"In VRChat SDK -> Builder, select '{instance.name}' from the Selected Avatar dropdown so stale scene avatars are not confused with this generated avatar.");
+                }
+                Debug.Log(
+                    $"KaihenFactory: Placed temporary non-destructive inspection copy '{instance.name}' (DontSaveInEditor; will not be saved to Scene). " +
+                    "Run 'Tools/KaihenFactory/Clear Scene Inspect Preview' to remove it anytime.");
+            } catch (Exception ex) {
+                EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
+            }
+        }
+
+        [MenuItem("Tools/KaihenFactory/Clear Scene Inspect Preview")]
+        static void ClearSceneInspectPreviewsMenu() {
+            var removed = ClearSceneInspectPreviews();
+            Debug.Log(removed > 0
+                ? $"KaihenFactory: Removed {removed} temporary Scene inspection preview object(s)."
+                : "KaihenFactory: No temporary Scene inspection preview objects found.");
+        }
+
+        [MenuItem("Assets/KaihenFactory/Record confirmed current platform upload", true)]
+        static bool CanRecordUpload() => IsGeneratedSetting(Selection.activeObject as AvatarUploadSetting);
+
+        [MenuItem("Assets/KaihenFactory/Record confirmed current platform upload")]
         static void RecordUpload() {
             try {
-                WriteUploadEvent(PrefabUtility.GetNearestPrefabInstanceRoot(Selection.activeGameObject));
+                WriteUploadEvent(Selection.activeObject as AvatarUploadSetting, CurrentPlatform(), ManualSource, true);
             } catch (Exception ex) {
                 EditorUtility.DisplayDialog("KaihenFactory", ex.Message, "OK");
             }
         }
-        // Records the upload the user made in the SDK panel. The SDK writes the Blueprint ID
-        // to the Scene instance; only that property is applied back to the generated prefab.
-        static void WriteUploadEvent(GameObject instance) {
-            var input = ResolveOutput(SelectionIdForOutput(
-                PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)));
+        static void WriteUploadEvent(AvatarUploadSetting setting, string platform, string source, bool manual, DependencyFile[] before = null) {
+            var input = ResolveUpload(setting);
+            if (platform == null || !PlatformEnabled(setting, platform))
+                throw new InvalidOperationException("Current platform is not enabled in this CAU setting");
             var result = input.result;
-            var platform = CurrentPlatform();
-            if (platform == null || !(result.platforms ?? new[] { "windows" }).Contains(platform))
-                throw new InvalidOperationException("Current platform is not part of the saved request");
-            var uploaded = Components(instance, PipelineType).Single();
-            var blueprint = BlueprintId(uploaded);
+            if (EditorUtility.IsDirty(input.prefab) || EditorUtility.IsDirty(input.pipeline) || EditorUtility.IsDirty(setting))
+                throw new InvalidOperationException("Save the prefab and setting first");
+            var blueprint = new SerializedObject(input.pipeline).FindProperty("blueprintId")?.stringValue;
             if (blueprint == null || !blueprint.StartsWith("avtr_", StringComparison.Ordinal) ||
                 !Guid.TryParseExact(blueprint.Substring(5), "D", out _))
-                throw new InvalidOperationException("No avatar Blueprint ID. Build & Publish in the VRChat SDK first.");
-            var saved = BlueprintId(input.pipeline);
-            if (!string.IsNullOrEmpty(saved) && saved != blueprint)
-                throw new InvalidOperationException("Blueprint ID differs from the generated avatar");
-            if (EditorUtility.IsDirty(input.prefab) || EditorUtility.IsDirty(input.pipeline))
-                throw new InvalidOperationException("Save the prefab first");
-            if (!EditorUtility.DisplayDialog("Record confirmed upload",
-                "Have you verified this exact avatar and " + platform + " upload in VRChat Content Manager? This records your confirmation.\n\n" + instance.name,
-                "Record confirmation", "Cancel")) return;
-            if (string.IsNullOrEmpty(saved)) {
-                PrefabUtility.RecordPrefabInstancePropertyModifications(uploaded);
-                PrefabUtility.ApplyPropertyOverride(new SerializedObject(uploaded).FindProperty("blueprintId"),
-                    input.path, InteractionMode.AutomatedAction);
-                AssetDatabase.SaveAssets();
-                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(input.path);
-                if (BlueprintId(Components(prefab, PipelineType).Single()) != blueprint)
-                    throw new InvalidOperationException("Could not save the Blueprint ID to the generated avatar");
-            }
+                throw new InvalidOperationException("No saved avatar Blueprint ID");
             var hash = FileSha256(Path.Combine(input.root, input.path));
+            if (manual && !EditorUtility.DisplayDialog("Record confirmed upload",
+                "Have you verified this exact avatar and " + platform + " upload in VRChat Content Manager? This records your confirmation, not a CAU notification.",
+                "Record confirmation", "Cancel")) return;
             DependencyFile[] dependencies = null;
-            try { dependencies = Dependencies(input.root, input.path); }
-            catch (Exception ex) {
-                Debug.LogWarning("KaihenFactory: dependency snapshot unavailable; recording historical confirmation only. " + ex.GetType().Name);
+            if (manual) {
+                try { dependencies = Dependencies(input.root, input.path, result.upload_setting_id); }
+                catch (Exception ex) {
+                    Debug.LogWarning("KaihenFactory: dependency snapshot unavailable; recording historical confirmation only. " + ex.GetType().Name);
+                }
+            } else {
+                dependencies = Dependencies(input.root, input.path, result.upload_setting_id);
+                if (!SameDependencies(before, dependencies))
+                    throw new InvalidOperationException("Upload dependencies changed");
             }
             var evt = new UploadEvent {
                 dependencies = dependencies,
                 event_id = Guid.NewGuid().ToString(), selection_id = result.selection_id, request_hash = result.request_hash,
                 attempt_id = result.attempt_id,
                 output_prefab_guid = result.output_prefab_guid, prefab_sha256 = hash,
-                blueprint_id = blueprint,
-                occurred_at = DateTime.UtcNow.ToString("O"), platform = platform
+                upload_setting_id = result.upload_setting_id, blueprint_id = blueprint,
+                occurred_at = DateTime.UtcNow.ToString("O"), source = source, platform = platform
             };
             Directory.CreateDirectory(input.dir);
-            WriteReceipt(Path.Combine(input.dir, evt.event_id + ".json"), evt);
-            EditorUtility.DisplayDialog("KaihenFactory", "Local confirmation recorded.", "OK");
+            var dest = Path.Combine(input.dir, evt.event_id + ".json");
+            WriteReceipt(dest, evt);
+            if (manual) EditorUtility.DisplayDialog("KaihenFactory", "Local confirmation recorded.", "OK");
         }
 
         // Version-pinned upstream defaults. Do not change inherited settings or source assets.
@@ -3361,7 +3592,7 @@ namespace KaihenFactory {
         // Item 212: captures a neutral face close-up and real Face Emo expression
         // presets from one temporary in-memory prefab clone. Every capture reuses
         // the same face framing and lights, and every BlendShape/Toggle change is
-        // restored. The saved Prefab and history are never edited,
+        // restored. The saved Prefab, CAU setting, and history are never edited,
         // and these image paths never enter the 4-angle QA metrics.
         static ExpressionPreviewCapture RenderExpressionPreviews(
             GameObject savedPrefab, FaceEmoSetupResult faceEmoSetup,
@@ -3959,8 +4190,8 @@ namespace KaihenFactory {
                 else if (severity == "warning") hasWarning = true;
             }
 
-            // Deterministic pre-upload shape-key verification. This runs before the
-            // avatar is marked upload-ready and does not rely on 4-angle image metrics.
+            // Deterministic pre-upload shape-key verification. This runs before CAU
+            // registration and does not rely on 4-angle image metrics.
             foreach (var shapeIssue in KaihenBlendshape.EvaluateConsistency(
                 instance, attachedItems,
                 (smr, shape) => IsExplicitBlendShapeOverride(job.overrides, smr, instance, shape))) {
@@ -4311,6 +4542,7 @@ namespace KaihenFactory {
             var projectRoot = Directory.GetParent(Application.dataPath).FullName;
             var outputName = OutputName(job);
             var output = KaihenNaming.PrefabPathForOutputName(outputName);
+            var cau = SettingDirectory + "/" + job.selection_id + ".asset";
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(avatar);
             var savedOk = false;
@@ -4394,7 +4626,7 @@ namespace KaihenFactory {
                 if (validationErrors.Count > 0) {
                     throw new InvalidOperationException("Avatar validation failed: " + string.Join("; ", validationErrors));
                 }
-                Folder(PrefabDirectory);
+                Folder(PrefabDirectory); Folder(SettingDirectory);
                 var saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool success);
                 if (!success || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
                     throw new InvalidOperationException("Variant save failed; preserve partial output");
@@ -4436,7 +4668,7 @@ namespace KaihenFactory {
                     ? (string.IsNullOrEmpty(job.blueprint_id) ? "private" : "preserve")
                     : job.visibility.Trim().ToLowerInvariant();
                 var visNote = requestedVis == "public"
-                    ? "Public requested. VRChat saves a new upload as Private; change the visibility yourself on VRChat after upload."
+                    ? "Public upload requested (CAU 0.3.12 defaults new uploads to Private; confirm visibility in VRCSDK Control Panel/VRChat after upload)."
                     : (requestedVis == "preserve"
                         ? "Preserve existing avatar visibility on VRChat during update."
                         : "Private upload setting requested.");
@@ -4445,15 +4677,16 @@ namespace KaihenFactory {
                 var resultTargetCharacter = DeriveMochiFitterResultField(job.target_character, itemFitResults, r => r.target_character);
                 var resultProfileId = DeriveMochiFitterResultField(job.profile_id, itemFitResults, r => r.profile_id);
 
-                Result MakeResult(string state, string outputPrefabGuid, string outputPrefabPath,
-                    string outputSha, string outputMetaSha, DependencyFile[] deps, string[] errors) {
+                Result MakeResult(string state, string uploadSettingId, string outputPrefabGuid, string outputPrefabPath,
+                    string outputSha, string outputMetaSha, string settingSha, string settingMetaSha,
+                    DependencyFile[] deps, string[] errors) {
                     return new Result {
                         selection_id = job.selection_id, request_hash = job.request_hash,
                         attempt_id = job.attempt_id, output_name = outputName,
                         output_prefab_guid = outputPrefabGuid, output_prefab_path = outputPrefabPath,
                         requested_blueprint_id = job.blueprint_id, platforms = job.platforms,
                         requested_visibility = requestedVis, visibility_note = visNote,
-                        state = state,
+                        upload_setting_id = uploadSettingId, state = state,
                         fit_mode = string.IsNullOrWhiteSpace(job.fit_mode) ? "native" : job.fit_mode,
                         source_character = resultSourceCharacter, target_character = resultTargetCharacter,
                         profile_id = resultProfileId,
@@ -4484,13 +4717,14 @@ namespace KaihenFactory {
                         validation_errors = errors,
                         dependencies = deps,
                         output_sha256 = outputSha, output_meta_sha256 = outputMetaSha,
+                        setting_sha256 = settingSha, setting_meta_sha256 = settingMetaSha,
                     };
                 }
 
                 if (qaStatus == "failed") {
                     var failResult = MakeResult(
-                        "visual_qa_failed", "", "",
-                        "", "",
+                        "visual_qa_failed", "", "", "",
+                        "", "", "", "",
                         Array.Empty<DependencyFile>(),
                         validationErrors.Concat(new[] { qaSummary }).Distinct().ToArray());
                     WriteReceipt(Path.Combine(data, "batch-result.json"), failResult);
@@ -4498,12 +4732,12 @@ namespace KaihenFactory {
                 }
 
                 // Face Emo precheck runs on the actually saved variant and generated
-                // FaceEmoProject/ExMenu/FX before any
+                // FaceEmoProject/ExMenu/FX before CAU registration and before any
                 // upload-ready receipt exists. A provisional receipt is checked by
                 // the same qa.* rules as --result-json and overwritten on completion.
                 var precheckReceipt = MakeResult(
-                    "faceemo_precheck_pending", AssetDatabase.AssetPathToGUID(output), output,
-                    FileSha256(output), File.Exists(output + ".meta") ? FileSha256(output + ".meta") : "",
+                    "faceemo_precheck_pending", "", AssetDatabase.AssetPathToGUID(output), output,
+                    FileSha256(output), File.Exists(output + ".meta") ? FileSha256(output + ".meta") : "", "", "",
                     Array.Empty<DependencyFile>(), validationErrors.ToArray());
                 WriteReceipt(Path.Combine(data, "batch-result.json"), precheckReceipt);
                 var precheck = KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions {
@@ -4547,19 +4781,32 @@ namespace KaihenFactory {
                 }
                 precheckPassSummary = "Face Emo事前チェック合格 (FAIL=0 / WARN=" + precheck.WarnCount + " / PASS=" + precheck.PassCount + ")";
 
+                var setting = ScriptableObject.CreateInstance<AvatarUploadSetting>();
+                setting.avatarName = outputName;
+                setting.avatarDescriptor = new MaySceneReference(Components(saved, DescriptorType).Single());
+                setting.windows.enabled = job.platforms.Contains("windows");
+                setting.quest.enabled = job.platforms.Contains("quest");
+                setting.ios.enabled = job.platforms.Contains("ios");
+                foreach (var platform in new[] { setting.windows, setting.quest, setting.ios }) platform.gitEnabled = false;
+                AssetDatabase.CreateAsset(setting, cau);
+                EditorUtility.SetDirty(setting);
+                AssetDatabase.SaveAssets();
                 AssetDatabase.SaveAssetIfDirty(saved);
+                AssetDatabase.SaveAssetIfDirty(setting);
                 savedOk = true;
 
                 DependencyFile[] depSnapshot = Array.Empty<DependencyFile>();
                 try {
-                    depSnapshot = Dependencies(projectRoot, output);
+                    depSnapshot = Dependencies(projectRoot, output, cau);
                 } catch (Exception depEx) {
                     warnings.Add("Build dependency snapshot skipped: " + depEx.GetType().Name + ": " + depEx.Message);
                 }
 
                 var result = MakeResult(
-                    "upload_ready", AssetDatabase.AssetPathToGUID(output), output,
+                    "cau_registered", cau,
+                    AssetDatabase.AssetPathToGUID(output), output,
                     FileSha256(output), File.Exists(output + ".meta") ? FileSha256(output + ".meta") : "",
+                    FileSha256(cau), File.Exists(cau + ".meta") ? FileSha256(cau + ".meta") : "",
                     depSnapshot, validationErrors.ToArray());
                 result.faceemo_precheck_status = "passed";
                 result.faceemo_precheck_summary = precheckPassSummary;
@@ -4871,8 +5118,10 @@ namespace KaihenFactory {
                     throw new InvalidOperationException("Outfit contains an avatar descriptor or pipeline manager");
             var outputName = OutputName(job);
             var output = KaihenNaming.PrefabPathForOutputName(outputName);
-            if (File.Exists(output) || File.Exists(output + ".meta") || AssetDatabase.LoadMainAssetAtPath(output) != null)
-                throw new InvalidOperationException("Existing output; never overwrite");
+            var cau = SettingDirectory + "/" + job.selection_id + ".asset";
+            foreach (var path in new[] { output, cau })
+                if (File.Exists(path) || File.Exists(path + ".meta") || AssetDatabase.LoadMainAssetAtPath(path) != null)
+                    throw new InvalidOperationException("Existing output; never overwrite");
             var createdAssets = new List<string>();
             var anyMochi = items.Length > 0 && (
                 Enumerable.Range(0, items.Length).Any(i =>

@@ -1970,8 +1970,8 @@ namespace KaihenFactory {
                             report.Warn("qa.preview_only", "visual_qa_status=passed is 4-angle full-body preview QA; it is NOT proof of final NDMF-applied blendshape sync or Face Emo menu/expression behavior in VRChat", rpath, "visual_qa_status");
                         else if (qaStatus.Length > 0)
                             report.Warn("qa.preview_only", "visual_qa_status=" + qaStatus + "; do not treat preview as final-device proof", rpath, "visual_qa_status");
-                        if (state.Length > 0 && state != "upload_ready")
-                            report.Warn("qa.state", "result state=" + state + ", expected upload_ready for upload-ready output", rpath, "state");
+                        if (state.Length > 0 && state != "cau_registered")
+                            report.Warn("qa.state", "result state=" + state + ", expected cau_registered for upload-ready output", rpath, "state");
                         var outPath = MiniJson.GetString(res, "output_prefab_path");
                         if (outPath.Length > 0 && outPath != avatarRel)
                             report.Fail("qa.output_match", "result output_prefab_path=" + outPath + " does not match checked prefab " + avatarRel, rpath, "output_prefab_path");
