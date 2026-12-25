@@ -356,7 +356,7 @@ class ExpressionPresetCSharpTests(unittest.TestCase):
         self.assertIn("util.lights[0].transform.rotation = Quaternion.Euler(35f, 145f, 0f);", expr_fn)
         self.assertIn("util.lights[1].intensity = 0.55f;", expr_fn)
         self.assertIn("util.lights[1].transform.rotation = Quaternion.Euler(340f, 35f, 0f);", expr_fn)
-        # Temporary clone + restore; never writes saved Prefab / upload history.
+        # Temporary clone + restore; never writes saved Prefab / CAU / history.
         self.assertIn("clone = util.InstantiatePrefabInScene(savedPrefab);", expr_fn)
         self.assertIn("KaihenExpressionPreset.TryComputeFaceCloseUp(", expr_fn)
         self.assertIn("binding.smr.SetBlendShapeWeight(binding.shapeIndex, binding.value);", expr_fn)
