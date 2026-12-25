@@ -389,6 +389,25 @@ class ExpressionPresetCSharpTests(unittest.TestCase):
         self.assertNotIn("expression_", multi_fn)
         self.assertIn("relPaths = rendered.ToArray();", multi_fn)
 
+    def test_faceemo_editor_components_stripped_after_expression_previews(self):
+        batch = BATCH.read_text(encoding="utf-8")
+        self.assertIn("static int StripFaceEmoEditorComponents(GameObject root, List<string> warnings)", batch)
+        strip_fn = batch[batch.index("static int StripFaceEmoEditorComponents("):]
+        strip_fn = strip_fn[:strip_fn.index("static Type FindTypeInLoadedAssemblies(")]
+        for comp in ("FaceEmoLauncherComponent", "MenuRepositoryComponent", "RestorationCheckpoint"):
+            self.assertIn(f"root.GetComponentsInChildren<{comp}>(true)", strip_fn)
+        self.assertIn("UnityEngine.Object.DestroyImmediate(c);", strip_fn)
+        self.assertIn("FaceEmo editor component removal incomplete:", strip_fn)
+        self.assertNotIn("FaceEmoPrefab", strip_fn[:strip_fn.index("warnings.Add")])
+
+        render_idx = batch.index("var expressionCapture = RenderExpressionPreviews(saved, faceEmoSetup, job.selection_id, projectRoot);")
+        strip_call_idx = batch.index("if (StripFaceEmoEditorComponents(instance, warnings) > 0)", render_idx)
+        resave_idx = batch.index("saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool stripSaveSuccess);", strip_call_idx)
+        qa_idx = batch.index("EvaluateVisualQuality(", render_idx)
+        self.assertLess(render_idx, strip_call_idx)
+        self.assertLess(strip_call_idx, resave_idx)
+        self.assertLess(resave_idx, qa_idx)
+
 
 if __name__ == "__main__":
     unittest.main()
