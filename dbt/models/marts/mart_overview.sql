@@ -26,11 +26,11 @@ upload_groups as (
         count(u.selection_id) filter (where
             (groups.category = 'pending' and u.state = 'pending')
             or (groups.category = 'attention' and u.state in ('stopped', 'compatibility_unconfirmed', 'output_missing', 'upload_review_required'))
-            or (groups.category = 'upload_ready' and u.state = 'upload_ready')
-            or (groups.category = 'confirmed' and u.state = 'upload_confirmed')
+            or (groups.category = 'cau_registered' and u.state = 'cau_registered')
+            or (groups.category = 'confirmed' and u.state in ('upload_confirmed_cau', 'upload_confirmed_manual'))
             or (groups.category = 'tryon_rendered' and u.has_complete_previews and u.state not in ('cancelled', 'dismissed'))
         ) as count
-    from (values ('pending'), ('attention'), ('upload_ready'), ('confirmed'), ('tryon_rendered')) as groups(category)
+    from (values ('pending'), ('attention'), ('cau_registered'), ('confirmed'), ('tryon_rendered')) as groups(category)
     left join {{ ref('mart_uploads') }} u on true
     group by groups.category
 ),

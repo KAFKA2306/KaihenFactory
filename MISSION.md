@@ -4,13 +4,13 @@ Unityもプログラミングも知らない18歳の利用者が、BOOTHで購�
 
 ## 販売品質の完成条件
 
-- **コマンド入力0・開発環境0・設定手動編集0**: 初回導入、環境診断、同期、改変、4アングル外観確認、VRChat SDKを開くまでをGUI操作だけで完結させ、PowerShell等のコマンド入力、`git`・`mise`・`uv`・`cargo`・`dbt`等の開発環境構築、`config.json`やスクリプト・VPM設定の手動編集を利用者に要求しない。開発・ビルド・保守用のCLI/mise入口は販売製品体験から完全に分離する。
+- **コマンド入力0・開発環境0・設定手動編集0**: 初回導入、環境診断、同期、改変、4アングル外観確認、CAU起動までをGUI操作だけで完結させ、PowerShell等のコマンド入力、`git`・`mise`・`uv`・`cargo`・`dbt`等の開発環境構築、`config.json`やスクリプト・VPM設定の手動編集を利用者に要求しない。開発・ビルド・保守用のCLI/mise入口は販売製品体験から完全に分離する。
 - **口頭説明なしで迷わない体験**: 不足環境（BOOTH Library Manager・Unity 2022.3.22f1・Build Support・vrc-get・任意高速化ツール）の案内から、アバター・衣装選択、変換経路決定、外観確認、VRChatローカル試着・Upload手順までを固定位置の日本語UIと明確な状態表示で導く。
 - **初回導入・既存環境と探索**: 購入済み資産と無料の取得候補を画像から探せる。資産追加・更新・消失が通常の同期に反映される。
 - **自由な組み合わせと保全**: アバター単体、対応衣装、変換衣装、髪、小物、ギミックを自由に組み合わせ、改変元・色・BlendShape・Toggle・除去・親付け・足元・名前・Platformを指定できる。アイテムごとに通常適用か変換かを決める。未指定の外観・機能は保つ。
 - **通常操作0トークン・追加費用0**: 同期、依存解決、SQLモデル実行、Vault生成、所持済み未使用コーデの提案（画像・根拠・費用付き）、4アングル外観・フィットQA、組合せルール適用はすべて0トークンで決定的に実行する。過去の選択・採否・修正を再利用し、手動選択・条件指定・定期提案は同じ入力と実行経路を使う。
 - **非破壊の保存・再編集・取消**: コーデを保存・修正・複製・取消・一括改変・再開できる。生成後にUploadを見送っても元資産・履歴を失わない。元資産を編集せず、改変したPrefabの外観と足元を確認できる。
-- **本人認証・購入・Uploadの尊重**: BOOTHの購入・認証・DL・解凍は公式[BOOTH Library Manager](https://booth.pm/announcements/893)、Unityライセンス認証はUnity Hub、VRChatログイン・試着・アバターの送信（Build & Publish）・公開設定変更は本人が公式画面で直接行い、代理実行や権限迂回をしない。完成とはVRChatのAvatarsメニューから利用でき、同じ選択から商品、入出力Prefab、Blueprint ID、全指定Platformの成功をたどれること。
+- **本人認証・購入・Uploadの尊重**: BOOTHの購入・認証・DL・解凍は公式[BOOTH Library Manager](https://booth.pm/announcements/893)、Unityライセンス認証はUnity Hub、VRChatログイン・試着・CAU開始・公開設定変更は本人が公式画面で直接行い、代理実行や権限迂回をしない。完成とはVRChatのAvatarsメニューから利用でき、同じ選択から商品、入出力Prefab、CAU設定、Blueprint ID、全指定Platformの成功をたどれること。
 - **失敗時の自己説明と局所停止**: 実行不能な場合は原因、不足資産、取得・再開方法をまとめて示す。条件が変わらない失敗を自動再試行せず、独立したコーデは処理を続ける。公開知見を既存の対応情報・障害・対処に関連付け、未実証の情報を成功と扱わない。
 - **開発環境と販売環境の完全分離**: 開発用ツール（`dbt-core` ビルド時コンパイラ、`pytest`、`cargo`、`vrchat.blackstartx.gesture-manager` 等）とローカル開発環境情報（購入履歴・ローカルパス・`config.json`・`avtr_`/`usr_` ID）を公開ソースおよび販売配布物から完全に切り離す。
 
@@ -18,7 +18,7 @@ Unityもプログラミングも知らない18歳の利用者が、BOOTHで購�
 
 ## 販売可否の判定
 
-販売の判定単位はコミットではなく、配布パッケージのSHA-256。CIで作った一つの署名済み候補を検証し、合格した同一バイト列だけを販売する。ビルド成功、送信準備完了、ローカル試着、本人によるアップロード、VRChat内の着用は別の状態とし、手前の成功で後続を代用しない。
+販売の判定単位はコミットではなく、配布パッケージのSHA-256。CIで作った一つの署名済み候補を検証し、合格した同一バイト列だけを販売する。ビルド成功、CAU登録、ローカル試着、本人によるアップロード、VRChat内の着用は別の状態とし、手前の成功で後続を代用しない。
 
 1. **配布物を作る。** 単一のGitHub Actionsでテスト、固定依存のビルド、コンパイル済みdbt SQLの一致検査、ライセンス集計・SBOM、署名検証、SHA-256、配布パッケージ生成を行う。本体の利用許諾と同梱依存ごとの再配布条件・通知義務を確定する。確認できないものは同梱しない。署名鍵・購入資産・認証・開発端末の設定を候補に含めない。
 2. **購入者の入口から壊して確かめる。** 開発ツールのないWindows 11の標準ユーザーで、GUIのみで初回導入、同期、通常衣装、変換衣装、混在コーデ、各種改変、更新、途中中断からの再開、アンインストールを通す。日本語や空白を含む保存先でも確認する。バイナリと利用者データを分け、更新・再導入・アンインストール前後で購入資産・改変履歴が保全されることを照合する。mise・Git・Cargo・uv・MSVC・Pythonがないことを前提に実行し、通常処理はAIを起動しない。Rust組込DuckDBとdbtの結果が同じ入力で一致するまでは旧経路を廃止しない。
@@ -72,7 +72,7 @@ Unity・DB・Vaultは同じworkspaceに属する兄弟ディレクトリとし�
 | --- | --- | --- |
 | 基盤・対応衣装・表情 | [VRChat SDK](https://creators.vrchat.com/avatars/)・[NDMF](https://github.com/bdunderscore/ndmf)・[Modular Avatar](https://modular-avatar.nadena.dev/docs/reference)・[FaceEmo](https://suzuryg.github.io/face-emo/)・[lilToon](https://github.com/lilxyzw/lilToon) | 必須コア |
 | 標準4ツール | [Light Limit Changer](https://azukimochi.github.io/LLC-Docs/docs/v1/tutorial/howtouse-basic/)・[Floor Adjuster](https://github.com/Narazaka/FloorAdjuster)・[AAO](https://vpm.anatawa12.com/avatar-optimizer/ja/docs/reference/trace-and-optimize/)・[LAC](https://lac.limitex.dev/ja/docs/components/texture-compressor/) | 必須コア |
-| Upload | [VRChat SDK](https://creators.vrchat.com/avatars/) のBuilder（本人が操作） | 必須コア |
+| Upload | [CAU](https://github.com/anatawa12/ContinuousAvatarUploader) | 必須コア |
 | 非対応衣装 | [MochiFitter](https://mochifitter-guide.mochimochiomochi310.workers.dev/)・適用条件を満たすRetargetOutfit | 利用者所持時 |
 | 条件付き拡張 | [VRCFury](https://vrcfury.com/components/)・[VRCQuestTools](https://github.com/kurotu/VRCQuestTools) | 必要時のみ追加 |
 
@@ -90,13 +90,11 @@ Unity・DB・Vaultは同じworkspaceに属する兄弟ディレクトリとし�
 
 ### Upload
 
-送信は本人がVRChat SDKの公式画面で行う。[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)（2026-10-06版）のAPI Usage / Botsは、利用者に代わってアバター等をアップロードするソフトウェア・スクリプトを、サーバー型・クライアント型を問わず作成・使用しないよう定める。KaihenFactoryは送信する呼び出し、連続アップロードツール、送信ボタンの自動操作、予約・自動送信を持たない。
+CAU設定は同じ選択・出力Prefab・対象Platformに結ぶ。新規登録では派生側のBlueprint IDを空にし、既存更新・再開・別Platformでは確定済みIDを保つ。既存更新先は本人の所有と過去の成功根拠を確認し、同じBlueprintへの競合を停止する。既存の公開状態と元Prefab・CAU設定は保全する。
 
-KaihenFactoryが行うのは準備と照合まで。選んだ出力Prefabを専用Scene `Assets/KaihenFactory/Review/KaihenFactory-Upload.unity` に配置し、VRChat SDK Control Panelを開き、アバター名をクリップボードへ写す。新規登録では派生側のBlueprint IDを空にし、既存更新・再開・別Platformでは確定済みIDを保つ。既存更新先は本人の所有と過去の成功根拠を確認し、同じBlueprintへの競合を停止する。既存の公開状態と元Prefabは保全する。
+本人がUnity/SDKで外観・対象・公開状態を確認してCAUを開始する。[VRChat Creator Guidelines](https://hello.vrchat.com/creator-guidelines)に従い、代理Upload、認証情報取得、開始ボタン自動操作を行わない。複数Platformの一部が完了した場合は一括自動選択から除き、本人が未完了分を確認する。結果不明ならContent Managerを確認する。
 
-本人がUnity/SDKで外観・対象・公開状態を確認して「Build & Publish」を押す。代理Upload、認証情報取得、開始ボタンの自動操作を行わない。複数Platformの一部が完了したアバターは選択対象から除き、本人が未完了分を確認する。結果不明ならContent Managerを確認する。
-
-送信準備完了はUpload待ちである。本人がSDKとContent Managerで成功を確認した後、`Tools > KaihenFactory > Record confirmed current platform upload` で記録し、選択・出力・Platform・Blueprint ID・対応する依存の内容を根拠にする。依存や成果が変われば旧成功を現行成功に流用しない。過去の成功は消さない。[Batch.cs](unity/Editor/Batch.cs)を正本とし、確認できない成功は記録しない。
+CAU登録はUpload待ちである。CAUの終了だけで成功とせず、選択・出力・CAU設定・Platform・Blueprint ID・対応する依存の内容を根拠に記録する。依存や成果が変われば旧成功を現行成功に流用しない。過去の成功は消さない。[CAU v0.3.12の実装](https://github.com/anatawa12/ContinuousAvatarUploader/tree/v0.3.12)と[Batch.cs](unity/Editor/Batch.cs)を版固有の正本とし、観測不能なら公式画面での本人確認に戻る。
 
 ## エラー・クラッシュ・解決
 
@@ -110,7 +108,7 @@ Vault・DuckDB・カタログは再生成可能な派生物。人はGUIとObsidi
 
 ## 実行契約
 
-通常利用の入口は単体GUIアプリとし、内部でUnityは必要な時だけBatchmodeまたは対話Editorを起動する。開発・保守操作は[mise.toml](mise.toml)と`uv`で実行する。Unity・DB・Vaultへの書き込みは同一workspaceで直列化する。同期は取得・SQL実行・表示更新とUnity準備だけを行い、改変・Uploadを開始しない。通常改変は確定入力→必要な依存→生成→記録→外観確認・VRChat SDKへの引き渡しへ進む。
+通常利用の入口は単体GUIアプリとし、内部でUnityは必要な時だけBatchmodeまたは対話Editorを起動する。開発・保守操作は[mise.toml](mise.toml)と`uv`で実行する。Unity・DB・Vaultへの書き込みは同一workspaceで直列化する。同期は取得・SQL実行・表示更新とUnity準備だけを行い、改変・Uploadを開始しない。通常改変は確定入力→必要な依存→生成→記録→外観確認・CAUへ進む。
 
 変更通知・差分・入力の同一性に基づき必要なものだけ取得・処理・生成する。不要な全件走査・再展開・通信・再計算・キャッシュ・常駐をなくす。GUIは最後の正常なカタログで起動でき、未取得を正常な空として扱わない。異常は原因を返し、失敗した範囲だけ停止する。
 
