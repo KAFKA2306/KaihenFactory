@@ -6,7 +6,7 @@ with used_history as (
         nullif(item.prefab_guid, '') as used_item_prefab_guid,
         r.selection_id,
         r.saved_at_ns,
-        u.state = 'upload_confirmed' as upload_confirmed,
+        u.state in ('upload_confirmed_cau', 'upload_confirmed_manual') as upload_confirmed,
         list_contains([nullif(x.fit_mode, '') is not null for x in r.items], true) as has_item_modes,
         coalesce(nullif(lower(trim(case when has_item_modes then item.fit_mode else r.fit_mode end)), ''), 'native') as used_fit_mode,
         case when has_item_modes then item.source_character else r.source_character end as source_character,
@@ -15,7 +15,7 @@ with used_history as (
     from {{ ref('stg_local__requests') }} r
     join {{ ref('mart_uploads') }} u using (selection_id),
          unnest(r.items) as t(item)
-    where u.state in ('upload_ready', 'upload_confirmed', 'upload_review_required')
+    where u.state in ('cau_registered', 'upload_confirmed_cau', 'upload_confirmed_manual', 'upload_review_required')
 ),
 used_pairs as (
     select avatar_product_key, item_product_key, used_avatar_prefab_guid, used_item_prefab_guid, used_fit_mode,

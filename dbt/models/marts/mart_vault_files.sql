@@ -408,14 +408,15 @@ req_page_docs as (
         '## プラットフォーム別 Upload 状態' || chr(10) || chr(10) ||
         '> [!note]' || chr(10) ||
         '> Blueprint ID は秘密境界規則により [アバター台帳](../avatars.md) のみに表示します。' || chr(10) || chr(10) ||
-        '| Platform | 状態 | 確認 | 試行 (attempt) | 出力Prefab GUID | 停止理由 |' || chr(10) ||
-        '| --- | --- | --- | --- | --- | --- |' || chr(10) ||
+        '| Platform | 状態 | 確認 | 試行 (attempt) | UploadSetting ID | 出力Prefab GUID | 停止理由 |' || chr(10) ||
+        '| --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
         coalesce((
             select string_agg(
                 '| `' || u.platform || '`' ||
                 ' | `' || u.state || '`' ||
                 ' | ' || case when u.confirmation_status = 'confirmed' then '確認済み' else '確認中' end ||
                 ' | `' || coalesce(nullif(u.attempt_id, ''), '-') || '`' ||
+                ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
                 ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
                 ' | ' || {{ vault_table_cell(vault_scrub_ids("coalesce(nullif(u.stop_reason, ''), '-')")) }} || ' |',
                 chr(10) order by u.platform
@@ -517,7 +518,7 @@ select
         (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'confirmed')::varchar || ' / ' ||
         (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'attention')::varchar || ' / ' ||
         ((select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'pending') +
-         (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'upload_ready'))::varchar ||
+         (select count from {{ ref('mart_overview') }} where metric = 'upload_group' and category = 'cau_registered'))::varchar ||
         ' | [アバター台帳](wiki/avatars.md) |' || chr(10) ||
     '| Issue（要対応 / 警告記録 / 解決済み / 旧候補履歴） | ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'actionable')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_kind' and category = 'warning')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'resolved')::varchar || ' / ' || (select count from {{ ref('mart_overview') }} where metric = 'issue_state' and category = 'superseded')::varchar || ' | [Issue台帳](wiki/issues.md) |' || chr(10) ||
     '| 未活用の対応アイテム候補 | ' || (select count(*) from {{ ref('mart_combinations') }} where used_before is not true)::varchar || ' | [組み合わせ探索](wiki/combinations.md) |' || chr(10) ||
@@ -828,7 +829,7 @@ select
     '---' || chr(10) ||
     'type: ''ledger''' || chr(10) ||
     'title: ''アバターUpload状態・Blueprint ID台帳''' || chr(10) ||
-    'description: ''アバター別の現在状態・Blueprint ID（当ページ限定管理）''' || chr(10) ||
+    'description: ''アバター別の現在状態・UploadSetting・Blueprint ID（当ページ限定管理）''' || chr(10) ||
     'tags:' || chr(10) ||
     '  - kaihenfactory' || chr(10) ||
     '  - avatars' || chr(10) ||
@@ -855,8 +856,8 @@ select
         from upload_summary_by_state
     ), '| 記録なし | 0 |') || chr(10) || chr(10) ||
     '## アバター別 Upload 管理一覧' || chr(10) || chr(10) ||
-    '| 表示名 | Platform | 状態 | 確認 | 試行 (attempt) | Blueprint ID / 状態 | 出力Prefab | 停止理由 |' || chr(10) ||
-    '| --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
+    '| 表示名 | Platform | 状態 | 確認 | 試行 (attempt) | Blueprint ID / 状態 | UploadSetting | 出力Prefab | 停止理由 |' || chr(10) ||
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |' || chr(10) ||
     coalesce((
         select string_agg(
             '| ' || {{ vault_table_cell("coalesce(nullif(u.display_name, ''), u.avatar_name, '-')") }} ||
@@ -866,6 +867,7 @@ select
             ' | ' || case when u.confirmation_status = 'confirmed' then '確認済み' else '確認中' end ||
             ' | `' || coalesce(nullif(u.attempt_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(u.confirmation_label, ''), '確認中') || '`' ||
+            ' | `' || coalesce(nullif(u.upload_setting_id, ''), '-') || '`' ||
             ' | `' || coalesce(nullif(u.output_prefab_guid, ''), '-') || '`' ||
             ' | ' || {{ vault_table_cell('u.stop_reason') }} || ' |',
             chr(10) order by (u.state in ('stopped', 'compatibility_unconfirmed', 'output_missing')) desc, u.selection_id, u.platform
@@ -1105,7 +1107,7 @@ select
     '[トップ](../../index.md) · [Wiki索引](../index.md) · [組み合わせ探索](../combinations.md) · [アセット台帳](../assets.md)' || chr(10) || chr(10) ||
     '## 対応確認と未活用探索' || chr(10) || chr(10) ||
     '- **公開対応表**: [VRCatalogue Open Data](https://huggingface.co/datasets/vrcatalogue/vrcatalogue-open-data) の固定版（2026-10-31、CC BY 4.0）から商品ID同士の関係を取得します。`verified` は商品掲載との一致確認を表し、BOOTH/pixivの保証やUnity上のPrefab適用確認ではありません。根拠種別・出典・revisionを `mart_product_compatibility` に保存します。' || chr(10) ||
-    '- **所持資産間の対応探索**: 公開対応表とローカルの改変・生成・Upload確認履歴を分けて [組み合わせ探索](../combinations.md) に表示します。履歴はパッケージSHA-256・Prefab GUIDで対象を特定しますが、処理履歴やUpload成功は見た目の適合を独立に実証するものではありません。実行前の確認は利用者による確認として別に記録します。' || chr(10) ||
+    '- **所持資産間の対応探索**: 公開対応表とローカルの改変・CAU登録・Upload確認履歴を分けて [組み合わせ探索](../combinations.md) に表示します。履歴はパッケージSHA-256・Prefab GUIDで対象を特定しますが、処理履歴やUpload成功は見た目の適合を独立に実証するものではありません。実行前の確認は利用者による確認として別に記録します。' || chr(10) ||
     '- **MochiFitter プロファイルと自動変換 (`fit_mode=mochifitter`)**: `MochiFitter_Profiles` とローカル所持済み `Assets/OutfitRetargetingSystem` 資産を照合し、非対応衣装への変換可能候補（`変換可能` / `convertible`）を表示します。必要な無料/所持プロファイル `.unitypackage` は `create-avatar` 時に `Assets/OutfitRetargetingSystem/` 限定で自動取り込みし、Batchmode で2段階変換 (`source_character -> Template -> target_character`) の来歴 (`stage1_config`, `stage2_config`, 変換後Prefab GUID) を記録します（有料プロファイルの自動購入・ダウンロードは行いません）。' || chr(10) ||
     '- **無料BOOTH候補の照合 (`boothitemmanager`)**: 公開カタログ `boothitemmanager` の `price == 0` データをSHA-256差分でローカルキャッシュし、未所持の対応アイテム候補を抽出します。' || chr(10) ||
     '- **BOOTH 無料配布**: BOOTHの認証や購入・ダウンロードは公式 BOOTH Library Manager に委譲し、KaihenFactory は公開メタデータとローカル保存済み資産の整合・推薦を担います。' || chr(10) as content
@@ -1217,9 +1219,9 @@ select
     '- **素体Prefab優先選択**: `_kisekae` / `_sotai` / `_basebody` / `_modifybase` の着せ替え用素体Prefabが同梱されている場合は優先選択し、存在しないアバターでは通常Prefabをベースに Renderer ノード単位で自動除去します（UIからオブジェクト単位で個別上書き保存が可能）。' || chr(10) ||
     '- **非衣装アクセサリ保護**: 衣装を含まない小物・ツール単独装着時や素体のみビルド時は、標準衣装を自動剥離しません。' || chr(10) || chr(10) ||
     '## 2. 0トークン 2段階Visual QA と Upload ゲート (`mart_uploads`)' || chr(10) || chr(10) ||
-    '- **Critical Fail (`visual_qa_status = ''failed''`)**: 元衣装・下着の有効残存、未バインド/Nullボーン、Missingマテリアル / `Hidden/InternalErrorShader` (マゼンタ検出)、4アングル描画欠損・空白、異常なバウンディングサイズ・接地ズレ・MochiFitter極端偏差 (`>0.35m` / `>45°`) は送信準備完了にせず、アセットをロールバックします。' || chr(10) ||
-    '- **Minor Suspect Hold (`visual_qa_status = ''review_required''`)**: MochiFitter中等度偏差 (`>0.10m` / `>15°`)、胴体衣装に対する有効拡大胸囲シェイプの未調整、素体との見た目差分過小、描画はみ出し等の軽微疑義は Prefab + 4アングルプレビューを保存した上で状態を `外観要確認` (`upload_review_required`) に留め、GUIで4アングル画像を確認して **外観OK（確認済み）** を押すまで送信対象から除外します。' || chr(10) ||
-    '- **Pass (`visual_qa_status = ''passed''`)**: 全構造チェックおよび4アングル描画 (`front` / `diagonal` / `back` / `feet`) を満たしたものだけが `アップロード待ち` (`upload_ready`) に進みます。プレビュー未生成または `visual_qa_status` 未付与の旧版成果物はファイルを残したまま非破壊で `外観要確認` (`upload_review_required`) に降格し、再改変または除外を促します。' || chr(10) as content
+    '- **Critical Fail (`visual_qa_status = ''failed''`)**: 元衣装・下着の有効残存、未バインド/Nullボーン、Missingマテリアル / `Hidden/InternalErrorShader` (マゼンタ検出)、4アングル描画欠損・空白、異常なバウンディングサイズ・接地ズレ・MochiFitter極端偏差 (`>0.35m` / `>45°`) はCAU登録を自動停止しアセットをロールバックします。' || chr(10) ||
+    '- **Minor Suspect Hold (`visual_qa_status = ''review_required''`)**: MochiFitter中等度偏差 (`>0.10m` / `>15°`)、胴体衣装に対する有効拡大胸囲シェイプの未調整、素体との見た目差分過小、描画はみ出し等の軽微疑義は Prefab + 4アングルプレビューを保存した上で状態を `外観要確認` (`upload_review_required`) に留め、GUIで4アングル画像を確認して **外観OK（確認済み）** を押すまでCAU一括選択から除外します。' || chr(10) ||
+    '- **Pass (`visual_qa_status = ''passed''`)**: 全構造チェックおよび4アングル描画 (`front` / `diagonal` / `back` / `feet`) を満たしたものだけが `アップロード待ち` (`cau_registered`) に進みます。プレビュー未生成または `visual_qa_status` 未付与の旧版成果物はファイルを残したまま非破壊で `外観要確認` (`upload_review_required`) に降格し、再改変または除外を促します。' || chr(10) as content
 
 union all
 

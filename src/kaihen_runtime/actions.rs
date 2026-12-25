@@ -9,8 +9,8 @@ use super::public_sources::{
     PublicInputs,
 };
 use super::setup::{
-    check_platform_support, check_platform_support_for_unity, deploy, editor,
-    has_complete_previews, legacy_prefab_path,
+    check_platform_support, check_platform_support_for_unity, current_cau_present, deploy, editor,
+    has_complete_previews, output_paths,
 };
 use super::unity_lock::unity_project_is_open;
 use super::unitypackage::{
@@ -327,7 +327,7 @@ pub fn result_prefab_path(unity: &Path, selection_id: &str, row: Option<&Value>)
             }
         }
     }
-    legacy_prefab_path(selection_id)
+    output_paths(selection_id).0
 }
 
 fn hair_node_re() -> &'static Regex {
@@ -1371,12 +1371,17 @@ pub fn job_for(
         .get("blueprint_id")
         .map(|v| !v.is_null() && v.as_str() != Some(""))
         .unwrap_or(false);
+    let has_setting_on_row = row
+        .get("upload_setting_id")
+        .map(|v| !v.is_null() && v.as_str() != Some(""))
+        .unwrap_or(false);
 
     if !allowed_vis.contains(&visibility)
         || (upload_mode != "new" && upload_mode != "update")
         || (upload_mode == "update") != blueprint_id.map(|b| !b.is_empty()).unwrap_or(false)
         || (upload_mode == "new" && has_update_from)
         || has_bp_on_row
+        || has_setting_on_row
         || !guid32_re().is_match(avatar_prefab_guid)
         || avatar_name.trim().is_empty()
         || (items.is_empty() && !avatar_only)
@@ -1500,6 +1505,7 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
             .and_then(Value::as_str)
             .unwrap_or(""),
     )?;
+    let (_, cau) = output_paths(&id);
     let output = result
         .get("output_prefab_path")
         .and_then(Value::as_str)
@@ -1512,10 +1518,11 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
     if result.get("attempt_id") != attempt.get("attempt_id")
         || result.get("selection_id").and_then(Value::as_str) != Some(id.as_str())
         || result.get("request_hash") != attempt.get("request_hash")
-        || result.get("state").and_then(Value::as_str) != Some("upload_ready")
+        || result.get("state").and_then(Value::as_str) != Some("cau_registered")
         || !naming::is_valid_prefab_path(&output)
         || expected_attempt_path.is_some_and(|expected| output != expected)
         || result.get("faceemo_precheck_status").and_then(Value::as_str) == Some("failed")
+        || result.get("upload_setting_id").and_then(Value::as_str) != Some(cau.as_str())
         || !result
             .get("output_prefab_guid")
             .and_then(Value::as_str)
@@ -1525,9 +1532,12 @@ pub fn completed_batch(unity: &Path, response: &Path, attempt: &Value) -> Result
         return Err("選択内容と一致する完了済みUnity処理の結果が見つかりません".into());
     }
     let out_meta = format!("{output}.meta");
+    let cau_meta = format!("{cau}.meta");
     for (relative, field) in [
         (output.as_str(), "output_sha256"),
         (out_meta.as_str(), "output_meta_sha256"),
+        (cau.as_str(), "setting_sha256"),
+        (cau_meta.as_str(), "setting_meta_sha256"),
     ] {
         let p = safe_rel(unity, relative)?;
         let hex = super::fs_guard::hash_file_hex(&p)?;
@@ -1594,10 +1604,11 @@ pub fn cancel_pending(
     {
         return Err("前回の中断状態が残っています。Unity Editorを閉じてから「安全に中断を取り消して再開」を押してください。".into());
     }
-    let out_p = legacy_prefab_path(&id);
+    let (out_p, cau_p) = output_paths(&id);
     let mut output_candidates: BTreeSet<String> = BTreeSet::from([
         format!(".kaihenfactory/results/{id}.json"),
         out_p,
+        cau_p,
     ]);
     if let Ok(result_candidate) = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json")) {
         if result_candidate.is_file() {
@@ -1837,7 +1848,7 @@ pub fn approve_visual_review(
         return Err("選択したコーデの生成結果が見つかりません。".into());
     }
     let result = read_json(&result_path)?;
-    if result.get("state").and_then(Value::as_str) != Some("upload_ready")
+    if result.get("state").and_then(Value::as_str) != Some("cau_registered")
         || result.get("visual_qa_status").and_then(Value::as_str) == Some("failed")
     {
         return Err("このコーデは外観確認を承認できる状態ではありません".into());
@@ -1847,15 +1858,16 @@ pub fn approve_visual_review(
     }
     let output = result_prefab_path(unity, &id, Some(&result));
     if !naming::is_valid_prefab_path(&output) {
-        return Err("生成済みのPrefabが見つからないか、変更されています".into());
+        return Err("生成済みのPrefabまたはCAU設定が見つからないか、変更されています".into());
     }
     let prefab_file = safe_rel(unity, &output)?;
     let meta_file = safe_rel(unity, &(output.clone() + ".meta"))?;
     if result.get("output_prefab_path").and_then(Value::as_str) != Some(output.as_str())
         || !prefab_file.is_file()
         || !meta_file.is_file()
+        || !current_cau_present(unity, &result)
     {
-        return Err("生成済みのPrefabが見つからないか、変更されています".into());
+        return Err("生成済みのPrefabまたはCAU設定が見つからないか、変更されています".into());
     }
     let meta_text =
         fs::read_to_string(&meta_file).map_err(|e| format!("Failed to read meta: {e}"))?;
@@ -1943,7 +1955,7 @@ pub fn record_wear_confirmation(
     }
     let result = read_json(&result_path)?;
     let state = result.get("state").and_then(Value::as_str).unwrap_or("");
-    if state != "upload_confirmed" {
+    if !matches!(state, "upload_confirmed_cau" | "upload_confirmed_manual") {
         return Err(
             "VRChatへの送信確認が記録されたコーデだけ着用確認を記録できます。".into(),
         );
@@ -5083,7 +5095,7 @@ fn resolve_previous_attempt_issues(
             "request_hash": rhash,
             "issue_id": issue_id,
             "occurrence_event_id": last_ev,
-            "resolution": "同じ選択からPrefabを生成しました。",
+            "resolution": "同じ選択からPrefabとCAU設定を生成しました。",
             "resolution_result": "success",
             "source": "completed_batch",
             "evidence": format!("{res_rel} / attempt {aid}"),
@@ -5148,7 +5160,7 @@ pub fn recover_active_attempt(
                 outcome.mutated = true;
             }
             outcome.recovered_batch = true;
-            println!("recovered: {} upload ready", request_display_name(&req, None));
+            println!("recovered: {} CAU registered", request_display_name(&req, None));
             Ok(())
         })();
         if let Err(exc_msg) = recovered {
@@ -5616,14 +5628,16 @@ pub fn run_create_avatar(
         let mut unity_log: Option<PathBuf> = None;
 
         let iter_res: Result<(), ActionError> = (|| {
+            let (_, cau) = output_paths(&id);
             if result_path.exists() {
                 let result = read_json(&result_path)?;
                 let recorded_output = result_prefab_path(unity, &id, Some(&result));
                 if result.get("request_hash") != attempt.get("request_hash")
-                    || result.get("state").and_then(Value::as_str) != Some("upload_ready")
+                    || result.get("state").and_then(Value::as_str) != Some("cau_registered")
                     || !naming::is_valid_prefab_path(&recorded_output)
                     || !safe_rel(unity, &recorded_output)?.is_file()
                     || !safe_rel(unity, &(recorded_output.clone() + ".meta"))?.is_file()
+                    || !current_cau_present(unity, &result)
                 {
                     return Err(ActionError::Other(
                         "記録済みの出力が変更または欠落しています。再同期して確認してください。".into(),
@@ -5740,10 +5754,14 @@ pub fn run_create_avatar(
             job["display_name"] = json!(output_name);
             display_label = output_name.clone();
 
-            if safe_rel(unity, &output)?.exists() || safe_rel(unity, &format!("{output}.meta"))?.exists() {
-                return Err(ActionError::Other(
-                    "既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。".into(),
-                ));
+            for relative in [&output, &cau] {
+                let target = safe_rel(unity, relative)?;
+                let meta_t = safe_rel(unity, &(relative.clone() + ".meta"))?;
+                if target.exists() || meta_t.exists() {
+                    return Err(ActionError::Other(
+                        "既存の部分生成物があります。上書きせず、内容を確認してから再同期してください。".into(),
+                    ));
+                }
             }
             if unity_project_is_open(unity) {
                 return Err(ActionError::Other("Unity Editorが開いているため処理できません。Unity Editorを閉じてから再実行してください。".into()));
@@ -5996,6 +6014,12 @@ pub fn run_create_avatar(
                 json!({"relative_path": format!("Assets/KaihenFactory/Materials/{output_name}.meta"), "is_dir": false}),
                 json!({"relative_path": output, "is_dir": false}),
                 json!({"relative_path": format!("{output}.meta"), "is_dir": false}),
+                json!({"relative_path": "Assets/Uploader", "is_dir": true}),
+                json!({"relative_path": "Assets/Uploader.meta", "is_dir": false}),
+                json!({"relative_path": "Assets/Uploader/KaihenFactory", "is_dir": true}),
+                json!({"relative_path": "Assets/Uploader/KaihenFactory.meta", "is_dir": false}),
+                json!({"relative_path": cau, "is_dir": false}),
+                json!({"relative_path": format!("{cau}.meta"), "is_dir": false}),
             ];
             if job.get("fit_mode").and_then(Value::as_str) == Some("mochifitter") {
                 unity_targets.extend([
@@ -6119,7 +6143,7 @@ pub fn run_create_avatar(
             let _ = resolve_previous(&attempt, &result_path)?;
             changed = true;
             mark_and_cleanup_success_logs(&attempt, &logs);
-            println!("done: {display_label} upload ready");
+            println!("done: {display_label} CAU registered");
             Ok(())
         })();
 
@@ -6230,7 +6254,7 @@ pub fn run_create_avatar(
                             let _ = cleanup_checkpoint(&cp_dir);
                             changed = true;
                             recovered_batch = true;
-                            println!("recovered: {display_label} upload ready");
+                            println!("recovered: {display_label} CAU registered");
                         }
                     }
                 }
@@ -6277,7 +6301,7 @@ pub fn run_create_avatar(
     }
 
     if changed {
-        println!("Unity: GUIで送信するコーデを選択し「VRChat SDKで開く」から確認してください");
+        println!("Unity: GUIで送信するコーデを選択し「Unity (CAU) を開く」から確認してください");
     }
     if !changed && !failed {
         println!("noop");
@@ -6697,6 +6721,7 @@ pub fn run_propose(
             "upload_mode": "new",
             "fit_mode": cand["fit_mode"],
             "update_from_selection_id": Value::Null,
+            "upload_setting_id": Value::Null,
             "blueprint_id": Value::Null,
             "overrides": [],
             "supersedes_selection_id": Value::Null,
@@ -7306,9 +7331,10 @@ mod naming_contract_tests {
         let aid = "22222222-2222-4222-8222-222222222222";
         let req_hash = "e".repeat(64);
         let prefab_guid = "c".repeat(32);
-        let legacy_path = legacy_prefab_path(sid);
+        let setting_guid = "d".repeat(32);
+        let (legacy_path, cau) = output_paths(sid);
         let new_path = "Assets/KaihenFactory/Prefabs/Aster_Dress_A.prefab";
-        for rel in [new_path, legacy_path.as_str()] {
+        for rel in [new_path, legacy_path.as_str(), cau.as_str()] {
             let p = unity.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, b"asset").unwrap();
@@ -7316,6 +7342,7 @@ mod naming_contract_tests {
         for (rel, guid) in [
             (format!("{new_path}.meta"), prefab_guid.as_str()),
             (format!("{legacy_path}.meta"), prefab_guid.as_str()),
+            (format!("{cau}.meta"), setting_guid.as_str()),
         ] {
             fs::write(unity.join(rel), format!("fileFormatVersion: 2\nguid: {guid}\n")).unwrap();
         }
@@ -7325,11 +7352,14 @@ mod naming_contract_tests {
                 "attempt_id": aid,
                 "selection_id": sid,
                 "request_hash": req_hash,
-                "state": "upload_ready",
+                "state": "cau_registered",
                 "output_prefab_path": output,
                 "output_prefab_guid": prefab_guid,
+                "upload_setting_id": cau,
                 "output_sha256": hash(output),
                 "output_meta_sha256": hash(&format!("{output}.meta")),
+                "setting_sha256": hash(&cau),
+                "setting_meta_sha256": hash(&format!("{cau}.meta")),
             })
         };
         let write = |name: &str, value: &Value| {
@@ -7410,7 +7440,7 @@ mod wear_confirmation_tests {
             unity.join(".kaihenfactory/results").join(format!("{sid}.json")),
             serde_json::to_string_pretty(&json!({
                 "selection_id": sid,
-                "state": "upload_confirmed"
+                "state": "upload_confirmed_cau"
             }))
             .unwrap(),
         )
@@ -7456,7 +7486,7 @@ mod wear_confirmation_tests {
 
         // Only upload-confirmed results can record wear confirmation.
         let result_path = unity.join(".kaihenfactory/results").join(format!("{sid}.json"));
-        fs::write(&result_path, serde_json::to_string(&json!({"selection_id": sid, "state": "upload_ready"})).unwrap()).unwrap();
+        fs::write(&result_path, serde_json::to_string(&json!({"selection_id": sid, "state": "cau_registered"})).unwrap()).unwrap();
         let err = record_wear_confirmation(&unity, &sid).unwrap_err();
         assert!(err.contains("送信確認"), "{err}");
         assert_eq!(event_files(&unity).len(), 1);
@@ -7469,7 +7499,7 @@ mod wear_confirmation_tests {
         // Superseded selections fail closed.
         let (root2, unity2, sid2) = fixture();
         let result2 = unity2.join(".kaihenfactory/results").join(format!("{sid2}.json"));
-        fs::write(&result2, serde_json::to_string(&json!({"selection_id": sid2, "state": "upload_confirmed"})).unwrap()).unwrap();
+        fs::write(&result2, serde_json::to_string(&json!({"selection_id": sid2, "state": "upload_confirmed_manual"})).unwrap()).unwrap();
         let superseding = "bbbbbbbb-2222-4222-8222-444444444444";
         fs::write(
             unity2.join(".kaihenfactory/requests").join(format!("{superseding}.json")),
