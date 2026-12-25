@@ -14982,13 +14982,13 @@ impl App {
                                 ui.horizontal_wrapped(|ui| {
                                     if self.cached_flags.upload_counts[3] > 0 {
                                         theme::badge(ui, theme::Tone::Success, "✓ VRChat反映済みあり");
-                                        ui.label("4アングル試着・アップロード準備 (CAU)・履歴を確認できます。");
+                                        ui.label("試着・CAU・履歴を確認できます。");
                                     } else if self.cached_flags.upload_counts[2] > 0 {
-                                        theme::badge(ui, theme::Tone::Success, "✓ 試着 & アップロード準備完了");
-                                        ui.label("4アングル試着の確認とアップロード準備 (CAU) が完了しています。「Unity (CAU) を開く」からUnityでログインし、Uploadを押すだけでVRChatへ送信できます。");
+                                        theme::badge(ui, theme::Tone::Success, "✓ 試着 & CAU準備完了");
+                                        ui.label("「Unity (CAU) を開く」からログインして送信できます。");
                                     } else if self.cached_flags.tryon_rendered_count > 0 {
                                         theme::badge(ui, theme::Tone::Accent, "4アングル試着あり");
-                                        ui.label("下の4アングル試着を確認し、問題なければ「着せ替えを確認」を押すとアップロード準備へ進みます。");
+                                        ui.label("確認後に「着せ替えを確認」を押してください。");
                                     }
                                     if self.cached_flags.upload_counts[2] > 0 {
                                         if ui
@@ -15011,7 +15011,7 @@ impl App {
                                 });
                                 if self.cached_flags.upload_counts[2] > 0 {
                                     ui.label(
-                                        egui::RichText::new("VRChat SDKへ未ログインの場合: Unityで「VRChat SDK」→「Show Control Panel」を開き、「Authentication」でログインしてからSDK AutoFix/Builderを確認し、CAUのStart Uploadへ進んでください。")
+                                        egui::RichText::new("未ログイン時はUnityのVRChat SDK画面でログインしてください。")
                                             .small()
                                             .color(theme::MUTED_FOREGROUND),
                                     );
@@ -16613,14 +16613,14 @@ self.status_detail.clear();
                         if targets.len() > 1 {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "複数件 ({}件) を明示的に選択しています。UnityのCAUで開始する前に、対象件数を確認してください。",
+                                    "複数件 ({}件) の送信対象を確認してください。",
                                     targets.len()
                                 ))
                                 .color(theme::WARNING_FG),
                             );
                         } else {
                             ui.label(
-                                egui::RichText::new("選択した1件だけをUnity (CAU) へ渡します。")
+                                egui::RichText::new("この1件だけをUnity (CAU) へ渡します。")
                                     .small()
                                     .color(theme::MUTED_FOREGROUND),
                             );
