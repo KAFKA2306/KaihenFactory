@@ -5989,6 +5989,7 @@ struct App {
     items: Vec<String>,
     preview_outfit_key: Option<String>,
     trial_failure: Option<String>,
+    main_outfit_rows_cache: std::cell::RefCell<Option<(String, usize, usize, usize, bool, Vec<MainOutfitRow>)>>,
     main_tier_picked: bool,
     main_show_avatar_picker: bool,
     name: String,
@@ -6141,6 +6142,7 @@ impl App {
             items: vec![],
             preview_outfit_key: None,
             trial_failure: None,
+            main_outfit_rows_cache: std::cell::RefCell::new(None),
             main_tier_picked: false,
             main_show_avatar_picker: false,
             name: String::new(),
@@ -9630,6 +9632,25 @@ impl App {
             return Vec::new();
         };
         let fail_closed = self.catalog.compatibility_dictionary_fail_closed.is_some();
+        let cache_key = (
+            avatar_key.to_owned(),
+            self.catalog.products.len(),
+            self.catalog.compatibility_dictionary.len(),
+            self.catalog.free_booth_candidates.len(),
+            fail_closed,
+        );
+        if let Some((k_av, k_pl, k_cd, k_fc, k_fail, cached)) =
+            self.main_outfit_rows_cache.borrow().as_ref()
+        {
+            if k_av == &cache_key.0
+                && *k_pl == cache_key.1
+                && *k_cd == cache_key.2
+                && *k_fc == cache_key.3
+                && *k_fail == cache_key.4
+            {
+                return cached.clone();
+            }
+        }
         let mut rows = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         for dict in &self.catalog.compatibility_dictionary {
@@ -9804,6 +9825,14 @@ impl App {
                 });
             }
         }
+        *self.main_outfit_rows_cache.borrow_mut() = Some((
+            cache_key.0,
+            cache_key.1,
+            cache_key.2,
+            cache_key.3,
+            cache_key.4,
+            rows.clone(),
+        ));
         rows
     }
 
@@ -25133,5 +25162,70 @@ KaihenFactory 0.1.0 | task: check-setup
                 "rendered text {needle:?} clipped outside central panel {central_left}..{central_right}: {rect:?}"
             );
         }
+    }
+
+    #[test]
+    fn item423_numeric_id_and_owned_unavailable_and_trial_failure_clear() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.ready = true;
+        app.paths = [root.path().to_string_lossy().into_owned(), root.path().to_string_lossy().into_owned()];
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let mut owned_blocked = ux_batch_prefab_product(
+            "local:blocked", "ましゅまろPB", "clothing", "2001", &"2".repeat(32),
+            "blocked/pkg.unitypackage", &"b".repeat(64), 0,
+        );
+        owned_blocked.selection_block_reason = Some("改変対象外".to_owned());
+        owned_blocked.selection_role = Some("other".to_owned());
+        owned_blocked.can_add_item = false;
+        app.catalog.products = vec![avatar, owned_blocked];
+        app.avatar = Some("local:av".to_owned());
+        app.catalog.compatibility_dictionary = vec![
+            json!({
+                "avatar_product_id": "1001",
+                "item_product_id": "2001",
+                "item_name": "2001",
+                "compatibility_tier": "ready_free",
+                "is_confirmed": true,
+                "booth_url_item": "https://booth.pm/ja/items/2001"
+            }),
+            json!({
+                "avatar_product_id": "1001",
+                "item_product_id": "2002",
+                "item_name": "2002",
+                "compatibility_tier": "unsupported_with_reason",
+                "is_confirmed": false,
+                "reason_code": "unconfirmed"
+            }),
+        ];
+        app.main_tier = MainTier::ReadyFree;
+        let rows = app.main_outfit_rows();
+        let blocked = rows.iter().find(|r| r.item_product_id == "2001").expect("owned blocked row");
+        assert_eq!(blocked.item_name, "ましゅまろPB", "numeric-only dict name must fall back to local product name");
+        assert_eq!(blocked.owner_unavailable_reason.as_deref(), Some("所持済み・改変対象外"));
+        let missing = rows.iter().find(|r| r.item_product_id == "2002").expect("unowned numeric row");
+        assert_eq!(missing.item_name, "商品名未取得", "numeric-only name without local match must not show raw ID");
+
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        assert_eq!(ux_clickable_count(&update, "BOOTHで購入"), 0, "owned unavailable card must not show BOOTHで購入");
+        assert_eq!(ux_clickable_count(&update, "無料で入手"), 0, "owned unavailable card must not show 無料で入手");
+
+        // Verify trial_failure is cleared on reselect ("別の服を選ぶ").
+        let selectable = ux_batch_prefab_product(
+            "local:ok", "通常ワンピ", "clothing", "2003", &"3".repeat(32),
+            "ok/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app.catalog.products.push(selectable);
+        app.preview_outfit_key = Some("local:ok".to_owned());
+        app.trial_failure = Some("前回の失敗".to_owned());
+        let update = ux_accesskit_run(&mut app, Vec::new());
+        let reselect = ux_find_clickable(&update, "別の服を選ぶ");
+        let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, reselect, None);
+        assert!(app.trial_failure.is_none(), "reselecting another outfit must clear trial_failure");
     }
 }
