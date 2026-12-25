@@ -3860,6 +3860,43 @@ def open_review(unity, data, explicit=False, selection_ids=None):
     return "launched"
 
 
+def auto_upload(unity, data, selection_ids=None, opt_in=False, confirm_token="", visibility="private", dry_run=True):
+    """Item 390: Explicit opt-in auto-upload launcher (default OFF, default private, dry-run supported).
+
+    Reuses the exact catalog / review-selection.json validation boundary from open_review.
+    Never reads or stores credentials, tokens, cookies, or session files.
+    """
+    if not opt_in:
+        raise ValueError("Auto-upload is disabled by default. Pass explicit opt_in=True to proceed.")
+    if confirm_token.strip() != "I_OWN_THIS_AVATAR_OR_WORLD":
+        raise ValueError("Explicit owner confirmation token is missing or invalid.")
+    vis = (visibility or "private").strip()
+    if vis != "private":
+        raise ValueError("Auto-upload enforces 'private' visibility by default.")
+    catalog_path = safe(data, "catalog.json")
+    if not catalog_path.is_file():
+        raise ValueError("Catalog is not synced yet. Refresh the catalog first.")
+    catalog_bytes = catalog_path.read_bytes()
+    catalog = json.loads(catalog_bytes.decode("utf-8-sig"))
+    selection_ids = list(selection_ids or ())
+    if len(selection_ids) != 1:
+        raise ValueError("Auto-upload currently accepts exactly 1 explicitly selected target.")
+    targets = resolve_review_selection(catalog.get("uploads") or (), selection_ids)
+    manifest_path = safe(data, REVIEW_SELECTION_MANIFEST)
+    write_atomic(manifest_path, review_selection_manifest(catalog_bytes, targets))
+    cmd = [
+        str(editor(unity)), "-projectPath", str(unity),
+        "-executeMethod", "KaihenFactory.Batch.AutoUploadSelected",
+        "-kaihenReviewSelection", str(manifest_path),
+        "-kaihenAutoUploadOptIn", "true",
+        "-kaihenAutoUploadConfirm", confirm_token.strip(),
+        "-kaihenAutoUploadVisibility", vis,
+    ]
+    if dry_run:
+        cmd.append("-kaihenAutoUploadDryRun")
+    return {"command": cmd, "dry_run": bool(dry_run), "visibility": vis, "selection_id": selection_ids[0]}
+
+
 def identity(row):
     id_ = row["selection_id"]
     if str(uuid.UUID(id_)) != id_:
