@@ -669,7 +669,7 @@ AnimatorStateTransition:
         raise AssertionError(f"unknown mutation {name}")
 
 
-def write_result_json(root: Path, checks=None, sha=None, output_path=None, state="upload_ready") -> Path:
+def write_result_json(root: Path, checks=None, sha=None, output_path=None, state="cau_registered") -> Path:
     payload = {
         "selection_id": "22222222-2222-2222-2222-222222222222",
         "state": state,
@@ -1160,15 +1160,15 @@ class CompactFaceEmoPrecheckTests(unittest.TestCase):
 
 
 class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
-    def test_batch_runs_precheck_before_upload_ready_and_writes_structured_failure(self):
+    def test_batch_runs_precheck_before_cau_registration_and_writes_structured_failure(self):
         batch = (ROOT / "unity" / "Editor" / "Batch.cs").read_text(encoding="utf-8")
         checker = (ROOT / "unity" / "Editor" / "KaihenFaceEmoPrecheck.cs").read_text(encoding="utf-8")
         self.assertIn(KIT_SHA256, checker)
         self.assertNotIn("using UnityEngine", checker)
         self.assertNotIn("using UnityEditor", checker)
         precheck_call = batch.index("KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions")
-        ready_receipt = batch.index('"upload_ready", AssetDatabase.AssetPathToGUID(output)')
-        self.assertLess(precheck_call, ready_receipt)
+        cau_create = batch.index("AssetDatabase.CreateAsset(setting, cau)")
+        self.assertLess(precheck_call, cau_create)
         self.assertIn('"faceemo_precheck_pending"', batch)
         self.assertIn('"faceemo_precheck_failed"', batch)
         self.assertIn('result.faceemo_precheck_status = "passed"', batch)
@@ -1177,7 +1177,7 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         fail_block = batch[batch.index('precheckReceipt.state = "faceemo_precheck_failed"'):]
         self.assertLess(
             batch.index('precheckReceipt.state = "faceemo_precheck_failed"'),
-            ready_receipt,
+            cau_create,
         )
         self.assertIn("faceemo_precheck_checks = failChecks", fail_block)
 
@@ -1199,7 +1199,7 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         save_idx = batch.index("var saved = PrefabUtility.SaveAsPrefabAsset(instance, output")
         sync_idx = batch.index('TargetAvatarPath = "/" + savedRootName')
         precheck_idx = batch.index("KaihenFaceEmoPrecheck.Check(new FaceEmoPrecheckOptions")
-        ready_receipt = batch.index('"upload_ready", AssetDatabase.AssetPathToGUID(output)')
+        cau_create = batch.index("AssetDatabase.CreateAsset(setting, cau)")
         preserve_idx = batch.index("static FaceEmoSetupResult PreserveExistingFaceEmoSetup")
         copy_track_idx = batch.index("createdAssets.Add(projectFolder);", preserve_idx)
         output_track_idx = batch.index("createdAssets.Add(output);")
@@ -1207,7 +1207,7 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         self.assertLess(save_idx, output_track_idx)
         self.assertLess(save_idx, sync_idx)
         self.assertLess(sync_idx, precheck_idx)
-        self.assertLess(precheck_idx, ready_receipt)
+        self.assertLess(precheck_idx, cau_create)
         self.assertIn("--validate-target-avatar-path", checker)
         self.assertIn("--distinguish-default-shell", checker)
         self.assertIn("Item 241 (BUG10)", checker)
@@ -1381,7 +1381,7 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
                 {"attempt_id": str(uuid.uuid4()), "selection_id": sid, "request_hash": req_hash},
                 ["Assets/Avatar/Avatar.prefab"],
             )
-            output_prefab = kaihen.legacy_prefab_path(sid)
+            output_prefab, out_cau = kaihen.output_paths(sid)
 
             def fake_subprocess_run(cmd, **kwargs):
                 active = json.loads((data / "active-attempt.json").read_text(encoding="utf-8"))
@@ -1400,7 +1400,8 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
                         "field": "RestorationCheckpoint.TargetAvatar",
                     }],
                     "output_prefab_path": "",
-                    }
+                    "upload_setting_id": "",
+                }
                 (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
                 raise subprocess.CalledProcessError(1, cmd)
 
@@ -1442,11 +1443,13 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
             )
             self.assertEqual(event.get("selection_id"), sid)
 
-            # Even a forged later receipt with upload_ready cannot revive a failed check.
+            # Even a forged later receipt with cau_registered cannot revive a failed check.
             output_guid = "c" * 32
             for rel, data_bytes in (
                 (output_prefab, b"prefab"),
                 (output_prefab + ".meta", f"fileFormatVersion: 2\nguid: {output_guid}\n".encode()),
+                (out_cau, b"cau"),
+                (out_cau + ".meta", b"fileFormatVersion: 2\nguid: " + b"d" * 32 + b"\n"),
             ):
                 target = unity / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -1455,11 +1458,14 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
                 "attempt_id": str(uuid.uuid4()),
                 "selection_id": sid,
                 "request_hash": req_hash,
-                "state": "upload_ready",
+                "state": "cau_registered",
                 "output_prefab_path": output_prefab,
+                "upload_setting_id": out_cau,
                 "output_prefab_guid": output_guid,
                 "output_sha256": hashlib.sha256((unity / output_prefab).read_bytes()).hexdigest(),
                 "output_meta_sha256": hashlib.sha256((unity / (output_prefab + ".meta")).read_bytes()).hexdigest(),
+                "setting_sha256": hashlib.sha256((unity / out_cau).read_bytes()).hexdigest(),
+                "setting_meta_sha256": hashlib.sha256((unity / (out_cau + ".meta")).read_bytes()).hexdigest(),
                 "faceemo_precheck_status": "failed",
             }
             forged_path = root / "forged.json"

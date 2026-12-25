@@ -309,15 +309,16 @@ class NamingContractTests(unittest.TestCase):
             aid = str(uuid.uuid4())
             req_hash = "e" * 64
             prefab_guid = "c" * 32
-            legacy_prefab = kaihen.legacy_prefab_path(sid)
+            legacy_prefab, cau = kaihen.output_paths(sid)
             new_prefab = kaihen.prefab_path_for_output_name("Aster_Dress_A")
-            for rel in (new_prefab, legacy_prefab):
+            for rel in (new_prefab, legacy_prefab, cau):
                 p = unity / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"asset")
             for rel, guid in (
                 (new_prefab + ".meta", prefab_guid),
                 (legacy_prefab + ".meta", prefab_guid),
+                (cau + ".meta", "d" * 32),
             ):
                 (unity / rel).write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
 
@@ -329,11 +330,14 @@ class NamingContractTests(unittest.TestCase):
                     "attempt_id": aid,
                     "selection_id": sid,
                     "request_hash": req_hash,
-                    "state": "upload_ready",
+                    "state": "cau_registered",
                     "output_prefab_path": output,
                     "output_prefab_guid": prefab_guid,
+                    "upload_setting_id": cau,
                     "output_sha256": sha(output),
                     "output_meta_sha256": sha(output + ".meta"),
+                    "setting_sha256": sha(cau),
+                    "setting_meta_sha256": sha(cau + ".meta"),
                 }
 
             new_resp = Path(tmp) / "new.json"
@@ -371,7 +375,7 @@ class NamingContractTests(unittest.TestCase):
             sid = str(uuid.uuid4())
             self.assertEqual(
                 kaihen.result_prefab_path(unity, sid),
-                kaihen.legacy_prefab_path(sid),
+                kaihen.output_paths(sid)[0],
             )
             request = {
                 "selection_id": sid,
@@ -390,7 +394,7 @@ class NamingContractTests(unittest.TestCase):
             )
             self.assertEqual(kaihen.result_prefab_path(unity, sid), new_path)
             # Legacy UUID result paths still load and are never renamed.
-            legacy = kaihen.legacy_prefab_path(sid)
+            legacy = kaihen.output_paths(sid)[0]
             (res_dir / f"{sid}.json").write_text(
                 json.dumps({"output_prefab_path": legacy}), encoding="utf-8"
             )
@@ -448,6 +452,7 @@ class NamingContractTests(unittest.TestCase):
                 ["Assets/Avatar/Avatar.prefab"],
             )
             expected_prefab = kaihen.prefab_path_for_output_name("Aster_Dress_A_2")
+            _legacy_prefab, out_cau = kaihen.output_paths(sid)
             output_guid = "c" * 32
 
             def fake_subprocess_run(cmd, **kwargs):
@@ -455,20 +460,27 @@ class NamingContractTests(unittest.TestCase):
                 output_prefab = active["output_prefab_path"]
                 prefab = unity / output_prefab
                 prefab_meta = unity / (output_prefab + ".meta")
-                for path in (prefab, prefab_meta):
+                cau = unity / out_cau
+                cau_meta = unity / (out_cau + ".meta")
+                for path in (prefab, prefab_meta, cau, cau_meta):
                     path.parent.mkdir(parents=True, exist_ok=True)
                 prefab.write_bytes(b"prefab-bytes")
                 prefab_meta.write_text(f"fileFormatVersion: 2\nguid: {output_guid}\n", encoding="utf-8")
+                cau.write_bytes(b"cau-bytes")
+                cau_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
                 response = {
                     "attempt_id": active["attempt_id"],
                     "selection_id": sid,
                     "request_hash": active["request_hash"],
-                    "state": "upload_ready",
+                    "state": "cau_registered",
                     "output_name": active["output_name"],
                     "output_prefab_path": output_prefab,
+                    "upload_setting_id": out_cau,
                     "output_prefab_guid": output_guid,
                     "output_sha256": hashlib.sha256(prefab.read_bytes()).hexdigest(),
                     "output_meta_sha256": hashlib.sha256(prefab_meta.read_bytes()).hexdigest(),
+                    "setting_sha256": hashlib.sha256(cau.read_bytes()).hexdigest(),
+                    "setting_meta_sha256": hashlib.sha256(cau_meta.read_bytes()).hexdigest(),
                 }
                 (data / "batch-result.json").write_text(json.dumps(response), encoding="utf-8")
                 return mock.Mock(returncode=0)
@@ -517,6 +529,7 @@ class NamingContractTests(unittest.TestCase):
             "var output = KaihenNaming.PrefabPathForOutputName(outputName);",
             "instance.name = outputName;",
             "output_name = outputName,",
+            "setting.avatarName = outputName;",
             "if (!KaihenNaming.IsValidResolvedName(candidate, baseName))",
             "KaihenNaming.IsValidPrefabPath(result.output_prefab_path)",
             "result.output_prefab_path != path",
