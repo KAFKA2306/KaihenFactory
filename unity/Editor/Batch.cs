@@ -1961,6 +1961,49 @@ namespace KaihenFactory {
             };
         }
 
+        // Issue #42: FaceEmo attaches editor-only components for menu editing,
+        // backup, and restoration. VRChat SDK pre-upload validation rejects
+        // these components on the avatar prefab. Call this only after
+        // RenderExpressionPreviews completes so preview capture can still read
+        // MenuRepositoryComponent, while FaceEmoProject.asset, FaceEmoPrefab,
+        // and generated FX expression layers stay preserved.
+        static int StripFaceEmoEditorComponents(GameObject root, List<string> warnings) {
+            if (root == null) return 0;
+            var removed = 0;
+            foreach (var c in root.GetComponentsInChildren<FaceEmoLauncherComponent>(true)) {
+                if (c != null) {
+                    UnityEngine.Object.DestroyImmediate(c);
+                    removed++;
+                }
+            }
+            foreach (var c in root.GetComponentsInChildren<MenuRepositoryComponent>(true)) {
+                if (c != null) {
+                    UnityEngine.Object.DestroyImmediate(c);
+                    removed++;
+                }
+            }
+            foreach (var c in root.GetComponentsInChildren<RestorationCheckpoint>(true)) {
+                if (c != null) {
+                    UnityEngine.Object.DestroyImmediate(c);
+                    removed++;
+                }
+            }
+            var remainingLaunchers = root.GetComponentsInChildren<FaceEmoLauncherComponent>(true).Count(c => c != null);
+            var remainingMenus = root.GetComponentsInChildren<MenuRepositoryComponent>(true).Count(c => c != null);
+            var remainingCheckpoints = root.GetComponentsInChildren<RestorationCheckpoint>(true).Count(c => c != null);
+            if (remainingLaunchers > 0 || remainingMenus > 0 || remainingCheckpoints > 0) {
+                throw new InvalidOperationException(
+                    "FaceEmo editor component removal incomplete: " +
+                    $"FaceEmoLauncherComponent={remainingLaunchers}, " +
+                    $"MenuRepositoryComponent={remainingMenus}, " +
+                    $"RestorationCheckpoint={remainingCheckpoints}");
+            }
+            if (removed > 0 && warnings != null) {
+                warnings.Add($"Removed {removed} FaceEmo editor-only component(s) before final prefab save (FaceEmoProject.asset, FaceEmoPrefab, and FX layers preserved).");
+            }
+            return removed;
+        }
+
         static Type FindTypeInLoadedAssemblies(string nameOrFullName) {
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
                 var t = asm.GetType(nameOrFullName, false);
@@ -4657,6 +4700,16 @@ namespace KaihenFactory {
                 var expressionCapture = RenderExpressionPreviews(saved, faceEmoSetup, job.selection_id, projectRoot);
                 if (expressionCapture.status != "rendered" && !string.IsNullOrWhiteSpace(expressionCapture.reason))
                     warnings.Add("表情プレビュー: " + expressionCapture.reason);
+                // Issue #42: strip FaceEmo editor-only components only after
+                // RenderExpressionPreviews has finished reading MenuRepositoryComponent,
+                // then re-save the variant prefab while preserving FaceEmoProject.asset,
+                // FaceEmoPrefab, and generated FX expression layers.
+                if (StripFaceEmoEditorComponents(instance, warnings) > 0) {
+                    saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool stripSaveSuccess);
+                    if (!stripSaveSuccess || saved == null || PrefabUtility.GetPrefabAssetType(saved) != PrefabAssetType.Variant)
+                        throw new InvalidOperationException("Variant re-save after FaceEmo editor component removal failed");
+                    AssetDatabase.SaveAssets();
+                }
 
                 EvaluateVisualQuality(
                     instance, job, attachedOutfits.ToArray(), sourceItemHasMesh,
