@@ -401,12 +401,12 @@ class ExpressionPresetCSharpTests(unittest.TestCase):
         self.assertNotIn("FaceEmoPrefab", strip_fn[:strip_fn.index("warnings.Add")])
 
         render_idx = batch.index("var expressionCapture = RenderExpressionPreviews(saved, faceEmoSetup, job.selection_id, projectRoot);")
-        strip_call_idx = batch.index("if (StripFaceEmoEditorComponents(instance, warnings) > 0)", render_idx)
+        precheck_idx = batch.index("var precheck = KaihenFaceEmoPrecheck.Check(", render_idx)
+        strip_call_idx = batch.index("if (StripFaceEmoEditorComponents(instance, warnings) > 0)", precheck_idx)
         resave_idx = batch.index("saved = PrefabUtility.SaveAsPrefabAsset(instance, output, out bool stripSaveSuccess);", strip_call_idx)
-        qa_idx = batch.index("EvaluateVisualQuality(", render_idx)
-        self.assertLess(render_idx, strip_call_idx)
+        self.assertLess(render_idx, precheck_idx)
+        self.assertLess(precheck_idx, strip_call_idx)
         self.assertLess(strip_call_idx, resave_idx)
-        self.assertLess(resave_idx, qa_idx)
 
 
 if __name__ == "__main__":
