@@ -584,6 +584,155 @@ namespace KaihenFactory {
             EditorApplication.delayCall += SelectPendingUploads;
         }
 
+        // Item 390: Explicit opt-in auto-upload route (owner avatars/worlds only, default private).
+        // Never runs automatically, never touches credentials/tokens/cookies, and stops fail-closed
+        // when logged out, awaiting 2FA, mismatched owner, missing writer.lock, or FaceEmo leftovers.
+        public static void AutoUploadSelected() {
+            string resultPath = null;
+            try {
+                var args = Environment.GetCommandLineArgs();
+                var manifestPath = GetArg(args, "-kaihenReviewSelection");
+                var optIn = string.Equals(GetArg(args, "-kaihenAutoUploadOptIn"), "true", StringComparison.OrdinalIgnoreCase);
+                var confirmToken = GetArg(args, "-kaihenAutoUploadConfirm");
+                var visibility = GetArg(args, "-kaihenAutoUploadVisibility");
+                var allowPublicOverride = string.Equals(GetArg(args, "-kaihenAutoUploadAllowPublic"), "true", StringComparison.OrdinalIgnoreCase);
+                var dryRun = Array.IndexOf(args, "-kaihenAutoUploadDryRun") >= 0 ||
+                             string.Equals(GetArg(args, "-kaihenAutoUploadDryRun"), "true", StringComparison.OrdinalIgnoreCase);
+                resultPath = GetArg(args, "-kaihenAutoUploadResult");
+
+                var root = Directory.GetParent(Application.dataPath).FullName;
+                var lockPath = Path.Combine(root, "Library/KaihenFactory/writer.lock");
+                var writerLockHeld = File.Exists(lockPath);
+                var uploadInProgress = IsCauUploadInProgress();
+
+                var options = new AutoUploadOptions {
+                    opt_in = optIn,
+                    owner_confirm_token = confirmToken,
+                    visibility = visibility,
+                    allow_public_override = allowPublicOverride,
+                    dry_run = dryRun,
+                };
+
+                // Fast-fail opt-in and lock checks before loading assets.
+                KaihenAutoUploadGuard.ValidateOptIn(options.opt_in, options.owner_confirm_token);
+                KaihenAutoUploadGuard.ValidateLockAndIdle(writerLockHeld, uploadInProgress);
+
+                if (string.IsNullOrEmpty(manifestPath) || !File.Exists(manifestPath))
+                    throw new InvalidOperationException("送信対象が選択されていません。review-selection.json が見つかりません。");
+                var catalogPath = Path.Combine(root, "Library/KaihenFactory/catalog.json");
+                if (!File.Exists(catalogPath))
+                    throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+                var catalogBytes = File.ReadAllBytes(catalogPath);
+                var catalogText = Encoding.UTF8.GetString(catalogBytes);
+                if (catalogText.Length > 0 && catalogText[0] == '\uFEFF') catalogText = catalogText.Substring(1);
+                var catalog = JsonUtility.FromJson<UploadCatalog>(catalogText);
+                if (catalog == null || catalog.schema_version != 1 || catalog.uploads == null)
+                    throw new InvalidOperationException("Refresh the KaihenFactory catalog first");
+                var manifest = JsonUtility.FromJson<ReviewSelectionManifest>(File.ReadAllText(manifestPath));
+                var selectedIds = KaihenReviewSelection.Validate(manifest, catalog.uploads, BytesSha256(catalogBytes));
+                if (selectedIds.Count != 1)
+                    throw new InvalidOperationException("Auto-upload currently accepts exactly 1 explicitly selected target.");
+
+                var id = selectedIds[0];
+                var row = catalog.uploads.First(r => r != null && r.selection_id == id);
+                var setting = AssetDatabase.LoadAssetAtPath<AvatarUploadSetting>(row.upload_setting_id);
+                var input = ResolveUpload(setting);
+                if (input.result.output_prefab_guid != row.output_prefab_guid)
+                    throw new InvalidOperationException("Pending output changed; refresh the catalog");
+                if (!string.IsNullOrEmpty(input.result.output_sha256) &&
+                    FileSha256(Path.Combine(root, input.path)) != input.result.output_sha256)
+                    throw new InvalidOperationException("Pending output changed; refresh the catalog");
+                if (!string.IsNullOrEmpty(input.result.setting_sha256) &&
+                    FileSha256(Path.Combine(root, row.upload_setting_id)) != input.result.setting_sha256)
+                    throw new InvalidOperationException("Pending CAU setting changed; refresh the catalog");
+
+                var prefabRoot = input.prefab as GameObject;
+                if (prefabRoot == null)
+                    throw new InvalidOperationException("Upload target prefab could not be loaded.");
+
+                var faceEmoCount = CountFaceEmoEditorOnlyComponents(prefabRoot);
+                var pipeline = prefabRoot.GetComponent<VRC.Core.PipelineManager>();
+                var blueprintId = pipeline != null ? (pipeline.blueprintId ?? "") : "";
+                var isLoggedIn = VRC.Core.APIUser.IsLoggedIn;
+                var currentUserId = isLoggedIn && VRC.Core.APIUser.CurrentUser != null
+                    ? VRC.Core.APIUser.CurrentUser.id
+                    : "";
+                var existingAuthorId = "";
+
+                var guardResult = KaihenAutoUploadGuard.Evaluate(
+                    options,
+                    isLoggedIn,
+                    currentUserId,
+                    existingAuthorId,
+                    faceEmoCount,
+                    writerLockHeld,
+                    uploadInProgress,
+                    id,
+                    row.platform,
+                    blueprintId,
+                    input.result.output_sha256);
+
+                if (!string.IsNullOrEmpty(resultPath))
+                    File.WriteAllText(resultPath, JsonUtility.ToJson(guardResult, true));
+
+                if (guardResult.dry_run) {
+                    Debug.Log("KaihenFactory: [DRY-RUN] All auto-upload guards passed; skipping VRCSDK BuildAndUpload. selection_id=" + id + " visibility=" + guardResult.enforced_visibility);
+                    if (Application.isBatchMode) EditorApplication.Exit(0);
+                    return;
+                }
+
+                // Real upload path requires VRChat SDK Avatar Builder API on an initialized Control Panel.
+                if (!VRC.SDKBase.Editor.Api.VRCSdkControlPanel.TryGetBuilder<VRC.SDK3A.Editor.IVRCSdkAvatarBuilderApi>(out var builder))
+                    throw new InvalidOperationException("VRChat SDK Control Panel / IVRCSdkAvatarBuilderApi is unavailable. Open the Control Panel and sign in manually.");
+
+                var vrcAvatar = new VRC.SDKBase.Editor.Api.VRCAvatar {
+                    Name = setting.avatarName,
+                    ReleaseStatus = guardResult.enforced_visibility,
+                    ID = blueprintId,
+                    AuthorId = currentUserId,
+                };
+                var task = builder.BuildAndUpload(prefabRoot, vrcAvatar, null, System.Threading.CancellationToken.None);
+                task.GetAwaiter().GetResult();
+                Debug.Log("KaihenFactory: Auto-upload finished for selection_id=" + id + " platform=" + row.platform + " visibility=" + guardResult.enforced_visibility);
+                if (Application.isBatchMode) EditorApplication.Exit(0);
+            } catch (Exception ex) {
+                if (!string.IsNullOrEmpty(resultPath)) {
+                    try {
+                        File.WriteAllText(resultPath, JsonUtility.ToJson(new AutoUploadGuardResult {
+                            allowed = false,
+                            dry_run = true,
+                            reason = ex.Message,
+                        }, true));
+                    } catch { }
+                }
+                Debug.LogError("KaihenFactory: Auto-upload failed closed: " + ex.Message);
+                if (Application.isBatchMode) EditorApplication.Exit(1);
+            }
+        }
+
+        static string GetArg(string[] args, string name) {
+            for (var i = 0; i < args.Length - 1; i++) {
+                if (string.Equals(args[i], name, StringComparison.Ordinal))
+                    return args[i + 1];
+            }
+            return null;
+        }
+
+        static int CountFaceEmoEditorOnlyComponents(GameObject root) {
+            if (root == null) return 0;
+            var count = 0;
+            foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true)) {
+                if (mb == null) continue;
+                var typeName = mb.GetType().Name;
+                if (typeName == "FaceEmoLauncherComponent" ||
+                    typeName == "MenuRepositoryComponent" ||
+                    typeName == "RestorationCheckpoint") {
+                    count++;
+                }
+            }
+            return count;
+        }
+
         [MenuItem("Tools/KaihenFactory/Select pending CAU settings")]
         static void SelectPendingUploads() {
             try {
