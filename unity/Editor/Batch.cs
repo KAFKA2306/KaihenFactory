@@ -1643,6 +1643,7 @@ namespace KaihenFactory {
                 throw new InvalidOperationException("Copied existing FaceEmo project is missing its AV3Setting subasset");
             if (copiedProject == null)
                 throw new InvalidOperationException("Copied existing FaceEmo project is missing its FaceEmoProject main asset");
+            PageFaceEmoPreservedExpressionMenu(launchers.FirstOrDefault(l => l != null));
             EditorUtility.SetDirty(copiedProject);
             EditorUtility.SetDirty(copiedSetting);
             AssetDatabase.SaveAssets();
@@ -1817,6 +1818,29 @@ namespace KaihenFactory {
                     pageCount + " pages with " + pageCapacity + " controls maximum; preserved " + totalBranches + " expressions.");
             }
             return addedPages.Count;
+        }
+
+        // Item #64: a preserved (copied) Face Emo setup can carry a Registered mode that an
+        // older run generated before expression paging existed, so its ExpressionsMenu page
+        // exceeds the VRChat limit. Page it through the same repository API a fresh import
+        // uses. Only the copied project is changed, and no expression is removed.
+        static int PageFaceEmoPreservedExpressionMenu(FaceEmoLauncherComponent launcher) {
+            if (launcher == null) return 0;
+            var installer = new FaceEmoInstaller(launcher.gameObject);
+            var menuRepository = installer.Container.Resolve<IMenuRepository>();
+            var menu = menuRepository.Load(string.Empty);
+            if (menu == null || menu.Registered == null) return 0;
+            var registeredModes = new List<IMode>();
+            foreach (var id in menu.Registered.Order.ToList()) {
+                var mode = menu.GetMode(id);
+                if (mode != null) registeredModes.Add(mode);
+            }
+            var addedPages = SplitFaceEmoExpressionModesForMenuLimit(menu, registeredModes);
+            if (addedPages > 0) {
+                menuRepository.Save(string.Empty, menu, "KaihenFactory paged preserved Face Emo expression menu");
+                Debug.Log("KaihenFactory: Existing Face Emo expression menu paged; added " + addedPages + " page(s), all expressions preserved.");
+            }
+            return addedPages;
         }
 
         static MethodInfo RequireFaceEmoMethod(
