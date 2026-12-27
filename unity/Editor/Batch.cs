@@ -587,13 +587,47 @@ namespace KaihenFactory {
         // Item 390: Explicit opt-in auto-upload route (owner avatars/worlds only, default private).
         // Never runs automatically, never touches credentials/tokens/cookies, and stops fail-closed
         // when logged out, awaiting 2FA, mismatched owner, missing writer.lock, or FaceEmo leftovers.
-        public static void AutoUploadSelected() {
-            AutoUploadSelectedAsync();
+        [MenuItem("Tools/KaihenFactory/Dry-run auto-upload selected")]
+        public static void MenuDryRunAutoUploadSelected() {
+            AutoUploadSelectedAsync(new AutoUploadOptions {
+                opt_in = true,
+                owner_confirm_token = KaihenAutoUploadGuard.RequiredConfirmToken,
+                visibility = "private",
+                allow_public_override = false,
+                dry_run = true,
+            });
         }
 
-        static async void AutoUploadSelectedAsync() {
+        [MenuItem("Tools/KaihenFactory/Auto-upload selected (private)")]
+        public static void MenuAutoUploadSelectedPrivate() {
+            var confirmed = EditorUtility.DisplayDialog(
+                "KaihenFactory: 非公開アバター自動アップロード確認",
+                "オーナー自身の private（非公開）アバター 1 件を VRChat SDK 経由でアップロードします。\n" +
+                "VRChat SDK Control Panel で本人ログイン済みであることを確認してください。\n" +
+                "public 公開は絶対に行いません。続行しますか？",
+                "private でアップロード",
+                "キャンセル");
+            if (!confirmed) return;
+            AutoUploadSelectedAsync(new AutoUploadOptions {
+                opt_in = true,
+                owner_confirm_token = KaihenAutoUploadGuard.RequiredConfirmToken,
+                visibility = "private",
+                allow_public_override = false,
+                dry_run = false,
+            });
+        }
+
+        public static void AutoUploadSelected() {
+            if (!Application.isBatchMode) {
+                EditorApplication.delayCall += () => AutoUploadSelectedAsync(null);
+                return;
+            }
+            AutoUploadSelectedAsync(null);
+        }
+
+        static async void AutoUploadSelectedAsync(AutoUploadOptions optionOverrides) {
             string resultPath = null;
-            var options = new AutoUploadOptions { dry_run = true };
+            var options = optionOverrides ?? new AutoUploadOptions { dry_run = true };
             string selectionId = "";
             string platform = "";
             string blueprintId = "";
@@ -602,26 +636,27 @@ namespace KaihenFactory {
             try {
                 var args = Environment.GetCommandLineArgs();
                 var manifestPath = GetArg(args, "-kaihenReviewSelection");
-                var optIn = string.Equals(GetArg(args, "-kaihenAutoUploadOptIn"), "true", StringComparison.OrdinalIgnoreCase);
-                var confirmToken = GetArg(args, "-kaihenAutoUploadConfirm");
-                var visibility = GetArg(args, "-kaihenAutoUploadVisibility");
-                var allowPublicOverride = string.Equals(GetArg(args, "-kaihenAutoUploadAllowPublic"), "true", StringComparison.OrdinalIgnoreCase);
-                var dryRun = Array.IndexOf(args, "-kaihenAutoUploadDryRun") >= 0 ||
-                             string.Equals(GetArg(args, "-kaihenAutoUploadDryRun"), "true", StringComparison.OrdinalIgnoreCase);
                 resultPath = GetArg(args, "-kaihenAutoUploadResult");
+                if (optionOverrides == null) {
+                    var optIn = string.Equals(GetArg(args, "-kaihenAutoUploadOptIn"), "true", StringComparison.OrdinalIgnoreCase);
+                    var confirmToken = GetArg(args, "-kaihenAutoUploadConfirm");
+                    var visibility = GetArg(args, "-kaihenAutoUploadVisibility");
+                    var allowPublicOverride = string.Equals(GetArg(args, "-kaihenAutoUploadAllowPublic"), "true", StringComparison.OrdinalIgnoreCase);
+                    var dryRun = Array.IndexOf(args, "-kaihenAutoUploadDryRun") >= 0 ||
+                                 string.Equals(GetArg(args, "-kaihenAutoUploadDryRun"), "true", StringComparison.OrdinalIgnoreCase);
+                    options = new AutoUploadOptions {
+                        opt_in = optIn,
+                        owner_confirm_token = confirmToken,
+                        visibility = visibility,
+                        allow_public_override = allowPublicOverride,
+                        dry_run = dryRun,
+                    };
+                }
 
                 var root = Directory.GetParent(Application.dataPath).FullName;
                 var lockPath = Path.Combine(root, "Library/KaihenFactory/writer.lock");
                 var writerLockHeld = File.Exists(lockPath);
                 var uploadInProgress = IsCauUploadInProgress();
-
-                options = new AutoUploadOptions {
-                    opt_in = optIn,
-                    owner_confirm_token = confirmToken,
-                    visibility = visibility,
-                    allow_public_override = allowPublicOverride,
-                    dry_run = dryRun,
-                };
 
                 // Fast-fail opt-in and lock checks before loading assets.
                 KaihenAutoUploadGuard.ValidateOptIn(options.opt_in, options.owner_confirm_token);
