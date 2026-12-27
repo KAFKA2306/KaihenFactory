@@ -10327,11 +10327,42 @@ impl App {
                     && r["avatar_product_key"].as_str() == avatar_key
             })
         };
+        let request_for = |sel_id: &str| -> Option<&Value> {
+            self.catalog.requests.iter().find(|r| r["selection_id"].as_str() == Some(sel_id))
+        };
+        // A blocking failure on a try that includes an item now outside the shipping scope
+        // (対象外 prop) cannot be cleared by retrying, so it must not stay as the active card (#41).
+        let unresolvable = |row: &Value| -> bool {
+            if !is_blocking_action_required_upload(row) {
+                return false;
+            }
+            let Some(req) = row["selection_id"].as_str().and_then(request_for) else {
+                return false;
+            };
+            req["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    let key = item["product_key"].as_str().unwrap_or("");
+                    self.catalog
+                        .products
+                        .iter()
+                        .any(|p| p.product_key == key && p.is_non_humanoid_prop_item())
+                })
+            })
+        };
+        // Upload rows carry no saved_at_ns; the request row is the attempt's timestamp.
+        let saved_at_ns = |row: &Value| -> i64 {
+            row["selection_id"]
+                .as_str()
+                .and_then(request_for)
+                .and_then(|r| r["saved_at_ns"].as_i64())
+                .unwrap_or(0)
+        };
         let mut candidates: Vec<&Value> = gallery
             .action_required
             .iter()
             .chain(gallery.rendered.iter())
             .copied()
+            .filter(|row| !unresolvable(row))
             .collect();
         if candidates.is_empty() {
             candidates = gallery
@@ -10354,7 +10385,7 @@ impl App {
                     1u8
                 },
                 rank(row),
-                std::cmp::Reverse(row["saved_at_ns"].as_i64().unwrap_or(0)),
+                std::cmp::Reverse(saved_at_ns(row)),
             )
         });
         candidates.into_iter().next().cloned()
@@ -25311,5 +25342,52 @@ KaihenFactory 0.1.0 | task: check-setup
         let reselect = ux_find_clickable(&update, "別の服を選ぶ");
         let _ = ux_accesskit_action(&mut app, egui::accesskit::Action::Click, reselect, None);
         assert!(app.trial_failure.is_none(), "reselecting another outfit must clear trial_failure");
+    }
+
+    #[test]
+    fn issue41_stale_outside_scope_failure_does_not_hide_newer_success() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.ready = true;
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let mut prop = ux_batch_prefab_product(
+            "local:prop", "Prop", "clothing", "2001", &"2".repeat(32),
+            "prop/pkg.unitypackage", &"b".repeat(64), 0,
+        );
+        // Skinned, uninspected-humanoid prop attached to a non-humanoid path: 対象外.
+        let pf = &mut prop.packages[0].prefabs[0];
+        pf.inspected = true;
+        pf.has_skinned_mesh = true;
+        pf.is_humanoid = false;
+        pf.attachable_paths = vec!["Prop/Root".to_owned()];
+        let ok = ux_batch_prefab_product(
+            "local:ok", "Ok", "clothing", "2003", &"3".repeat(32),
+            "ok/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        app.catalog.products = vec![avatar, prop, ok];
+        app.avatar = Some("local:av".to_owned());
+        app.catalog.requests = vec![
+            json!({"selection_id": "sel-bad", "avatar_product_key": "local:av", "saved_at_ns": 100,
+                   "items": [{"product_key": "local:prop"}]}),
+            json!({"selection_id": "sel-ok", "avatar_product_key": "local:av", "saved_at_ns": 200,
+                   "items": [{"product_key": "local:ok"}]}),
+        ];
+        app.catalog.uploads = vec![
+            json!({"selection_id": "sel-bad", "platform": "windows", "state": "stopped",
+                   "stop_reason": "Unsupported humanoid outfit hierarchy"}),
+            json!({"selection_id": "sel-ok", "platform": "windows", "state": "cau_registered"}),
+        ];
+        let active = app.main_active_upload_row().expect("newer success must be the active row");
+        assert_eq!(active["selection_id"].as_str(), Some("sel-ok"), "{active}");
+
+        // Both stopped and both resolvable: equal rank, so the newer request wins.
+        app.catalog.products[1].packages[0].prefabs[0].is_humanoid = true;
+        app.catalog.uploads[1] = json!({"selection_id": "sel-ok", "platform": "windows", "state": "stopped"});
+        let active = app.main_active_upload_row().expect("row");
+        assert_eq!(active["selection_id"].as_str(), Some("sel-ok"), "equal rank must order by request saved_at_ns: {active}");
     }
 }
