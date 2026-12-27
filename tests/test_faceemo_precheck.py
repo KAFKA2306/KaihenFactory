@@ -1251,7 +1251,15 @@ class FaceEmoPrecheckIntegrationContractTests(unittest.TestCase):
         # Existing user Face Emo setups must never receive auto-registration or
         # generated-artifact rewrites.
         self.assertNotIn("menu.AddMode", preserve_block)
-        self.assertNotIn("menuRepository.Save", preserve_block)
+        # Issue #64: the only write allowed on the preserved path is paging the
+        # KaihenFactory copy of the setup (never the user's source assets). It must
+        # live in PageFaceEmoPreservedExpressionMenu, and that helper must not add modes.
+        page_start = batch.index("static int PageFaceEmoPreservedExpressionMenu(")
+        page_end = batch.index("\n        }\n", page_start)
+        page_helper = batch[page_start:page_end]
+        self.assertIn(page_helper, preserve_block)
+        self.assertNotIn("menuRepository.Save", preserve_block.replace(page_helper, ""))
+        self.assertNotIn("menu.AddMode", page_helper)
         self.assertNotIn("EnsureFaceEmoGeneratedNeutralMenu", preserve_block)
         self.assertNotIn("EnsureFaceEmoGeneratedFxParameters", preserve_block)
         generate_idx = auto_block.index("installer.Container.Resolve<IFxGenerator>().Generate(menu, new HashSet<string>())")
