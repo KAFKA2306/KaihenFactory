@@ -10357,12 +10357,53 @@ impl App {
                 .and_then(|r| r["saved_at_ns"].as_i64())
                 .unwrap_or(0)
         };
+        let item_keys = |sel_id: &str| -> Option<Vec<String>> {
+            let req = request_for(sel_id)?;
+            let mut keys: Vec<String> = req["items"]
+                .as_array()?
+                .iter()
+                .filter_map(|item| item["product_key"].as_str().map(str::to_owned))
+                .collect();
+            keys.sort();
+            Some(keys)
+        };
+        // Retrying the same outfit and getting a success is the resolution of its older blocking
+        // failure, so that failure must not stay as the active card (#41).
+        let superseded = |row: &Value| -> bool {
+            if !is_blocking_action_required_upload(row) {
+                return false;
+            }
+            let Some(sel_id) = row["selection_id"].as_str() else {
+                return false;
+            };
+            let Some(req) = request_for(sel_id) else {
+                return false;
+            };
+            let Some(keys) = item_keys(sel_id) else {
+                return false;
+            };
+            let avatar = req["avatar_product_key"].as_str();
+            let saved = saved_at_ns(row);
+            self.catalog.uploads.iter().any(|other| {
+                matches!(
+                    other["state"].as_str(),
+                    Some("cau_registered" | "upload_confirmed_cau" | "upload_confirmed_manual")
+                ) && other["selection_id"].as_str().is_some_and(|other_id| {
+                    other_id != sel_id
+                        && request_for(other_id).is_some_and(|other_req| {
+                            other_req["avatar_product_key"].as_str() == avatar
+                                && other_req["saved_at_ns"].as_i64().unwrap_or(0) > saved
+                        })
+                        && item_keys(other_id).as_deref() == Some(keys.as_slice())
+                })
+            })
+        };
         let mut candidates: Vec<&Value> = gallery
             .action_required
             .iter()
             .chain(gallery.rendered.iter())
             .copied()
-            .filter(|row| !unresolvable(row))
+            .filter(|row| !unresolvable(row) && !superseded(row))
             .collect();
         if candidates.is_empty() {
             candidates = gallery
@@ -25389,5 +25430,48 @@ KaihenFactory 0.1.0 | task: check-setup
         app.catalog.uploads[1] = json!({"selection_id": "sel-ok", "platform": "windows", "state": "stopped"});
         let active = app.main_active_upload_row().expect("row");
         assert_eq!(active["selection_id"].as_str(), Some("sel-ok"), "equal rank must order by request saved_at_ns: {active}");
+    }
+
+    #[test]
+    fn issue41_older_failure_of_same_outfit_is_superseded_by_later_success() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(root.path().to_path_buf(), ctx);
+        app.ready = true;
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let outfit = ux_batch_prefab_product(
+            "local:ok", "Ok", "clothing", "2003", &"3".repeat(32),
+            "ok/pkg.unitypackage", &"c".repeat(64), 0,
+        );
+        let other = ux_batch_prefab_product(
+            "local:other", "Other", "clothing", "2004", &"4".repeat(32),
+            "other/pkg.unitypackage", &"d".repeat(64), 0,
+        );
+        app.catalog.products = vec![avatar, outfit, other];
+        app.avatar = Some("local:av".to_owned());
+        app.catalog.requests = vec![
+            json!({"selection_id": "sel-fail", "avatar_product_key": "local:av", "saved_at_ns": 100,
+                   "items": [{"product_key": "local:ok"}]}),
+            json!({"selection_id": "sel-win", "avatar_product_key": "local:av", "saved_at_ns": 200,
+                   "items": [{"product_key": "local:ok"}]}),
+            json!({"selection_id": "sel-other", "avatar_product_key": "local:av", "saved_at_ns": 50,
+                   "items": [{"product_key": "local:other"}]}),
+        ];
+        app.catalog.uploads = vec![
+            json!({"selection_id": "sel-fail", "platform": "windows", "state": "stopped",
+                   "stop_reason": "FaceEmoPrecheckFailedError"}),
+            json!({"selection_id": "sel-win", "platform": "windows", "state": "cau_registered"}),
+        ];
+        let active = app.main_active_upload_row().expect("row");
+        assert_eq!(active["selection_id"].as_str(), Some("sel-win"), "same-outfit retry success supersedes its old failure: {active}");
+
+        // A failure on a different outfit is not superseded by a success on another outfit.
+        app.catalog.uploads.push(json!({"selection_id": "sel-other", "platform": "windows", "state": "stopped",
+            "stop_reason": "FaceEmoPrecheckFailedError"}));
+        let active = app.main_active_upload_row().expect("row");
+        assert_eq!(active["selection_id"].as_str(), Some("sel-other"), "unrelated resolvable failure must stay visible: {active}");
     }
 }
