@@ -52,10 +52,13 @@
 | Rust テスト・ビルド | `cargo test --locked --release` / `cargo build --locked --release` | Step D ローカル実行: **130 passed, 0 failed**。CI `Verify KaihenFactory` でも同じコマンドを実行し、最新結果は CI ログを正本とする |
 | Python テスト | CI 同等依存（`pytest==9.2.0`、`dbt-core==1.11.17`、`dbt-duckdb==1.11.1`、`duckdb==2.0.1`、`semver==3.0.4`）で `pytest -q` | Step D ローカル実行: **184 passed, 1 skipped, 44 subtests passed**。docs 回帰テスト [tests/test_ux_docs.py](../tests/test_ux_docs.py) を含む。CI でも再実行 |
 | dbt コンパイル済み SQL | `compile_dbt.py` 実行後に `git diff --exit-code -- dbt/compiled/pipeline.json` | CI で差分 0 を検査。Step D は dbt SQL を変更していない |
-| リリース候補 | CI が `candidate-<run_id>-1` リリースを作成し、`KaihenFactory-Setup.exe`・ポータブル ZIP・`SHA256SUMS.txt`・SBOM 等を添付 | 公開前に候補アセットと `SHA256SUMS.txt` の SHA-256 を照合する |
+| ビルド候補 | `Verify KaihenFactory` が候補 artifact と `candidate-manifest.json` を生成。commit SHA・workflow run・各配布物 SHA-256 を記録 | **候補 artifact のみ**。Release 公開は行わない |
+| 同一候補の出荷判定 | `Publish evidence-verified candidate` が選択 run の manifest と Rust test/build・Python test・ローカル GUI・別 PC GUI の全証拠を照合 | `scripts/verify_candidate_evidence.py` が必須検査の失敗・未取得・候補不一致を拒否。通過時だけ Release を作成 |
 | 実外部環境 | 実 BOOTH 購入/ダウンロード、実アセットでの Unity Batchmode 実行、実 Unity ライセンス認証、実 VRChat ログイン/Upload/着用 | **未実施（外部ゲート）**。隔離 fixture の成功を実環境の成功として扱わない |
 
 ---
+
+候補証拠 JSON は `kaihenfactory-candidate-evidence/v1` とし、manifest と同じ `candidate_id`、完全な `commit_sha`、`workflow_run_id`、`artifact_sha256` を含めます。`checks` は `rust_test`、`rust_build`、`python_tests`、`gui_local`、`gui_external` がすべて `passed` の場合に限り通過します。別 PC 実測は候補 artifact を取得してから実行し、その実行証跡を同じ manifest identity に紐づけて workflow_dispatch に渡す必要があります。Item #574 の実 GUI 実測自体はこの変更では実行していません。
 
 ## 4. オーナー実施待ちの外部実機・法務ゲート（販売開始前の残作業）
 

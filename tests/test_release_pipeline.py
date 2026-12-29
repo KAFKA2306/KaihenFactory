@@ -245,8 +245,8 @@ class ReleasePackagerAndWorkflowTests(unittest.TestCase):
 
     def test_single_github_workflow_covers_release_gates(self):
         workflows = list((ROOT / ".github" / "workflows").glob("*.y*ml"))
-        self.assertEqual(len(workflows), 1, f"Expected single workflow, found: {workflows}")
-        wf_text = workflows[0].read_text(encoding="utf-8")
+        self.assertEqual(len(workflows), 2, f"Expected verify and evidence-gated publish workflows, found: {workflows}")
+        wf_text = (ROOT / ".github" / "workflows" / "verify.yml").read_text(encoding="utf-8")
         for expected in (
             "pytest",
             "compile_dbt.py",
@@ -258,3 +258,8 @@ class ReleasePackagerAndWorkflowTests(unittest.TestCase):
             "actions/upload-artifact",
         ):
             self.assertIn(expected, wf_text)
+        publish_text = (ROOT / ".github" / "workflows" / "publish-candidate.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch", publish_text)
+        self.assertIn("verify_candidate_evidence.py", publish_text)
+        self.assertIn("candidate-manifest.json", publish_text)
+        self.assertNotIn("release edit", publish_text)
