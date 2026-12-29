@@ -986,11 +986,16 @@ pub fn sync_prefab_inspections(
                     b_assets.len(),
                     b_pkgs.len()
                 );
+                let batch_started = std::time::Instant::now();
                 let batch_res: Result<(), String> = (|| {
+                    println!("KAIHEN_PROGRESS: 検査用プロジェクトを作成中 ({}/{total})", b_idx + 1);
                     let project = InspectProject::create(unity)?;
                     let clone = project.path();
                     let clone_data = safe_rel(clone, "Library/KaihenFactory")?;
+                    let stage_started = std::time::Instant::now();
+                    println!("KAIHEN_PROGRESS: 検査対象アセットを準備中 ({}/{total})", b_idx + 1);
                     let staged_paths = stage_inspect_closures(booth, clone, &b_pkgs, &clone_data)?;
+                    println!("InspectProject: staged inspection assets elapsed_ms={}", stage_started.elapsed().as_millis());
                     let inspect_req_path = safe_rel(&clone_data, "inspect-request.json")?;
                     let inspect_res_path = safe_rel(&clone_data, "inspect-result.json")?;
                     let mut send_targets = Vec::new();
@@ -1073,6 +1078,7 @@ pub fn sync_prefab_inspections(
                             .any(|t| t["need_preview"].as_bool() == Some(true));
                         save_json(&inspect_req_path, &json!({ "targets": send_targets }))?;
                         let inspect_log = safe_rel(&inspect_logs, &format!("unity-inspect-{}.log", b_idx + 1))?;
+                        println!("KAIHEN_PROGRESS: UnityでPrefab構造・サムネイルを解析中 ({}/{total})", b_idx + 1);
                         let mut cmd = Command::new(&exe);
                         cmd.arg("-batchmode");
                         if !need_gpu {
@@ -1086,9 +1092,11 @@ pub fn sync_prefab_inspections(
                             .arg("-logFile")
                             .arg(&inspect_log)
                             .stdin(Stdio::null());
+                        let unity_started = std::time::Instant::now();
                         let status = cmd
                             .status()
                             .map_err(|e| format!("Failed to run Unity inspect: {e}"))?;
+                        eprintln!("InspectProject: unity batch elapsed_ms={} success={}", unity_started.elapsed().as_millis(), status.success());
                         if status.success() && inspect_res_path.is_file() {
                             let res_obj = read_json(&inspect_res_path)?;
                             if let Some(items) = res_obj.get("items").and_then(Value::as_array) {
@@ -1134,6 +1142,7 @@ pub fn sync_prefab_inspections(
                     all_batches_ok = false;
                     eprintln!("Prefab詳細検査バッチ {}/{total} エラー: {e}", b_idx + 1);
                 }
+                eprintln!("InspectProject: batch total elapsed_ms={}", batch_started.elapsed().as_millis());
             }
             let final_ver = if all_batches_ok || cached_version == 0 {
                 INSPECTOR_VERSION
