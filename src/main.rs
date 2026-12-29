@@ -23387,6 +23387,59 @@ KaihenFactory 0.1.0 | task: check-setup
     }
 
     #[test]
+    fn catalog_render_6k_runs_main_outfit_rows_and_cache() {
+        use std::time::Instant;
+        let root = tempfile::tempdir().unwrap();
+        let mut app = step_b_main_app(root.path(), egui::Context::default());
+        let avatar = sample_product("local:avatar", "Avatar", "avatar", Some("1001"), vec![]);
+        let owner = sample_product("local:item-0", "Owned dress", "clothing", Some("20000"), vec!["1001"]);
+        app.catalog.products = vec![avatar, owner];
+        app.avatar = Some("local:avatar".into());
+        app.catalog.compatibility_dictionary = (0..6058)
+            .map(|index| {
+                let id = (20000 + index).to_string();
+                step_b_dict_row("1001", &id, &format!("Dress {index}"), "ready_free", "direct", true, None, None, &format!("https://booth.pm/ja/items/{id}"))
+            })
+            .collect();
+        let started = Instant::now();
+        let first = app.main_outfit_rows();
+        let build_us = started.elapsed().as_micros();
+        let started = Instant::now();
+        let cached = app.main_outfit_rows();
+        let cache_us = started.elapsed().as_micros();
+        assert_eq!(first.len(), 6058);
+        assert!(std::sync::Arc::ptr_eq(&first, &cached), "second production call must return cached rows");
+        assert_eq!(first[0].owner_product_key.as_deref(), Some("local:item-0"));
+        println!("UNIT_METRIC unit=catalog_render_6k rows={} build_us={} cache_us={}", first.len(), build_us, cache_us);
+    }
+
+    #[test]
+    fn seeded_tryon_state_sequence_uses_real_app_tray_gates() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = ux_item210_app(root.path(), egui::Context::default());
+        let mut state = 0x658_u64;
+        for step in 0..128_u32 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let sid = format!("{:08x}-1111-4111-8111-{:012x}", step + 1, step + 1);
+            let mut proposal = ux_batch_proposal_payload(&sid, "confirmed", true, true, false, false, "native");
+            proposal["proposal_key"] = json!(format!("seed:{}", state >> 32));
+            let before = app.tryon_tray.len();
+            if state & 7 == 0 {
+                proposal["selection_id"] = Value::Null;
+                assert!(app.add_to_tryon_tray(&proposal, false).is_err(), "missing ID must be rejected at step {step}");
+                assert_eq!(app.tryon_tray.len(), before, "rejected input must not mutate tray at step {step}");
+            } else {
+                app.add_to_tryon_tray(&proposal, false).expect("valid production proposal accepted");
+                assert_eq!(app.tryon_tray.len(), before + 1);
+            }
+            let mut ids: Vec<_> = app.tryon_tray.iter().map(|entry| entry.proposal["selection_id"].as_str().unwrap()).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), app.tryon_tray.len(), "tray IDs unique at step {step}, seed=0x658");
+        }
+    }
+
+    #[test]
     fn step_b_main_first_run_has_single_primary_cta_and_no_developer_chrome() {
         let root = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();

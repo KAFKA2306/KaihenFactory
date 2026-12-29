@@ -2644,6 +2644,45 @@ mod inspect_project_tests {
 }
 
 #[cfg(test)]
+mod list_prefabs_unit_tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use std::time::Instant;
+
+    #[test]
+    fn list_prefabs_scans_real_unitypackage_tar_fixture() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("fixture.unitypackage");
+        let file = File::create(&package).unwrap();
+        let encoder = GzEncoder::new(file, Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        let guid = "a1234567890123456789012345678901";
+        let meta = format!("fileFormatVersion: 2\nguid: {guid}\n");
+        for (suffix, bytes) in [
+            ("pathname", b"Assets/Fixture.prefab".as_slice()),
+            ("asset.meta", meta.as_bytes()),
+            ("asset", b"%YAML 1.1\n--- !u!137 &13700000\nMeshRenderer:\n  m_Materials: []\n".as_slice()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("{guid}/{suffix}"), bytes).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        let started = Instant::now();
+        let (prefabs, assets) = list_prefabs(&package, None).expect("valid package fixture");
+        let elapsed_us = started.elapsed().as_micros();
+        assert_eq!(prefabs.len(), 1);
+        assert_eq!(prefabs[0]["guid"], guid);
+        assert_eq!(prefabs[0]["path"], "Assets/Fixture.prefab");
+        assert!(prefabs[0]["has_mesh_hint"].as_bool().unwrap_or(false));
+        assert_eq!(assets.len(), 1);
+        println!("UNIT_METRIC unit=inspect_staging_plan prefabs={} assets={} elapsed_us={elapsed_us}", prefabs.len(), assets.len());
+    }
+}
+
+#[cfg(test)]
 mod orphan_meta_blocker_tests {
     use super::*;
     use std::fs;

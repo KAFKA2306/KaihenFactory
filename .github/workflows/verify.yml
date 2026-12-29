@@ -75,6 +75,14 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify production operation units and emit JSON timings
+        shell: pwsh
+        env:
+          KAIHEN_VERIFY_RELEASE: '1'
+        run: |
+          python scripts/verify_units.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Sign and verify executable when configured
         shell: pwsh
         env:
