@@ -2364,9 +2364,9 @@ DefaultImporter:\n  externalObjects: {{}}\n  userData: \n\
 }
 
 const INSPECT_ROOT_REL: &str = "Assets/__KaihenInspect__";
-/// Directories of the shared project that an inspection clone needs. `Library`
-/// is reused so Unity does not reimport every package for each batch.
-const INSPECT_CLONE_DIRS: [&str; 4] = ["Assets", "Packages", "ProjectSettings", "Library"];
+/// Project inputs needed by inspection. Unity's disposable Library cache is not
+/// copied: it can be recreated and is expensive to duplicate for every batch.
+const INSPECT_CLONE_DIRS: [&str; 3] = ["Assets", "Packages", "ProjectSettings"];
 
 fn inspect_clone_skips(relative: &str) -> bool {
     matches!(
@@ -2416,6 +2416,7 @@ pub struct InspectProject {
 
 impl InspectProject {
     pub fn create(unity: &Path) -> Result<Self, String> {
+        let started = std::time::Instant::now();
         let parent = unity
             .parent()
             .ok_or_else(|| "Unity projectの親フォルダがありません".to_owned())?;
@@ -2426,17 +2427,19 @@ impl InspectProject {
             "InspectProject: clone start ({})",
             project.path.file_name().and_then(|s| s.to_str()).unwrap_or("kfi")
         );
+        eprintln!("KAIHEN_PROGRESS: inspection project: copying Assets / Packages / ProjectSettings");
         for name in INSPECT_CLONE_DIRS {
             let source = unity.join(name);
             if source.is_dir() {
+                let stage_started = std::time::Instant::now();
                 eprintln!("InspectProject: copying {name}");
                 copy_inspect_tree(&source, &project.path.join(name), name)?;
-                eprintln!("InspectProject: copied {name}");
+                eprintln!("InspectProject: copied {name} elapsed_ms={}", stage_started.elapsed().as_millis());
             }
         }
         fs::create_dir_all(project.path.join("Assets")).map_err(|e| e.to_string())?;
         fs::create_dir_all(project.path.join("Library/KaihenFactory")).map_err(|e| e.to_string())?;
-        eprintln!("InspectProject: clone ready");
+        eprintln!("InspectProject: clone ready elapsed_ms={} library=empty", started.elapsed().as_millis());
         Ok(project)
     }
 
@@ -2606,6 +2609,29 @@ mod inspect_project_tests {
     use super::*;
 
     #[test]
+    fn inspection_clone_omits_library_and_rejects_source_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let unity = temp.path().join("unity");
+        fs::create_dir_all(unity.join("Assets")).unwrap();
+        fs::write(unity.join("Assets/input.prefab"), "prefab").unwrap();
+        fs::create_dir_all(unity.join("Library")).unwrap();
+        fs::write(unity.join("Library/large.cache"), vec![7u8; 1024 * 1024]).unwrap();
+        let project = InspectProject::create(&unity).unwrap();
+        assert!(project.path().join("Assets/input.prefab").is_file());
+        assert!(project.path().join("Library/KaihenFactory").is_dir());
+        assert!(!project.path().join("Library/large.cache").exists());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::symlink_file;
+            if symlink_file(unity.join("Assets/input.prefab"), unity.join("Assets/linked.prefab")).is_ok() {
+                let result = InspectProject::create(&unity);
+                assert!(matches!(result, Err(ref error) if error.contains("繝ｪ繝ｳ繧ｯ")));
+            }
+        }
+    }
+
+    #[test]
     fn clone_excludes_shared_leftovers_and_removes_only_itself() {
         let temp = tempfile::tempdir().unwrap();
         let unity = temp.path().join("default");
@@ -2625,9 +2651,10 @@ mod inspect_project_tests {
         }
         let project = InspectProject::create(&unity).unwrap();
         let clone = project.path().to_path_buf();
-        for rel in ["Assets/Kept.prefab", "Packages/manifest.json", "Library/ArtifactDB"] {
+        for rel in ["Assets/Kept.prefab", "Packages/manifest.json"] {
             assert!(clone.join(rel).is_file(), "{rel}");
         }
+        assert!(!clone.join("Library/ArtifactDB").exists());
         for rel in [
             "Assets/__KaihenInspect__",
             "Assets/__KaihenInspect__.meta",

@@ -18,9 +18,9 @@ REGISTRY = {
     "catalog_render_6k": ["catalog_render_6k_runs_main_outfit_rows_and_cache"],
     "tryon_state_machine": ["seeded_tryon_state_sequence_uses_real_app_tray_gates", "item210_tryon_tray_batches_three_proposals_and_isolates_failure_with_single_retry", "item423_numeric_id_and_owned_unavailable_and_trial_failure_clear"],
     "stale_result_guard": ["seeded_review_selection_sequences_use_production_resolver", "open_review_selection_is_explicit_fail_closed_and_preserves_existing_files"],
-    "inspect_staging_plan": ["list_prefabs_scans_real_unitypackage_tar_fixture"],
+    "inspect_staging_plan": ["list_prefabs_scans_real_unitypackage_tar_fixture", "inspection_clone_omits_library_and_rejects_source_links", "clone_excludes_shared_leftovers_and_removes_only_itself"],
 }
-ITEM_COUNTS = {"catalog_render_6k": 6058, "tryon_state_machine": 128, "stale_result_guard": 256, "inspect_staging_plan": 1}
+ITEM_COUNTS = {"catalog_render_6k": 6058, "tryon_state_machine": 128, "stale_result_guard": 256, "inspect_staging_plan": 3}
 MAX_ELAPSED_MS = 180_000
 CARGO_PROFILE = ["--release"] if os.environ.get("KAIHEN_VERIFY_RELEASE") == "1" else []
 
