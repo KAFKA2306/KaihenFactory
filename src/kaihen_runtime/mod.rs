@@ -4,7 +4,6 @@ pub mod compatibility_dictionary;
 pub mod fs_guard;
 pub mod naming;
 pub mod public_sources;
-pub mod quality_harness;
 pub mod setup;
 pub mod unity_lock;
 pub mod unitypackage;
@@ -1329,6 +1328,38 @@ mod tests {
         assert_eq!(fs::read(&manifest_path).unwrap(), b"sentinel-manifest");
         assert_eq!(fs::read(&prefab_path).unwrap(), b"old-prefab-bytes");
         assert_eq!(fs::read(&setting_path).unwrap(), b"old-setting-bytes");
+    }
+
+    #[test]
+    fn seeded_review_selection_sequences_use_production_resolver() {
+        let valid_id = "55555555-5555-4555-8555-555555555555".to_owned();
+        let row = |state: &str| json!({
+            "selection_id": valid_id,
+            "state": state,
+            "platform": "windows",
+            "avatar_name": "Fixture Avatar",
+            "visibility": "private",
+            "upload_setting_id": format!("Assets/Uploader/KaihenFactory/{valid_id}.asset"),
+            "output_prefab_guid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        let ready = json!({"uploads":[row("cau_registered")]});
+        let stale = json!({"uploads":[row("dismissed")]});
+        let mut seed = 0x658_u64;
+        for step in 0..256_u32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let selection = match seed % 4 {
+                0 => vec![valid_id.clone()],
+                1 => vec![format!("{:08x}-0000-4000-8000-{step:012x}", step + 1)],
+                2 => vec!["malformed-selection".to_owned()],
+                _ => Vec::new(),
+            };
+            if selection.as_slice() == [valid_id.clone()] {
+                assert!(setup::resolve_review_selection(&ready, &selection).is_ok(), "ready selection rejected at step {step}");
+                assert!(setup::resolve_review_selection(&stale, &selection).is_err(), "dismissed selection passed at step {step}");
+            } else {
+                assert!(setup::resolve_review_selection(&ready, &selection).is_err(), "invalid/stale selection passed at step {step}");
+            }
+        }
     }
 }
 

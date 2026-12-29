@@ -1,9 +1,11 @@
 # 動作単位の品質証明
 
-`src/kaihen_runtime/quality_harness.rs` は検証対象の動作単位レジストリです。各単位は前提、事後条件、不変条件、正例、負例、時間上限を持ちます。レジストリの重複 ID や契約フィールド欠落はテスト失敗となります。
+`scripts/verify_units.py` は本番経路を実行する既存 Rust テストと、`scripts/verify_candidate_evidence.py` の実 CLI を呼び出し、終了コードと経過時間を `unit-proof-report.json` に出します。JSON はローカル生成物で Git 管理対象外です。単位とテストの対応はスクリプト内の `REGISTRY` が正本で、失敗や期待外の終了コードは fail-closed で停止します。
 
-`cargo test` は決定的 LCG でシードごとに 512 操作を生成し、試着状態の不変条件を全ステップで検査します。失敗時はシード、ステップ、操作列、状態を panic に出力します。ガード解除した旧結果適用を別の負例で実行し、旧成功が現在世代を後退させる変異を検知します。対象外小物は実行不可になり、証跡欠落は合格になりません。
+- `catalog_render_6k`: 実 `App::main_outfit_rows` を公開互換辞書 6,058 行とローカル商品で構築し、2回目が同一 `Arc` キャッシュを返すことを検査。テスト出力には初回と cache hit の内部所要時間を記録します。
+- `tryon_state_machine`: 固定 seed `0x658` の128件の正例/欠損ID操作を実 `App::add_to_tryon_tray` に渡して拒否・一意性を検査し、GUI の実アクセシビリティ経路でバッチ開始・失敗隔離・再試着、および再選択時の失敗解除も検査します。
+- `stale_result_guard`: 固定 seed `0x658` から256件の有効・欠落・不正・dismissed ID を生成して実 `setup::resolve_review_selection` を呼び、さらに実 `setup::open_review` に空・欠落・古い選択を渡して `stale_selection` 停止と既存 manifest / assets 保持を検査します。
+- `inspect_staging_plan`: 合成 `.unitypackage` tar.gz fixture を実 `unitypackage::list_prefabs` で解析し、Prefab GUID/path/mesh hint と asset closure を検査します。
+- `candidate_evidence_gate`: 実 Python CLI を正例、evidence 欠落、artifact SHA 不一致で起動し、終了コード 0 / 1 / 1 を検証・計測します。
 
-計測は `cargo run --bin verify_units -- [report-path]` で実行し、各レジストリ ID、経過 ms、件数、しきい値判定を JSON 出力します。カタログ規模は 6,058 行です。これらは合成入力によるマイクロ計測であり、実アプリの描画・DB・証跡コードを直接ベンチマークするものではありません。単位ごとの実コード結合が済むまでは、その単位を製品動作の証明済みと解釈しないでください。
-
-全ての変更面を検証する入口は `cargo test` と既存 Python pytest 群です。CI の既存 verify workflow にこの Rust テストが含まれるため、新しい検証専用 workflow は追加していません。
+CI の `verify.yml` は通常の Rust / pytest 検証後に同じスクリプトを実行します。各単位の subprocess 合計には180秒の fail-closed 上限があります。計測値には Cargo 起動・テスト fixture 初期化も含まれるため、内部 `UNIT_METRIC` はカタログ行構築/cache hit と Prefab解析の直接処理時間の補助観測値として分けて扱います。
