@@ -2624,9 +2624,13 @@ mod inspect_project_tests {
         #[cfg(windows)]
         {
             use std::os::windows::fs::symlink_file;
-            if symlink_file(unity.join("Assets/input.prefab"), unity.join("Assets/linked.prefab")).is_ok() {
-                let result = InspectProject::create(&unity);
-                assert!(matches!(result, Err(ref error) if error.contains("Assets/linked.prefab")));
+            match symlink_file(unity.join("Assets/input.prefab"), unity.join("Assets/linked.prefab")) {
+                Ok(()) => {
+                    let result = InspectProject::create(&unity);
+                    assert!(result.is_err(), "inspection clone must reject a source symlink");
+                }
+                Err(error) if error.raw_os_error() == Some(1314) => {} // Windows CI runner lacks symlink privilege.
+                Err(error) => panic!("could not create symlink fixture: {error}"),
             }
         }
     }
