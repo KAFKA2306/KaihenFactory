@@ -4,6 +4,7 @@ pub mod compatibility_dictionary;
 pub mod fs_guard;
 pub mod naming;
 pub mod public_sources;
+pub mod quality_harness;
 pub mod setup;
 pub mod unity_lock;
 pub mod unitypackage;
