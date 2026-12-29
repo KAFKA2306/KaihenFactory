@@ -1402,6 +1402,19 @@ namespace KaihenFactory {
                        string.Equals(t.name, "FaceEmoPrefab", StringComparison.Ordinal));
         }
 
+        // Face Emo must not create expression infrastructure for a body without
+        // a head/face mesh. Requiring both a humanoid head bone and a skinned
+        // mesh with blend shapes avoids treating props or headless bases as faces.
+        static bool HasAvatarFace(GameObject root) {
+            if (root == null) return false;
+            var animator = root.GetComponentInChildren<Animator>(true);
+            if (animator == null || !animator.isHuman) return false;
+            var head = animator.GetBoneTransform(HumanBodyBones.Head);
+            if (head == null) return false;
+            return head.GetComponentsInChildren<SkinnedMeshRenderer>(true).Any(renderer =>
+                renderer != null && renderer.sharedMesh != null && renderer.sharedMesh.blendShapeCount > 0);
+        }
+
         static void WaitForUniqueFaceEmoGeneratedSlot() {
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (true) {
@@ -2073,6 +2086,10 @@ namespace KaihenFactory {
         // FaceEmo is part of the core contract. Install its launcher, menu repository,
         // and generated MA menu/FX on every avatar with no existing FaceEmo setup.
         static FaceEmoSetupResult EnsureFaceEmoSetup(GameObject root, string selectionId, List<string> createdAssets) {
+            if (!HasAvatarFace(root)) {
+                Debug.Log("KaihenFactory: FaceEmo initialization skipped because the avatar has no humanoid head face mesh.");
+                return null;
+            }
             if (HasExistingFaceEmoSetup(root)) {
                 Debug.Log("KaihenFactory: Existing FaceEmo setup preserved; automatic FaceEmo initialization skipped.");
                 return PreserveExistingFaceEmoSetup(root, selectionId, createdAssets);
