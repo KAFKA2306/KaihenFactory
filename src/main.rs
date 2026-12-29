@@ -6040,7 +6040,7 @@ struct App {
     items: Vec<String>,
     preview_outfit_key: Option<String>,
     trial_failure: Option<String>,
-    main_outfit_rows_cache: std::cell::RefCell<Option<(u64, Vec<MainOutfitRow>)>>,
+    main_outfit_rows_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MainOutfitRow>>)>>,
     main_tier_picked: bool,
     main_show_avatar_picker: bool,
     name: String,
@@ -9667,12 +9667,12 @@ impl App {
         "前回のコーデ".to_owned()
     }
 
-    fn main_outfit_rows(&self) -> Vec<MainOutfitRow> {
+    fn main_outfit_rows(&self) -> std::sync::Arc<Vec<MainOutfitRow>> {
         let Some(avatar_key) = self.avatar.as_deref() else {
-            return Vec::new();
+            return std::sync::Arc::new(Vec::new());
         };
         let Some(avatar) = self.catalog.products.iter().find(|p| p.product_key == avatar_key) else {
-            return Vec::new();
+            return std::sync::Arc::new(Vec::new());
         };
         let Some(avatar_id) = avatar
             .product_id
@@ -9680,7 +9680,7 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return Vec::new();
+            return std::sync::Arc::new(Vec::new());
         };
         let fail_closed = self.catalog.compatibility_dictionary_fail_closed.is_some();
         let cache_hash = {
@@ -9727,7 +9727,7 @@ impl App {
         };
         if let Some((cached_hash, cached)) = self.main_outfit_rows_cache.borrow().as_ref() {
             if *cached_hash == cache_hash {
-                return cached.clone();
+                return std::sync::Arc::clone(cached);
             }
         }
         let mut rows = Vec::new();
@@ -9907,7 +9907,8 @@ impl App {
                 });
             }
         }
-        *self.main_outfit_rows_cache.borrow_mut() = Some((cache_hash, rows.clone()));
+        let rows = std::sync::Arc::new(rows);
+        *self.main_outfit_rows_cache.borrow_mut() = Some((cache_hash, std::sync::Arc::clone(&rows)));
         rows
     }
 
@@ -10127,7 +10128,7 @@ impl App {
             .avatar
             .clone()
             .ok_or_else(|| "先に素体を選んでください。".to_owned())?;
-        let allowed = self.main_outfit_rows().into_iter().any(|row| {
+        let allowed = self.main_outfit_rows().iter().any(|row| {
             row.owner_product_key.as_deref() == Some(item_key)
                 && row.tier.is_some()
                 && row.owner_unavailable_reason.is_none()
@@ -10523,11 +10524,11 @@ impl App {
         {
             return;
         }
-        let owned_key = self.main_outfit_rows().into_iter().find_map(|row| {
+        let owned_key = self.main_outfit_rows().iter().find_map(|row| {
             (row.item_product_id == wait.item_product_id
                 && row.tier.is_some()
                 && row.owner_unavailable_reason.is_none())
-            .then_some(row.owner_product_key)
+            .then_some(row.owner_product_key.clone())
             .flatten()
         });
         let Some(key) = owned_key else {
@@ -10655,7 +10656,6 @@ impl App {
             let center = rect.center() + egui::vec2(angle.cos() * rect.width() * 0.52, angle.sin() * rect.height() * 0.52);
             ui.painter().text(center, egui::Align2::CENTER_CENTER, "☆", egui::FontId::proportional(16.0), theme::WARNING_TOKEN);
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
 
     fn draw_main_screen(&mut self, ctx: &egui::Context) {
@@ -11298,26 +11298,26 @@ impl App {
                             } else {
                                 render_main_outfit_grid(ui, &visible_tier_rows, &mut pending, idle, self.preview_outfit_key.as_deref());
                             }
-                            let candidates: Vec<&MainOutfitRow> = main_rows
-                                .iter()
-                                .filter(|r| r.unowned_public_candidate)
-                                .collect();
-                            if !candidates.is_empty() {
+                            let candidate_count = main_rows.iter().filter(|r| r.unowned_public_candidate).count();
+                            if candidate_count > 0 {
                                 ui.add_space(theme::SPACE_2);
-                                egui::CollapsingHeader::new(format!("未所持の候補（{}）", candidates.len()))
+                                egui::CollapsingHeader::new(format!("未所持の候補（{}）", candidate_count))
                                     .id_salt("main-candidates")
-                                    .show(ui, |ui| render_main_outfit_grid(ui, &candidates, &mut pending, idle, None));
+                                    .show(ui, |ui| {
+                                        let candidates: Vec<&MainOutfitRow> = main_rows.iter().filter(|r| r.unowned_public_candidate).collect();
+                                        render_main_outfit_grid(ui, &candidates, &mut pending, idle, None);
+                                    });
                             }
-                            let unconfirmed: Vec<&MainOutfitRow> = main_rows
-                                .iter()
-                                .filter(|r| r.tier.is_none() && !r.unowned_public_candidate)
-                                .collect();
-                            if !unconfirmed.is_empty() {
+                            let unconfirmed_count = main_rows.iter().filter(|r| r.tier.is_none() && !r.unowned_public_candidate).count();
+                            if unconfirmed_count > 0 {
                                 ui.add_space(theme::SPACE_2);
-                                egui::CollapsingHeader::new(format!("対応未確認（{}）", unconfirmed.len()))
+                                egui::CollapsingHeader::new(format!("対応未確認（{}）", unconfirmed_count))
                                     .id_salt("main-unconfirmed")
                                     .default_open(false)
-                                    .show(ui, |ui| render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None));
+                                    .show(ui, |ui| {
+                                        let unconfirmed: Vec<&MainOutfitRow> = main_rows.iter().filter(|r| r.tier.is_none() && !r.unowned_public_candidate).collect();
+                                        render_main_outfit_grid(ui, &unconfirmed, &mut pending, idle, None);
+                                    });
                             }
                         }
                     }
@@ -23541,6 +23541,12 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(ux_clickable_count(&update, "服を選ぶ") == 1, "owned confirmed card must expose one CTA: {labels:?}");
         assert!(labels.iter().any(|l| l == "未所持の候補（1）"));
         assert!(labels.iter().any(|l| l.starts_with("対応未確認（")), "{labels:?}");
+        for id in ["2005", "2006"] {
+            assert!(
+                !labels.iter().any(|label| label.contains(id)),
+                "collapsed unconfirmed section must not render item {id}: {labels:?}"
+            );
+        }
         assert!(
             labels.iter().any(|l| l.contains("URL未確認")),
             "unsafe unowned URL must fail closed: {labels:?}"
@@ -24271,7 +24277,7 @@ KaihenFactory 0.1.0 | task: check-setup
         app.resume_payment_wait_if_ready();
         assert!(app.main_payment_wait.is_some(), "fail-closed dictionary must not resume payment wait");
         assert!(app.items.is_empty(), "fail-closed dictionary must not select outfit");
-        for row in app.main_outfit_rows() {
+        for row in app.main_outfit_rows().iter() {
             assert_eq!(row.tier, None, "fail-closed must hide every tier: {row:?}");
             assert!(row.reason.as_deref().unwrap_or("").contains("公開情報を取得できない"));
         }
