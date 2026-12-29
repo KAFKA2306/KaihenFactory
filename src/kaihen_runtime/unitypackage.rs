@@ -2626,7 +2626,7 @@ mod inspect_project_tests {
             use std::os::windows::fs::symlink_file;
             if symlink_file(unity.join("Assets/input.prefab"), unity.join("Assets/linked.prefab")).is_ok() {
                 let result = InspectProject::create(&unity);
-                assert!(matches!(result, Err(ref error) if error.contains("繝ｪ繝ｳ繧ｯ")));
+                assert!(matches!(result, Err(ref error) if error.contains("Assets/linked.prefab")));
             }
         }
     }
