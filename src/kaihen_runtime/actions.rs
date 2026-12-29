@@ -5579,6 +5579,11 @@ pub fn run_create_avatar(
         if superseded.contains(&id) {
             continue;
         }
+        if let Err(reason) = crate::kaihen_runtime::tryon_plan::TryOnPlan::validate_request_handoff(row) {
+            failed = true;
+            eprintln!("stopped: {} {reason}", request_display_name(row, None));
+            continue;
+        }
         let result_path = safe_rel(unity, &format!(".kaihenfactory/results/{id}.json"))?;
         // Reconcile stale locks before checking stored prerequisite hashes so an old
         // unity_editor_open issue resumes once the stale lock is gone.

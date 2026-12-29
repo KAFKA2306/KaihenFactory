@@ -5,6 +5,7 @@ pub mod fs_guard;
 pub mod naming;
 pub mod public_sources;
 pub mod setup;
+pub mod tryon_plan;
 pub mod unity_lock;
 pub mod unitypackage;
 

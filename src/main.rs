@@ -704,6 +704,15 @@ fn avatar_relation_counts(
     counts
 }
 
+fn has_executable_prefab(product: &Product) -> bool {
+    product.packages.iter().any(|package| {
+        !package.source.trim().is_empty()
+            && !package.sha256.trim().is_empty()
+            && package.prefabs.iter().any(|prefab| !prefab.guid.trim().is_empty())
+    }) || product.default_item_prefab.as_ref().is_some_and(|prefab| !prefab.guid.trim().is_empty())
+        || product.single_prefab.as_ref().is_some_and(|prefab| !prefab.guid.trim().is_empty())
+}
+
 fn empty_closet_cause(
     products: &[Product],
     busy_or_loading: bool,
@@ -1792,6 +1801,7 @@ struct MainOutfitRow {
     profile_note: String,
     image_uri: Option<String>,
     unowned_public_candidate: bool,
+    tryon_plan: Option<kaihen_runtime::tryon_plan::TryOnPlan>,
 }
 
 const KAIHEN_BLOCKER_PREFIX: &str = "KAIHEN_BLOCKER:";
@@ -2004,7 +2014,7 @@ fn render_main_outfit_card(
         }
         if let Some(key) = &row.owner_product_key {
             if row.owner_unavailable_reason.is_none() {
-                if row.tier.is_some() && ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
+                if row.tryon_plan.is_some() && ui.add_enabled(idle, egui::Button::new(if selected { "選択中" } else { "服を選ぶ" })).clicked() {
                     pending.select_outfit_preview = Some(key.clone());
                 }
             }
@@ -8207,7 +8217,7 @@ impl App {
             // compatibility_confirmed=true / compatibility_source=manual on save.
             self.compatible = true;
         }
-        let (selection_id, saved_message) = self.save_selection()?;
+        let (selection_id, saved_message) = self.save_selection(None)?;
         let args = create_avatar_task_args(Some(selection_id.as_str()));
         Ok(ProposalTryonPlan {
             task: "create-avatar",
@@ -9092,7 +9102,10 @@ impl App {
         None
     }
 
-    fn save_selection(&mut self) -> Result<(String, String), String> {
+    fn save_selection(
+        &mut self,
+        tryon_plan: Option<&kaihen_runtime::tryon_plan::TryOnPlan>,
+    ) -> Result<(String, String), String> {
         if !self.ready {
             return Err("先に「再同期」を完了してください".into());
         }
@@ -9165,6 +9178,12 @@ impl App {
             let fit = self.effective_item_fit(key);
             let mut item_obj = json!({
                 "product_key": key,
+                "product_id": self
+                    .catalog
+                    .products
+                    .iter()
+                    .find(|product| product.product_key == *key)
+                    .and_then(|product| product.product_id.as_deref()),
                 "prefab_guid": self.selections.get(key).map(|s| &s.guid),
                 "display_name": item_display_name,
                 "package": self.selections.get(key).and_then(|s| s.package.as_ref()),
@@ -9196,9 +9215,14 @@ impl App {
         let fit_mode_str = if any_mf { "mochifitter" } else { "native" };
         let visibility_str = self.visibility_mode.as_str();
         let origin_str = self.active_proposal_origin.as_deref().unwrap_or("manual");
+        if let Some(plan) = tryon_plan {
+            if plan.avatar_product_key() != avatar || self.items.len() != 1 || self.items[0] != plan.item_product_key() {
+                return Err("試着計画と現在の選択が一致しません。衣装を選び直してください。".into());
+            }
+        }
         let mut request = json!({
             "selection_id": id,
-            "origin": origin_str,
+            "origin": if tryon_plan.is_some() { "main_tryon" } else { origin_str },
             "display_name_schema": 2,
             "avatar_product_key": avatar,
             "avatar_prefab_guid": self.selections.get(&avatar).map(|s| &s.guid),
@@ -9220,6 +9244,9 @@ impl App {
             "compatibility_confirmed": matches!(source, "previous_upload" | "manual" | "mochifitter"),
             "compatibility_source": source
         });
+        if let Some(plan) = tryon_plan {
+            request["tryon_plan"] = plan.to_value();
+        }
         if let Some(pk) = &self.active_proposal_key {
             request["proposal_key"] = json!(pk);
         }
@@ -9694,7 +9721,9 @@ impl App {
                 p.product_key.hash(&mut hasher);
                 p.product_id.hash(&mut hasher);
                 p.name.hash(&mut hasher);
-                p.can_add_item.hash(&mut hasher);
+                p.role().hash(&mut hasher);
+                p.can_item().hash(&mut hasher);
+                p.default_item_prefab.as_ref().map(|prefab| &prefab.guid).hash(&mut hasher);
                 p.selection_block_reason.hash(&mut hasher);
                 p.image_uri.hash(&mut hasher);
             }
@@ -9835,6 +9864,17 @@ impl App {
             } else {
                 String::new()
             };
+            let tryon_plan = owner.and_then(|product| {
+                let tier_key = tier.map(MainTier::key)?;
+                kaihen_runtime::tryon_plan::TryOnPlan::issue(
+                    &avatar.product_key,
+                    &product.product_key,
+                    &item_id,
+                    product.role(),
+                    tier_key,
+                    product.can_item() && has_executable_prefab(product),
+                )
+            });
             rows.push(MainOutfitRow {
                 item_product_id: item_id,
                 item_name,
@@ -9847,6 +9887,7 @@ impl App {
                 profile_note,
                 image_uri: owner.and_then(|p| p.image_uri.clone()),
                 unowned_public_candidate: false,
+                tryon_plan,
             });
         }
         if !fail_closed {
@@ -9904,6 +9945,7 @@ impl App {
                         None
                     },
                     unowned_public_candidate: true,
+                    tryon_plan: None,
                 });
             }
         }
@@ -10130,7 +10172,7 @@ impl App {
             .ok_or_else(|| "先に素体を選んでください。".to_owned())?;
         let allowed = self.main_outfit_rows().iter().any(|row| {
             row.owner_product_key.as_deref() == Some(item_key)
-                && row.tier.is_some()
+                && row.tryon_plan.is_some()
                 && row.owner_unavailable_reason.is_none()
         });
         if !allowed {
@@ -10217,7 +10259,34 @@ impl App {
             self.main_focus = Some(MainFocus::Step3);
             return Err(unmet[0].message.clone());
         }
-        let (saved_id, saved) = self.save_selection()?;
+        let plan = self
+            .main_outfit_rows()
+            .iter()
+            .find(|row| row.owner_product_key.as_deref() == self.items.first().map(String::as_str))
+            .and_then(|row| row.tryon_plan.as_ref())
+            .cloned()
+            .or_else(|| {
+                if !self.compatible {
+                    return None;
+                }
+                let avatar_key = self.avatar.as_deref()?;
+                let item_key = self.items.first()?;
+                let item = self
+                    .catalog
+                    .products
+                    .iter()
+                    .find(|product| product.product_key == *item_key)?;
+                kaihen_runtime::tryon_plan::TryOnPlan::issue(
+                    avatar_key,
+                    item_key,
+                    item.product_id.as_deref()?,
+                    item.role(),
+                    "manual",
+                    item.can_item() && has_executable_prefab(item),
+                )
+            })
+            .ok_or_else(|| "有効な試着計画がありません。衣装を選び直してください。".to_owned())?;
+        let (saved_id, saved) = self.save_selection(Some(&plan))?;
         self.center_tab = CenterTab::Gallery;
         let args = create_avatar_task_args(Some(saved_id.as_str()));
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -10614,7 +10683,7 @@ impl App {
         }
 
         if let Some(outfit) = &outfit {
-            let available = main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tier.is_some() && row.owner_unavailable_reason.is_none());
+            let available = main_rows.iter().any(|row| row.owner_product_key.as_deref() == Some(outfit.product_key.as_str()) && row.tryon_plan.is_some() && row.owner_unavailable_reason.is_none());
             if running.is_none() {
                 if completed || self.trial_failure.is_some() {
                     if ui.add(theme::primary_button("別の服を選ぶ")).clicked() {
@@ -13303,7 +13372,7 @@ impl App {
                         .on_disabled_hover_text(disabled_reason.as_deref().unwrap_or("作成条件を満たしていません"))
                         .clicked()
                     {
-                        match self.save_selection() {
+                        match self.save_selection(None) {
                             Ok((saved_id, saved)) => {
                                 self.center_tab = CenterTab::Gallery;
                                 let args = create_avatar_task_args(Some(saved_id.as_str()));
@@ -17591,7 +17660,6 @@ mod tests {
         let av = sample_product("local:b1", "Avatar A", "avatar", Some("1001"), vec![]);
         let cloth = sample_product("local:b2", "Outfit B", "clothing", Some("2001"), vec!["1001"]);
         app.catalog.products = vec![av, cloth];
-
         let old_id = "11111111-2222-3333-4444-555555555555";
         let old_req = json!({
             "selection_id": old_id,
@@ -17618,7 +17686,7 @@ mod tests {
         app.restore_selection_for_reedit(&old_req, Some("compatibility_unconfirmed")).unwrap();
         assert_eq!(app.superseding_selection_id.as_deref(), Some(old_id));
         app.compatible = true;
-        let (new_id, _) = app.save_selection().unwrap();
+        let (new_id, _) = app.save_selection(None).unwrap();
         let saved_raw = fs::read_to_string(
             unity_proj.join(".kaihenfactory/requests").join(format!("{new_id}.json")),
         )
@@ -17679,7 +17747,7 @@ mod tests {
         assert_eq!(app.action_disabled_reason(), None);
         assert_eq!(app.superseding_selection_id.as_deref(), Some(old_id));
 
-        let (new_id, _) = app.save_selection().unwrap();
+        let (new_id, _) = app.save_selection(None).unwrap();
         let saved_raw = fs::read_to_string(
             unity_proj.join(".kaihenfactory/requests").join(format!("{new_id}.json")),
         )
@@ -17940,7 +18008,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(app.apply_proposal(&proposal).is_ok());
 
         // Disk writes still fail closed until refresh-catalog confirms ready == true.
-        assert!(app.save_selection().is_err());
+        assert!(app.save_selection(None).is_err());
         assert_eq!(app.selection_source(), None);
     }
 
@@ -20885,7 +20953,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert_eq!(app.effective_item_fit("local:item").fit_mode, FitMode::Native);
         assert_eq!(app.selection_source(), None);
         assert!(app.action_disabled_reason().unwrap().contains("Step 3"));
-        assert!(app.save_selection().is_err());
+        assert!(app.save_selection(None).is_err());
 
         // Convertible with profile prepared -> automatic MochiFitter route with source/target/profile.
         let (_root, mut app) = ux_batch_route_app(vec![ux_batch_combo_row(
@@ -20917,7 +20985,7 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(missing_reason.contains("変換プロファイルを導入"));
         assert!(app.action_disabled_reason().unwrap().contains("変換プロファイルを導入"));
         assert_eq!(app.selection_source(), None);
-        assert!(app.save_selection().is_err());
+        assert!(app.save_selection(None).is_err());
         // Even ticking the generic confirmation checkbox cannot bypass a missing profile.
         app.compatible = true;
         assert_eq!(app.selection_source(), None);

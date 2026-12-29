@@ -44,6 +44,16 @@
 
 着用を記録した一着は、画像、服の名前、アバター、色と表情を持つカードになります。アバターごとに並び、カードから着直し・色替え・次の服選びを始められます。
 
+## 試着計画の共通境界（Item 577）
+
+衣装棚の「服を選ぶ」、プレビュー欄の「この服を試す」、Unity 起動要求は、同じ `TryOnPlan` を入口にする。計画はアバターキー、衣装キー、商品 ID、適用区分を持ち、衣装が `clothing`、既知の通常/変換区分、実行可能 Prefab を持つ場合にだけ発行する。再編集で過去の明示確認を引き継ぐ場合は `manual` 区分を使う。未知区分、未所持、未確認、対象外ロール、実行可能 Prefab の欠落では計画を発行しない。
+
+表示と実行の保証は、服棚行を構成する catalog snapshot が最新であること、`Product::can_item` が Prefab の実行可能性を正しく表すこと、対応辞書の確認済み tier が真実であることを前提とする。計画を予約 JSON に保存し、Unity 起動直前に保存された avatar/item/compatibility confirmation と再照合する。保存後に値がずれた場合は停止する。アイテムが衣装として計画されない場合は「試着可能」と表示しない。
+
+Item 577 の unit fixture は D4VVE 向け確認済み衣装を正例、BCP-15 日傘（衣装ロール外、実行 Prefab 不適合）を負例として扱う。これは fixture による境界検査で、実 BOOTH 資産や Unity Batchmode の変換成功を証明するものではない。
+
+衣装変換器/Prefab 判定を変えた場合は `TryOnPlan::issue` の tier・role・Prefab 条件、main shelf と mirror の CTA、保存要求との照合、Unity `Batch.cs` の hierarchy guard を再検証する。画面変更時は shelf・mirror 両方が `TryOnPlan` の有無だけを可否根拠にすることを確認する。VRChat/Unity SDK または Batchmode の変更時は Unity 起動要求の再照合に加えて、対応衣装・対象外小物の実物で Prefab 生成を再確認する。SDK を含む実物検証がない限り、fixture test を実機成功として扱わない。
+
 ## 失敗と戻り道
 
 - 失敗はプレビュー欄に理由を一つと次の操作を一つ示し、「別の服を選ぶ」から続けられます。
