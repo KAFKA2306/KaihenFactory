@@ -3,7 +3,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
@@ -3936,6 +3936,7 @@ struct RunningTask {
     task: &'static str,
     args: Vec<String>,
     started_at: Instant,
+    cancel: TaskCancellation,
 }
 
 impl RunningTask {
@@ -3947,12 +3948,27 @@ impl RunningTask {
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let started_at = Instant::now();
+        #[cfg(windows)]
+        let job = match WindowsChildJob::attach(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Windows task job setup failed: {error}"));
+            }
+        };
         let mut completion_log = log.reopen().ok();
         let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let waiter_cancel = Arc::clone(&cancel);
         std::thread::Builder::new()
             .name(format!("kaihen-task-waiter-{task}"))
             .spawn(move || {
                 let result = loop {
+                    if waiter_cancel.load(Ordering::Acquire) {
+                        let result = child.kill().and_then(|()| child.wait());
+                        break result;
+                    }
                     match child.try_wait() {
                         Ok(Some(status)) => break Ok(status),
                         Ok(None) => {
@@ -3975,11 +3991,80 @@ impl RunningTask {
                     let _ = file.flush();
                 }
                 drop(child);
+                #[cfg(windows)]
+                drop(job);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             })
             .map_err(|e| format!("タスク監視スレッドを起動できません: {e}"))?;
-        Ok(Self { rx, log, task, args, started_at })
+        Ok(Self {
+            rx,
+            log,
+            task,
+            args,
+            started_at,
+            cancel: TaskCancellation(cancel),
+        })
+    }
+}
+
+struct TaskCancellation(Arc<AtomicBool>);
+
+impl Drop for TaskCancellation {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+struct WindowsChildJob(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl WindowsChildJob {
+    fn attach(child: &Child) -> Result<Self, std::io::Error> {
+        use windows_sys::Win32::{
+            Foundation::{GetLastError, HANDLE},
+            System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
+        };
+        use std::os::windows::io::AsRawHandle;
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+        }
+        let job = Self(handle as HANDLE);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        };
+        if configured == 0 {
+            return Err(std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+        }
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) };
+        if assigned == 0 {
+            return Err(std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+// The handle has unique ownership and is only closed by its owner after the waiter exits.
+unsafe impl Send for WindowsChildJob {}
+
+#[cfg(windows)]
+impl Drop for WindowsChildJob {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 
@@ -18567,6 +18652,30 @@ KaihenFactory 0.1.0 | task: check-setup
     }
 
     #[test]
+    fn dropping_running_task_requests_child_termination() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        #[cfg(target_os = "windows")]
+        let child = Command::new("cmd").args(["/C", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+
+        let running = RunningTask::spawn(
+            child,
+            TaskLog::from_tempfile(log).unwrap(),
+            "create-avatar",
+            Vec::new(),
+            egui::Context::default(),
+        )
+        .unwrap();
+        let RunningTask { rx, cancel, .. } = running;
+        drop(cancel);
+        assert!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok(),
+            "dropping the GUI task must make its waiter terminate and reap the child"
+        );
+    }
+
+    #[test]
     fn task_completion_clears_input_watch_and_preserves_create_avatar_error() {
         let now = Instant::now();
         let mut changes = InputChanges::default();
@@ -20496,6 +20605,7 @@ KaihenFactory 0.1.0 | task: check-setup
             task: "create-avatar",
             args: Vec::new(),
             started_at: Instant::now() - Duration::from_secs(65),
+            cancel: TaskCancellation(Arc::new(AtomicBool::new(false))),
         });
         app.ready = false;
         app.last_log_poll = Instant::now() - Duration::from_secs(1);
@@ -24755,6 +24865,7 @@ KaihenFactory 0.1.0 | task: check-setup
             task: "create-avatar",
             args: Vec::new(),
             started_at: Instant::now(),
+            cancel: TaskCancellation(Arc::new(AtomicBool::new(false))),
         });
         app_exec.status = "(1/3) 衣装を準備中...".into();
         app_exec.status_phase = StatusPhase::Running;
