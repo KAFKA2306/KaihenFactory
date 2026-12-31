@@ -822,6 +822,8 @@ mod tests {
         let root = tmp.path();
         let exe = root.join("kaihenfactory.exe");
         let xml = build_windows_task_xml(root, &exe, 30).unwrap();
+        assert!(xml.contains("<Command>conhost.exe</Command>"));
+        assert!(xml.contains("--headless powershell.exe -NoProfile"));
         assert!(xml.contains("--task</Arguments>") || xml.contains("background-sync"));
         assert!(!xml.to_ascii_lowercase().contains("python"));
         assert!(!xml.to_ascii_lowercase().contains("uv run"));
