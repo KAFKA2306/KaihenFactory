@@ -105,20 +105,26 @@ pub fn install_vrc_get_via_winget() -> Result<PathBuf, String> {
             return Err("winget が見つかりません。公式ページ (https://github.com/vrc-get/vrc-get/releases) から vrc-get を導入してください。".into());
         };
         println!("KAIHEN_PROGRESS: (1/2) VPM管理ツール (vrc-get) を自動導入中...");
-        let out = Command::new(&winget_bin)
-            .args([
-                "install",
-                "--id",
-                "anatawa12.vrc-get",
-                "--exact",
-                "--source",
-                "winget",
-                "--accept-source-agreements",
-                "--accept-package-agreements",
-                "--no-upgrade",
-            ])
-            .stdin(Stdio::null())
-            .output()
+        let mut out_cmd = Command::new(&winget_bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            out_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = out_cmd.args([
+            "install",
+            "--id",
+            "anatawa12.vrc-get",
+            "--exact",
+            "--source",
+            "winget",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--no-upgrade",
+        ])
+        .stdin(Stdio::null())
+        .output()
             .map_err(|e| format!("winget の起動に失敗しました: {e}"))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -1765,7 +1771,7 @@ pub fn build_windows_task_xml(
         ps_single_quote(&exe_path.to_string_lossy()),
     );
     let arguments = format!(
-        "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{ps_script}\""
+        "--headless powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \"{ps_script}\""
     );
     let interval_iso = format!("PT{interval_minutes}M");
     Ok(format!(
@@ -1821,7 +1827,7 @@ pub fn build_windows_task_xml(
   </Settings>\r\n\
   <Actions Context=\"Author\">\r\n\
     <Exec>\r\n\
-      <Command>powershell.exe</Command>\r\n\
+      <Command>conhost.exe</Command>\r\n\
       <Arguments>{}</Arguments>\r\n\
       <WorkingDirectory>{}</WorkingDirectory>\r\n\
     </Exec>\r\n\

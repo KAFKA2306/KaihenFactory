@@ -23,10 +23,14 @@ REGISTRY = {
 ITEM_COUNTS = {"catalog_render_6k": 6058, "tryon_state_machine": 128, "stale_result_guard": 256, "inspect_staging_plan": 3}
 MAX_ELAPSED_MS = 180_000
 CARGO_PROFILE = ["--release"] if os.environ.get("KAIHEN_VERIFY_RELEASE") == "1" else []
+def _windows_creation_flags():
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 
 def timed(command: list[str], expected: int = 0) -> dict:
     start = time.perf_counter()
-    proc = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_windows_creation_flags())
     elapsed = (time.perf_counter() - start) * 1000
     if proc.returncode != expected:
         raise RuntimeError(f"exit={proc.returncode}, expected={expected}: {' '.join(command)}\n{proc.stdout}\n{proc.stderr}")
@@ -72,7 +76,7 @@ def main() -> int:
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(REPORT.read_text(encoding="utf-8"))
     if args.with_pytest:
-        subprocess.run(["uv", "run", "--python", "3.12", "--no-project", "--with", "pytest==9.2.0", "--with", "duckdb==2.0.1", "--with", "semver==3.0.4", "--with", "dbt-core==1.11.17", "--with", "dbt-duckdb==1.11.1", "pytest", "-q"], cwd=ROOT, check=True)
+        subprocess.run(["uv", "run", "--python", "3.12", "--no-project", "--with", "pytest==9.2.0", "--with", "duckdb==2.0.1", "--with", "semver==3.0.4", "--with", "dbt-core==1.11.17", "--with", "dbt-duckdb==1.11.1", "pytest", "-q"], cwd=ROOT, check=True, creationflags=_windows_creation_flags())
     return 0
 
 if __name__ == "__main__":

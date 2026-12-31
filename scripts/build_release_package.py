@@ -28,6 +28,10 @@ from verify_release_zip import verify as verify_release_zip  # noqa: E402
 
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
+def _windows_creation_flags():
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 
 def read_cargo_version(cargo_toml: Path) -> str:
     data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
@@ -199,7 +203,7 @@ def build_release(
         if has_readme_ja:
             cmd.append("/DHAVE_README_JA")
         cmd.append(str(nsi_path))
-        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_windows_creation_flags())
         if proc.returncode != 0 or not installer_path.is_file():
             raise RuntimeError(f"makensis failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
         checksum_targets.append(installer_name)

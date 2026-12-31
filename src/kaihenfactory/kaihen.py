@@ -2094,6 +2094,7 @@ def _run_dbt_pipeline(db_dir, dictionary, dictionary_error, compatibility_error)
             stderr=subprocess.PIPE,
             encoding="utf-8",
             errors="replace",
+            creationflags=_windows_creation_flags(),
         )
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()
@@ -2309,6 +2310,7 @@ def _try_unipeek_thumbnail(unipeek_bin, package_file, prefab_path, output_path):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=20,
+            creationflags=_windows_creation_flags(),
         )
         if proc.returncode not in (0, 1) or not tmp_path.is_file():
             return False
@@ -2517,6 +2519,7 @@ def sync_prefab_inspections(booth, unity, data, db_dir, sources, targets):
                                 encoding="utf-8",
                                 errors="replace",
                                 timeout=600,
+                                creationflags=_windows_creation_flags(),
                             )
                             if proc.returncode == 0 and inspect_res_path.is_file():
                                 res_obj = read_json(inspect_res_path)
@@ -2897,6 +2900,11 @@ def run_background_sync():
     return 0
 
 
+def _windows_creation_flags():
+    """CREATE_NO_WINDOW on Windows, 0 elsewhere (headless subprocess)."""
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 def _ps_single_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -2908,7 +2916,7 @@ def _current_windows_user_id():
         return f"{domain}\\{username}"
     if username:
         return username
-    proc = subprocess.run(["whoami"], capture_output=True, text=True, timeout=5, check=True)
+    proc = subprocess.run(["whoami"], capture_output=True, text=True, timeout=5, check=True, creationflags=_windows_creation_flags())
     return proc.stdout.strip()
 
 
@@ -2937,7 +2945,7 @@ def build_windows_task_xml(*, repo_root, mise_bin, uv_bin=None, user_id=None, in
     ps_parts.append(f"& {_ps_single_quote(str(mise_bin))} run background-sync")
     ps_parts.append("exit $LASTEXITCODE")
     ps_script = "& { " + "; ".join(ps_parts) + " }"
-    arguments = f'-NoProfile -NonInteractive -WindowStyle Hidden -Command "{ps_script}"'
+    arguments = f'--headless powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "{ps_script}"'
     interval_iso = f"PT{int(interval_minutes)}M"
     return (
         '<?xml version="1.0" encoding="UTF-16"?>\r\n'
@@ -2992,7 +3000,7 @@ def build_windows_task_xml(*, repo_root, mise_bin, uv_bin=None, user_id=None, in
         '  </Settings>\r\n'
         '  <Actions Context="Author">\r\n'
         '    <Exec>\r\n'
-        '      <Command>powershell.exe</Command>\r\n'
+        '      <Command>conhost.exe</Command>\r\n'
         f'      <Arguments>{xml_escape(arguments)}</Arguments>\r\n'
         f'      <WorkingDirectory>{xml_escape(str(repo_root))}</WorkingDirectory>\r\n'
         '    </Exec>\r\n'
@@ -3023,6 +3031,7 @@ def install_background_sync_task(*, task_name=BACKGROUND_SYNC_TASK_NAME, interva
             text=True,
             timeout=30,
             check=False,
+            creationflags=_windows_creation_flags(),
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
@@ -3505,7 +3514,8 @@ def vrc_get(unity, *args, check=True):
     try:
         result = subprocess.run(["vrc-get", *args], cwd=unity, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                encoding="utf-8", errors="replace")
+                                encoding="utf-8", errors="replace",
+                                creationflags=_windows_creation_flags())
     except FileNotFoundError as exc:
         raise RuntimeError("Unity用ツール (vrc-get) が見つかりません。「環境・詳細」から自動導入するか、vrc-get を導入してから再実行してください。") from exc
     if check and result.returncode:
@@ -6842,7 +6852,8 @@ def run(
                 if job.get("fit_mode") == "mochifitter":
                     import time
                     cmd = [*batch_cmd, "-logFile", str(unity_log)]
-                    proc = subprocess.Popen(cmd, stdout=launch, stderr=subprocess.STDOUT)
+                    proc = subprocess.Popen(cmd, stdout=launch, stderr=subprocess.STDOUT,
+                                             creationflags=_windows_creation_flags())
                     deadline = time.monotonic() + 360.0
                     aborted_reason = None
                     while proc.poll() is None:
@@ -6874,7 +6885,8 @@ def run(
                         raise subprocess.CalledProcessError(proc.returncode, cmd)
                 else:
                     subprocess.run([*batch_cmd, "-quit", "-logFile", str(unity_log)],
-                                   stdout=launch, stderr=subprocess.STDOUT, check=True)
+                                   stdout=launch, stderr=subprocess.STDOUT, check=True,
+                                   creationflags=_windows_creation_flags())
             print("KAIHEN_PROGRESS: 生成結果を確定中...", flush=True)
             stage = "生成結果の確定"
             save(result_path, completed_batch(unity, response, attempt))

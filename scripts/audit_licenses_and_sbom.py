@@ -76,6 +76,10 @@ class EvalResult:
 class SpdxParseError(ValueError):
     pass
 
+def _windows_creation_flags():
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 
 def _tokenize_spdx(expr: str) -> list[str]:
     normalized = re.sub(r"\s*/\s*", " OR ", expr.strip())
@@ -231,6 +235,7 @@ def load_cargo_metadata(repo_root: Path, metadata_json: Path | None = None) -> d
         cwd=repo_root,
         text=True,
         encoding="utf-8",
+        creationflags=_windows_creation_flags(),
     )
     return json.loads(out)
 
@@ -246,6 +251,7 @@ def _deterministic_timestamp(repo_root: Path) -> str:
             stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
+            creationflags=_windows_creation_flags(),
         ).strip()
         if ts.isdigit():
             return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

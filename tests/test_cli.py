@@ -2077,6 +2077,8 @@ class BackgroundSyncAndDownloadQueueTests(unittest.TestCase):
         self.assertEqual(root.findtext(".//t:Settings/t:MultipleInstancesPolicy", namespaces=ns), "IgnoreNew")
         self.assertEqual(root.findtext(".//t:Settings/t:Hidden", namespaces=ns), "true")
         args = root.findtext(".//t:Actions/t:Exec/t:Arguments", namespaces=ns)
+        self.assertEqual(root.findtext(".//t:Actions/t:Exec/t:Command", namespaces=ns), "conhost.exe")
+        self.assertTrue(args.startswith("--headless powershell.exe "))
         self.assertIn("-WindowStyle Hidden", args)
         self.assertIn("run background-sync", args)
         self.assertIn("Kaihen''s Factory", args)
