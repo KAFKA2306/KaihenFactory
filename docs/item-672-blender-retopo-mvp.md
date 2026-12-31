@@ -29,7 +29,9 @@ The script only checks a generated mesh, geometry retention, a separate protecte
 
 Before using this pipeline on avatar assets, add an explicitly authorized representative fixture, define per-view silhouette/SSIM and surface-distance thresholds, identify protected regions on the retopologized surface, and test attribute/weight transfer plus rollback. Keep the source mesh immutable and fail closed if any protected-region, transfer, or comparison gate fails. No real avatar or purchased asset was accessed for this probe.
 
-## Practical verification on DESKTOP (2026-12-31)
+## Earlier local-profile check (2026-12-31, superseded for frontier target)
+
+This observation was made in the `front` local Windows profile, not the frontier `100ca` profile requested for the practical verification. Its data-root and Blender findings do not describe the frontier machine. The fact that the app remained open there also does not explain the reported frontier disappearance.
 
 ### Root registration
 
@@ -51,6 +53,29 @@ Before using this pipeline on avatar assets, add an explicitly authorized repres
 
 Not run. No VLM diagnosis implementation or configured model endpoint was found in the repository, and no real-avatar render anomaly was generated in this session.
 
-### PR state
+### PR state at this earlier check
 
 At the last GitHub read, PR #76 was OPEN and MERGEABLE; `verify` CI was SUCCESS (completed `2026-12-31T00:18:59Z`). No merge was performed.
+
+## Frontier practical verification (2026-12-31)
+
+### Root registration
+
+- Confirmed the registered Unity workspace was resolving against the wrong Unity base root. The configured base did not match the already checked target workspace, so catalog and workspace data were not being read from the intended Unity project.
+- Updated only the Unity base-root setting in the ignored local configuration, preserving the BOOTH root and other settings. Readback confirmed the registered workspace resolves to the intended existing Unity project and that its `Assets` and `ProjectSettings` markers exist.
+- The PR branch app launched and remained responsive. Its latest observed refresh log reported 114 products, 48 Vault files, `KAIHEN_SYNC_COMPLETE`, and child exit code 0. The historical disappearance itself was not reproduced with a captured crash; its exact process-exit cause remains unproven.
+- The Unity project already had a writer lock. No Unity editor or VRChat/SteamVR runtime work was started, and no lock was removed.
+
+### Real-avatar QA
+
+- Catalog readback identified one registered avatar (Miltina), 6 associated package records, and 24 prefab records. The six recorded package references did not resolve to available package files at their registered BOOTH-root-relative locations.
+- The registered avatar record has a prefab GUID, but the targeted exact-GUID lookup in the Unity `Assets` subtree did not complete within the session. No source mesh was established, so no Blender retopology was run on the real avatar.
+- Consequently, face/eye/mouth, joint/finger/PhysBone protection, hidden/accessory priority, weight/attribute transfer, and multi-view SSIM/silhouette IoU remain unverified on a real avatar. The synthetic X/Y/Z IoU figures above are only a baseline and are not substituted for this requested QA.
+
+### VLM anomaly diagnosis
+
+Not run. No real-avatar output anomaly was produced, and no configured local VLM endpoint was established. Purchased avatar data was not sent to an external model.
+
+### PR state
+
+PR #76 remains OPEN and MERGEABLE; the previous `verify` run on `4fa5279` had recorded SUCCESS. The frontier evidence update is on the PR branch; no merge was performed.
