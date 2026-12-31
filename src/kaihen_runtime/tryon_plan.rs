@@ -143,6 +143,19 @@ mod tests {
     }
 
     #[test]
+    fn item577_non_clothing_role_is_rejected_even_with_executable_prefab() {
+        assert!(TryOnPlan::issue(
+            "avatar:D4VVE",
+            "item:accessory",
+            "accessory-id",
+            "accessory",
+            "ready_free",
+            true
+        )
+        .is_none());
+    }
+
+    #[test]
     fn item577_guard_removal_regression_fails_for_unavailable_prefab() {
         // If the executable-prefab gate is removed from issue(), this assertion fails.
         assert!(TryOnPlan::issue(
