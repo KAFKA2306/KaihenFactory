@@ -25601,4 +25601,35 @@ KaihenFactory 0.1.0 | task: check-setup
         let active = app.main_active_upload_row().expect("row");
         assert_eq!(active["selection_id"].as_str(), Some("sel-other"), "unrelated resolvable failure must stay visible: {active}");
     }
+
+    #[test]
+    fn issue572_active_tryon_rejects_outfit_switch_until_old_result_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = step_b_main_app(root.path(), egui::Context::default());
+        let avatar = ux_batch_prefab_product(
+            "local:av", "Avatar A", "avatar", "1001", &"1".repeat(32),
+            "av/pkg.unitypackage", &"a".repeat(64), 0,
+        );
+        let outfit = ux_batch_prefab_product(
+            "local:new-outfit", "New Outfit", "clothing", "2001", &"2".repeat(32),
+            "outfit/pkg.unitypackage", &"b".repeat(64), 0,
+        );
+        app.selections.insert("local:av".to_owned(), SelectedPrefab::from(avatar.default_avatar_prefab.as_ref().unwrap()));
+        app.catalog.products = vec![avatar, outfit];
+        app.catalog.compatibility_dictionary = vec![step_b_dict_row(
+            "1001", "2001", "New Outfit", "ready_free", "direct", true, None, None,
+            "https://booth.pm/ja/items/2001",
+        )];
+        app.avatar = Some("local:av".to_owned());
+        app.items = vec!["local:old-outfit".to_owned()];
+        app.last_trial_selection_id = Some("old-selection".to_owned());
+        app.capture_tasks = true;
+        // Model the short retry window after the old try-on task exits. A newer
+        // outfit choice must wait so the late result cannot be mistaken for it.
+        app.retry_at = Some((Instant::now() + Duration::from_secs(1), "create-avatar", Vec::new(), 1));
+
+        assert!(app.choose_main_outfit("local:new-outfit").is_err());
+        assert_eq!(app.items, vec!["local:old-outfit".to_owned()]);
+        assert_eq!(app.last_trial_selection_id.as_deref(), Some("old-selection"));
+    }
 }
