@@ -17,6 +17,8 @@ mod kaihen_runtime;
 
 const KEYS: [&str; 2] = ["BOOTH_ROOT", "UNITY_PROJECT_ROOT"];
 const DEFAULT_WORKSPACE: &str = "KaihenFactory/default";
+const AVATAR_PICKER_CARD_W: f32 = 220.0;
+const LOCK_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_UPLOAD_BUDGET_PER_FRAME: usize = 24;
 const MAX_PREVIEW_CACHE_ENTRIES: usize = 128;
@@ -1971,6 +1973,36 @@ struct MainPending {
     reedit: Option<(Value, Option<String>)>,
     adopt_expression: Option<(String, String)>,
     scroll_to: Option<MainFocus>,
+}
+
+/// Number of fixed-width columns that fit in `width` for the avatar picker,
+/// never below one so a narrow window still shows one card per row.
+#[allow(unused)]
+fn avatar_picker_columns(width: f32) -> usize {
+    if !width.is_finite() || width <= 0.0 {
+        return 1;
+    }
+    ((width / (AVATAR_PICKER_CARD_W + 8.0)) as usize).max(1)
+}
+
+/// Split `count` picker entries into rows of at most `columns` each.
+/// `columns == 0` is treated as one (never an unbounded horizontal strip).
+#[allow(unused)]
+fn avatar_picker_chunks(count: usize, columns: usize) -> Vec<Vec<usize>> {
+    let columns = columns.max(1);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < count {
+        let end = (start + columns).min(count);
+        out.push((start..end).collect());
+        start = end;
+    }
+    out
+}
+
+#[allow(unused)]
+fn lock_retry_delay() -> Duration {
+    LOCK_RETRY_DELAY
 }
 
 /// Lays cards out in as many fixed-width columns as fit, so no card is clipped.
@@ -11245,12 +11277,12 @@ impl App {
                             }
                         });
                     } else {
-                        ui.horizontal_wrapped(|ui| {
+                        ui.vertical(|ui| {
                             for av in &avatars {
                                 let selected =
                                     avatar_key.as_deref() == Some(av.product_key.as_str());
                                 theme::card_frame(selected).show(ui, |ui| {
-                                    ui.set_width(220.0);
+                                    ui.set_width(AVATAR_PICKER_CARD_W);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&av.name).strong(),
@@ -11287,7 +11319,7 @@ impl App {
                                 });
                             }
                             theme::card_frame(false).show(ui, |ui| {
-                                ui.set_width(220.0);
+                                ui.set_width(AVATAR_PICKER_CARD_W);
                                 ui.label(egui::RichText::new("新しい素体を登録する").strong());
                                 ui.label(
                                     egui::RichText::new("BOOTHから入手した素体を登録します")
@@ -12609,7 +12641,7 @@ impl App {
                                 StatusPhase::LockWaiting,
                             );
                             self.retry_at = Some((
-                                Instant::now() + Duration::from_secs(2),
+                                Instant::now() + lock_retry_delay(),
                                 task,
                                 args,
                                 next_attempt,
@@ -12618,7 +12650,7 @@ impl App {
                             let _ = std::thread::Builder::new()
                                 .name("kaihen-retry-wake".into())
                                 .spawn(move || {
-                                    std::thread::sleep(Duration::from_millis(2050));
+                                    std::thread::sleep(lock_retry_delay() + Duration::from_millis(50));
                                     wake_ctx.request_repaint();
                                 });
                         } else {
@@ -25742,5 +25774,29 @@ KaihenFactory 0.1.0 | task: check-setup
         assert!(app.choose_main_outfit("local:new-outfit").is_err());
         assert_eq!(app.items, vec!["local:old-outfit".to_owned()]);
         assert_eq!(app.last_trial_selection_id.as_deref(), Some("old-selection"));
+    
+    }
+
+    #[test]
+    fn avatar_picker_columns_never_zero() {
+        assert_eq!(avatar_picker_columns(0.0), 1);
+        assert_eq!(avatar_picker_columns(-10.0), 1);
+        assert_eq!(avatar_picker_columns(f32::NAN), 1);
+        assert_eq!(avatar_picker_columns(228.0), 1);
+        assert_eq!(avatar_picker_columns(456.0), 2);
+    }
+
+    #[test]
+    fn avatar_picker_chunks_bounded() {
+        assert_eq!(avatar_picker_chunks(5, 2), vec![vec![0, 1], vec![2, 3], vec![4]]);
+        assert_eq!(avatar_picker_chunks(3, 0), vec![vec![0], vec![1], vec![2]]);
+        assert_eq!(avatar_picker_chunks(0, 3), Vec::<Vec<usize>>::new());
+        // Mutation guard: an unbounded row would put all entries in one chunk.
+        assert!(avatar_picker_chunks(10, 2).iter().all(|c| c.len() <= 2));
+    }
+
+    #[test]
+    fn lock_retry_delay_is_two_seconds() {
+        assert_eq!(lock_retry_delay(), Duration::from_secs(2));
     }
 }
